@@ -12,9 +12,14 @@
   <ItemGroup><InternalsVisibleTo Include="Builder.Windows.Tests" /></ItemGroup>
   <ItemGroup><PackageReference Include="Velopack" Version="[1.2.161]" /></ItemGroup>
   <ItemGroup>
+    <!-- WindowChrome owns the DWM frame; keep Fluent control styling without its competing backdrop. -->
+    <RuntimeHostConfigurationOption Include="Switch.System.Windows.Appearance.DisableFluentThemeWindowBackdrop" Value="true" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- Import only the build tooling. The WindowsCommon runtime controls depend on WinUI, not WPF. -->
     <PackageDownload Include="EveryoneSoftware.WindowsCommon" Version="[$(WindowsCommonVersion)]" />
     <WindowsCommonShellIcon Include="Assets/Builder.ico" />
+    <Resource Include="Assets/Builder.ico" />
   </ItemGroup>
   <PropertyGroup>
     <WindowsCommonIconTargets>$(NuGetPackageRoot)/everyonesoftware.windowscommon/$(WindowsCommonVersion)/buildTransitive/EveryoneSoftware.WindowsCommon.targets</WindowsCommonIconTargets>

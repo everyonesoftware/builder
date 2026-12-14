@@ -1,4 +1,7 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -12,14 +15,17 @@ public partial class MainWindow : Window
     public static RoutedCommand OpenFileCommand { get; } = new();
     public static RoutedCommand OpenFolderCommand { get; } = new();
 
+    private static readonly HttpClient ReleaseClient = new() { Timeout = TimeSpan.FromSeconds(6) };
     private CancellationTokenSource? workspaceRequest;
     private CancellationTokenSource? fileRequest;
+    private CancellationTokenSource? aboutRequest;
     private string? workspacePath;
     private TreeViewItem? selectedContainer;
 
     public MainWindow()
     {
         InitializeComponent();
+        AboutVersion.Text = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
         Explorer.AddHandler(TreeViewItem.SelectedEvent, new RoutedEventHandler((_, e) =>
             selectedContainer = e.OriginalSource as TreeViewItem));
         CommandBindings.Add(new(OpenFileCommand, async (_, _) =>
@@ -39,6 +45,55 @@ public partial class MainWindow : Window
         }));
     }
 
+    private async void ShowAbout(object sender, RoutedEventArgs e)
+    {
+        if (AboutDocument.IsVisible) return;
+        FileDocument.Visibility = Visibility.Hidden;
+        AboutDocument.Visibility = Visibility.Visible;
+        AboutUpdateStatus.Text = "Checking for updates…";
+        ReleaseLink.Visibility = Visibility.Collapsed;
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (AboutDocument.IsVisible) CloseAboutButton.Focus();
+        }, System.Windows.Threading.DispatcherPriority.Input);
+
+        var token = ReplaceRequest(ref aboutRequest);
+        var latest = await BuilderReleases.GetLatestAsync(ReleaseClient, token);
+        if (token.IsCancellationRequested) return;
+        var installed = Version.Parse(AboutVersion.Text);
+        AboutUpdateStatus.Text = latest is null ? "Couldn’t check for updates."
+            : latest > installed ? $"Version {latest} is available." : "You’re up to date.";
+        ReleaseLink.Visibility = latest is null || latest > installed ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void HideAbout()
+    {
+        StopRequest(ref aboutRequest);
+        AboutDocument.Visibility = Visibility.Collapsed;
+        FileDocument.Visibility = Visibility.Visible;
+    }
+
+    private void CloseAbout(object sender, RoutedEventArgs e)
+    {
+        HideAbout();
+        FileMenu.Focus();
+    }
+
+    private void ExitBuilder(object sender, RoutedEventArgs e) => Close();
+
+    private void OpenRepository(object sender, RoutedEventArgs e) => OpenInBrowser(BuilderReleases.Repository);
+
+    private void OpenReleases(object sender, RoutedEventArgs e) => OpenInBrowser(BuilderReleases.Repository + "/releases/latest");
+
+    private void OpenInBrowser(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose(); }
+        catch (Win32Exception)
+        {
+            MessageBox.Show(this, $"Couldn’t open {url}.", "Builder", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     internal async void OpenStartupPath(string path)
     {
         if (Directory.Exists(path)) await OpenFolderAsync(path);
@@ -47,6 +102,7 @@ public partial class MainWindow : Window
 
     private async Task OpenFolderAsync(string path)
     {
+        HideAbout();
         var token = ReplaceRequest(ref workspaceRequest);
         StopRequest(ref fileRequest);
         selectedContainer = null;
@@ -102,6 +158,7 @@ public partial class MainWindow : Window
 
     private async Task OpenFileAsync(string path)
     {
+        HideAbout();
         var token = ReplaceRequest(ref fileRequest);
         var fileName = Path.GetFileName(path);
         FileLabel.ToolTip = path;
@@ -151,6 +208,7 @@ public partial class MainWindow : Window
     {
         StopRequest(ref workspaceRequest);
         StopRequest(ref fileRequest);
+        StopRequest(ref aboutRequest);
         base.OnClosed(e);
     }
 }

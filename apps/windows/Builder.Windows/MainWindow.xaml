@@ -2,8 +2,12 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:Builder.Windows"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="Builder" Width="1100" Height="720" MinWidth="600" MinHeight="360"
-        UseLayoutRounding="True">
+        Icon="Assets/Builder.ico" Background="Transparent" UseLayoutRounding="True">
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="43" GlassFrameThickness="0,48,0,0" ResizeBorderThickness="5"/>
+    </shell:WindowChrome.WindowChrome>
     <Window.Resources>
         <HierarchicalDataTemplate DataType="{x:Type local:ExplorerNode}" ItemsSource="{Binding Children}">
             <StackPanel Orientation="Horizontal" ToolTip="{Binding Tooltip}">
@@ -22,11 +26,29 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition/>
         </Grid.RowDefinitions>
-        <StackPanel Orientation="Horizontal" Margin="12,6,12,6">
-            <Button Content="Open Folder" Command="{x:Static local:MainWindow.OpenFolderCommand}" ToolTip="Ctrl+Shift+O" Margin="0,0,6,0"/>
-            <Button Content="Open File" Command="{x:Static local:MainWindow.OpenFileCommand}" ToolTip="Ctrl+O"/>
-        </StackPanel>
-        <Grid Grid.Row="1">
+        <Grid Height="48">
+            <Border IsHitTestVisible="False" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+            <StackPanel HorizontalAlignment="Left" Orientation="Horizontal" Margin="12,0,0,0" VerticalAlignment="Center">
+                <Image Source="{Binding Icon, RelativeSource={RelativeSource AncestorType=Window}}"
+                       Width="16" Height="16" VerticalAlignment="Center"
+                       AutomationProperties.AutomationId="TitleBarLogo" AutomationProperties.Name="Builder"/>
+                <Menu Margin="10,0,0,0" Background="Transparent" VerticalAlignment="Center"
+                      shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                    <MenuItem x:Name="FileMenu" Header="_File"
+                              AutomationProperties.AutomationId="FileMenu">
+                        <MenuItem Header="Open Folder…" AutomationProperties.AutomationId="OpenFolderItem"
+                                  Command="{x:Static local:MainWindow.OpenFolderCommand}" InputGestureText="Ctrl+Shift+O"/>
+                        <MenuItem Header="Open File…" AutomationProperties.AutomationId="OpenFileItem"
+                                  Command="{x:Static local:MainWindow.OpenFileCommand}" InputGestureText="Ctrl+O"/>
+                        <Separator/>
+                        <MenuItem Header="About Builder" AutomationProperties.AutomationId="AboutItem" Click="ShowAbout"/>
+                        <Separator/>
+                        <MenuItem Header="Exit" AutomationProperties.AutomationId="ExitItem" Click="ExitBuilder"/>
+                    </MenuItem>
+                </Menu>
+            </StackPanel>
+        </Grid>
+        <Grid Grid.Row="1" Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="252" MinWidth="145"/>
                 <ColumnDefinition Width="5"/>
@@ -60,7 +82,7 @@
                     </ControlTemplate>
                 </GridSplitter.Template>
             </GridSplitter>
-            <DockPanel Grid.Column="2" Margin="0,4,8,8">
+            <DockPanel x:Name="FileDocument" Grid.Column="2" Margin="0,4,8,8">
                 <TextBlock DockPanel.Dock="Top" x:Name="FileLabel" Text="No file open"
                            FontWeight="SemiBold" Margin="14,6,10,7" TextTrimming="CharacterEllipsis"/>
                 <TextBlock DockPanel.Dock="Bottom" x:Name="FileStatus" Text="Read only" Margin="14,5,10,2" Opacity="0.72"/>
@@ -75,6 +97,54 @@
                                HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20"
                                TextWrapping="Wrap" TextAlignment="Center" IsHitTestVisible="False"/>
                 </Grid>
+            </DockPanel>
+            <DockPanel x:Name="AboutDocument" Grid.Column="2" Margin="0,4,8,8" Visibility="Collapsed">
+                <Border DockPanel.Dock="Top" Margin="14,0,0,0" BorderThickness="0,0,0,1"
+                        BorderBrush="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}">
+                    <DockPanel MinHeight="35">
+                        <Button x:Name="CloseAboutButton" DockPanel.Dock="Right" Content="×" FontSize="17"
+                                Width="28" Height="26" MinWidth="0" Padding="0" Background="Transparent" BorderThickness="0"
+                                AutomationProperties.AutomationId="CloseAbout" AutomationProperties.Name="Close About Builder"
+                                ToolTip="Close About Builder" Click="CloseAbout"/>
+                        <TextBlock Text="About Builder" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                    </DockPanel>
+                </Border>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="26,23,20,20" MaxWidth="560" HorizontalAlignment="Left">
+                        <TextBlock Text="About Builder" FontSize="28" FontWeight="SemiBold"
+                                   AutomationProperties.HeadingLevel="Level1"/>
+                        <TextBlock TextWrapping="Wrap" Margin="0,8,0,20" LineHeight="22" FontSize="14"
+                                   Text="Builder is a Windows-first text editor built around its own document model and text viewport. This release is read-only: browse a folder or open a standalone text file."/>
+                        <Grid TextBlock.FontSize="14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="100"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Separator Grid.ColumnSpan="2" VerticalAlignment="Top"/>
+                            <TextBlock Text="Repository" Margin="0,10"/>
+                            <TextBlock Grid.Column="1" Margin="0,10" TextWrapping="Wrap">
+                                <Hyperlink AutomationProperties.AutomationId="AboutRepository" Click="OpenRepository">github.com/everyonesoftware/builder</Hyperlink>
+                            </TextBlock>
+                            <Separator Grid.Row="1" Grid.ColumnSpan="2" VerticalAlignment="Top"/>
+                            <TextBlock Grid.Row="1" Text="Version" Margin="0,10"/>
+                            <TextBlock x:Name="AboutVersion" Grid.Row="1" Grid.Column="1" Margin="0,10"/>
+                            <Separator Grid.Row="2" Grid.ColumnSpan="2" VerticalAlignment="Top"/>
+                            <TextBlock Grid.Row="2" Text="Updates" Margin="0,10"/>
+                            <StackPanel Grid.Row="2" Grid.Column="1" Margin="0,10">
+                                <TextBlock x:Name="AboutUpdateStatus" AutomationProperties.AutomationId="AboutUpdateStatus"
+                                           TextWrapping="Wrap"/>
+                                <TextBlock x:Name="ReleaseLink" Margin="0,4,0,0" TextWrapping="Wrap" Visibility="Collapsed">
+                                    <Hyperlink AutomationProperties.AutomationId="AboutReleasesLink" Click="OpenReleases">View releases on GitHub ↗</Hyperlink>
+                                </TextBlock>
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </ScrollViewer>
             </DockPanel>
         </Grid>
     </Grid>

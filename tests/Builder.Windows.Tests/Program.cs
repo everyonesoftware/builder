@@ -7,6 +7,7 @@ if (args.Length != 1 && !(args.Length == 2 && args[1] == "--installed-smoke"))
 var root = Directory.CreateTempSubdirectory("builder-ui-").FullName;
 try
 {
+    ReleaseChecks.Run();
     ViewportRendering.Check(root);
     if (args[0] == "--render-only") return;
     var executable = Path.GetFullPath(args[0]);
@@ -34,7 +35,19 @@ try
 
     CheckApp(executable, null, window =>
     {
-        ChoosePath(window, "Open Folder", "Open Folder in Builder", root);
+        var logo = WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "TitleBarLogo"), "Builder title-bar logo");
+        var menu = WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "FileMenu"), "title-bar File menu");
+        var logoBounds = logo.Current.BoundingRectangle;
+        var menuBounds = menu.Current.BoundingRectangle;
+        Check(logoBounds.Right < menuBounds.Left && Math.Abs((logoBounds.Top + logoBounds.Bottom) -
+            (menuBounds.Top + menuBounds.Bottom)) < 4, "Logo and File must share the same title-bar row");
+        NativeWheel.CheckMaximizeHitTarget((nint)window.Current.NativeWindowHandle);
+        var caption = (WindowPattern)window.GetCurrentPattern(WindowPattern.Pattern);
+        caption.SetWindowVisualState(WindowVisualState.Maximized);
+        WaitFor(() => caption.Current.WindowVisualState == WindowVisualState.Maximized ? window : null, "native maximized state");
+        caption.SetWindowVisualState(WindowVisualState.Normal);
+        WaitFor(() => caption.Current.WindowVisualState == WindowVisualState.Normal ? window : null, "native restored state");
+        ChoosePath(window, "OpenFolderItem", "Open Folder in Builder", root);
         var tree = WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "Explorer"), "folder tree");
         var folder = WaitFor(() => Find(tree, AutomationElement.NameProperty, "Nested"), "nested folder");
         Check(Find(tree, AutomationElement.NameProperty, "message.txt") is null, "Unexpanded folder does not expose its files");
@@ -53,7 +66,21 @@ try
         Console.WriteLine("PASS Shift+wheel horizontal and plain wheel vertical in both panes");
         pattern.SetScrollPercent(ScrollPattern.NoScroll, 100);
         WaitFor(() => pattern.Current.VerticalScrollPercent >= 99.9 ? scroll : null, "scroll to the end of a long document");
-        ChoosePath(window, "Open File", "Open File in Builder", other);
+        InvokeMenuItem(window, "AboutItem");
+        WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "AboutRepository"), "About repository link");
+        var version = FileVersionInfo.GetVersionInfo(executable).ProductVersion?.Split('+')[0];
+        WaitFor(() => Find(window, AutomationElement.NameProperty, version!), "About version from the running build");
+        var updates = WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "AboutUpdateStatus"), "About update status");
+        WaitFor(() => updates.Current.Name.StartsWith("Checking", StringComparison.Ordinal) ? null : updates,
+            "terminal About update status", TimeSpan.FromSeconds(10));
+        if (updates.Current.Name.StartsWith("Couldn", StringComparison.Ordinal))
+            WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "AboutReleasesLink"), "GitHub Releases fallback link");
+        var closeAbout = WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "CloseAbout"), "Close About button");
+        ((InvokePattern)closeAbout.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        WaitFor(() => ViewerText(window) == text && pattern.Current.VerticalScrollPercent >= 99.9 ? scroll : null,
+            "About closes back to the same document and scroll offset");
+        Console.WriteLine("PASS About document, installed version and document restoration");
+        ChoosePath(window, "OpenFileItem", "Open File in Builder", other);
         WaitFor(() => ViewerText(window) == "Picked separately" ? window : null, "file picked from Open File dialog");
         ((SelectionItemPattern)item.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
         WaitFor(() => ViewerText(window) == text ? window : null, "reselect nested file after using picker");
@@ -63,7 +90,9 @@ try
         Check(ViewerText(window) == "", "Previous document clears on failed open");
 
         Console.WriteLine("PASS Windows folder and file pickers, lazy tree, Unicode text, scrolling and binary error");
-    });
+        InvokeMenuItem(window, "ExitItem");
+    }, expectMenuExit: true);
+    Console.WriteLine("PASS File → Exit closed Builder cleanly");
 
     CheckApp(executable, file, window =>
     {
@@ -91,21 +120,26 @@ static void CheckWheel(nint window, AutomationElement pane, string name)
     var horizontal = scroll.Current.HorizontalScrollPercent;
     NativeWheel.Run(window, x, y, -120, shift: false, () =>
         WaitFor(() => scroll.Current.VerticalScrollPercent > 0 ? pane : null, $"plain wheel down in {name}"));
+    // The virtualized tree can revise its measured extent after the scroll event.
+    Thread.Sleep(150);
     Check(scroll.Current.HorizontalScrollPercent == horizontal, $"Plain wheel must not scroll {name} horizontally");
     var vertical = scroll.Current.VerticalScrollPercent;
     NativeWheel.Run(window, x, y, -120, shift: true, () =>
         WaitFor(() => scroll.Current.HorizontalScrollPercent > Math.Max(0, horizontal) ? pane : null, $"Shift+wheel right in {name}"));
-    Check(scroll.Current.VerticalScrollPercent == vertical, $"Shift+wheel must not scroll {name} vertically");
+    Thread.Sleep(150);
+    var actualVertical = scroll.Current.VerticalScrollPercent;
+    Check(actualVertical == vertical, $"Shift+wheel must not scroll {name} vertically ({vertical} → {actualVertical})");
     var right = scroll.Current.HorizontalScrollPercent;
     NativeWheel.Run(window, x, y, 120, shift: true, () =>
         WaitFor(() => scroll.Current.HorizontalScrollPercent < right ? pane : null, $"Shift+wheel left in {name}"));
+    Thread.Sleep(150);
     Check(scroll.Current.VerticalScrollPercent == vertical, $"Shift+wheel must not scroll {name} vertically");
 }
 
 static AutomationElement? Find(AutomationElement parent, AutomationProperty property, string value) =>
     parent.FindFirst(TreeScope.Descendants, new PropertyCondition(property, value));
 
-static AutomationElement WaitFor(Func<AutomationElement?> get, string description)
+static AutomationElement WaitFor(Func<AutomationElement?> get, string description, TimeSpan? timeout = null)
 {
     var timer = Stopwatch.StartNew();
     do
@@ -113,17 +147,17 @@ static AutomationElement WaitFor(Func<AutomationElement?> get, string descriptio
         var result = get();
         if (result is not null) return result;
         Thread.Sleep(40);
-    } while (timer.Elapsed < TimeSpan.FromSeconds(5));
+    } while (timer.Elapsed < (timeout ?? TimeSpan.FromSeconds(5)));
     throw new InvalidOperationException($"Timed out waiting for {description}.");
 }
 
 static void ChoosePath(AutomationElement window, string button, string title, string path)
 {
-    var invoke = WaitFor(() => Find(window, AutomationElement.NameProperty, button), button);
+    var invoke = FindMenuItem(window, button);
     // Invoke can wait until a modal dialog closes; keep the automation thread free to drive it.
     var activation = Task.Run(() => ((InvokePattern)invoke.GetCurrentPattern(InvokePattern.Pattern)).Invoke());
     var dialog = WaitFor(() => Find(window, AutomationElement.NameProperty, title), title);
-    if (button == "Open File")
+    if (button == "OpenFileItem")
     {
         InvokeListItem(dialog, "Nested");
         InvokeListItem(dialog, Path.GetFileNameWithoutExtension(path));
@@ -151,6 +185,16 @@ static void ChoosePath(AutomationElement window, string button, string title, st
     }
 }
 
+static AutomationElement FindMenuItem(AutomationElement window, string id)
+{
+    var menu = WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "FileMenu"), "File menu");
+    ((ExpandCollapsePattern)menu.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
+    return WaitFor(() => Find(menu, AutomationElement.AutomationIdProperty, id), id);
+}
+
+static void InvokeMenuItem(AutomationElement window, string id) =>
+    ((InvokePattern)FindMenuItem(window, id).GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+
 static void InvokeListItem(AutomationElement dialog, string name)
 {
     var item = WaitFor(() => dialog.FindAll(TreeScope.Descendants,
@@ -160,7 +204,7 @@ static void InvokeListItem(AutomationElement dialog, string name)
     ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
 }
 
-static void CheckApp(string executable, string? path, Action<AutomationElement> test, bool requireGracefulExit = false)
+static void CheckApp(string executable, string? path, Action<AutomationElement> test, bool requireGracefulExit = false, bool expectMenuExit = false)
 {
     var info = new ProcessStartInfo(executable) { UseShellExecute = false };
     if (path is not null) info.ArgumentList.Add(path);
@@ -171,9 +215,13 @@ static void CheckApp(string executable, string? path, Action<AutomationElement> 
         {
             app.Refresh();
             if (app.HasExited) throw new InvalidOperationException($"Builder exited with code {app.ExitCode}.");
-            return app.MainWindowHandle == IntPtr.Zero ? null : AutomationElement.FromHandle(app.MainWindowHandle);
+            if (app.MainWindowTitle != "Builder" || app.MainWindowHandle == IntPtr.Zero) return null;
+            var candidate = AutomationElement.FromHandle(app.MainWindowHandle);
+            return Find(candidate, AutomationElement.AutomationIdProperty, "Explorer") is null ? null : candidate;
         }, "Builder window");
         test(window);
+        if (expectMenuExit && (!app.WaitForExit(5000) || app.ExitCode != 0))
+            throw new InvalidOperationException("Builder did not close cleanly through File → Exit.");
         if (requireGracefulExit && (!app.CloseMainWindow() || !app.WaitForExit(5000) || app.ExitCode != 0))
             throw new InvalidOperationException("Installed Builder did not close cleanly.");
     }
