@@ -19,6 +19,8 @@ try
     File.WriteAllText(other, "Picked separately");
     var binary = Path.Combine(root, "binary.bin");
     File.WriteAllBytes(binary, [0, 1, 2]);
+    for (var i = 0; i < 80; i++)
+        File.WriteAllText(Path.Combine(root, $"wide-{i:00}-{new string('w', 80)}.txt"), "");
 
     if (args.Length == 2)
     {
@@ -44,6 +46,11 @@ try
         var pattern = (ScrollPattern)scroll.GetCurrentPattern(ScrollPattern.Pattern);
         Check(pattern.Current.HorizontallyScrollable, "A long line can scroll horizontally");
         Check(pattern.Current.VerticallyScrollable, "Long document can scroll vertically");
+        var handle = (nint)window.Current.NativeWindowHandle;
+        NativeWheel.Focus(handle);
+        CheckWheel(handle, scroll, "document pane");
+        CheckWheel(handle, tree, "folder tree");
+        Console.WriteLine("PASS Shift+wheel horizontal and plain wheel vertical in both panes");
         pattern.SetScrollPercent(ScrollPattern.NoScroll, 100);
         WaitFor(() => pattern.Current.VerticalScrollPercent >= 99.9 ? scroll : null, "scroll to the end of a long document");
         ChoosePath(window, "Open File", "Open File in Builder", other);
@@ -71,6 +78,28 @@ static string? ViewerText(AutomationElement window)
     var viewport = Find(window, AutomationElement.AutomationIdProperty, "TextViewport");
     return viewport?.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern) == true
         ? ((ValuePattern)pattern).Current.Value : null;
+}
+
+static void CheckWheel(nint window, AutomationElement pane, string name)
+{
+    var scroll = (ScrollPattern)pane.GetCurrentPattern(ScrollPattern.Pattern);
+    var bounds = pane.Current.BoundingRectangle;
+    var x = (int)(bounds.Left + bounds.Width / 2);
+    var y = (int)(bounds.Top + bounds.Height / 2);
+    scroll.SetScrollPercent(ScrollPattern.NoScroll, 0);
+    WaitFor(() => scroll.Current.VerticalScrollPercent == 0 ? pane : null, $"{name} at top");
+    var horizontal = scroll.Current.HorizontalScrollPercent;
+    NativeWheel.Run(window, x, y, -120, shift: false, () =>
+        WaitFor(() => scroll.Current.VerticalScrollPercent > 0 ? pane : null, $"plain wheel down in {name}"));
+    Check(scroll.Current.HorizontalScrollPercent == horizontal, $"Plain wheel must not scroll {name} horizontally");
+    var vertical = scroll.Current.VerticalScrollPercent;
+    NativeWheel.Run(window, x, y, -120, shift: true, () =>
+        WaitFor(() => scroll.Current.HorizontalScrollPercent > Math.Max(0, horizontal) ? pane : null, $"Shift+wheel right in {name}"));
+    Check(scroll.Current.VerticalScrollPercent == vertical, $"Shift+wheel must not scroll {name} vertically");
+    var right = scroll.Current.HorizontalScrollPercent;
+    NativeWheel.Run(window, x, y, 120, shift: true, () =>
+        WaitFor(() => scroll.Current.HorizontalScrollPercent < right ? pane : null, $"Shift+wheel left in {name}"));
+    Check(scroll.Current.VerticalScrollPercent == vertical, $"Shift+wheel must not scroll {name} vertically");
 }
 
 static AutomationElement? Find(AutomationElement parent, AutomationProperty property, string value) =>

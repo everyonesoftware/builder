@@ -4,6 +4,7 @@ Builder is a Windows-first text editor built around its own document model and t
 
 - **Open Folder** · `Ctrl+Shift+O`
 - **Open File** · `Ctrl+O`
+- **Scroll horizontally** · `Shift` + mouse wheel in the document pane or folder tree.
 - You can pass a file or folder path to `Builder.exe` as its first argument.
 
 The sidebar reads one directory at a time. Directory junctions and other reparse-point directories are displayed but aren't expanded. Folder listing and file decoding run off the UI thread. The viewport formats only the visible lines plus a buffer and supports vertical and horizontal scrolling.
