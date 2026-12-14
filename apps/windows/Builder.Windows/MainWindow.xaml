@@ -45,6 +45,10 @@
                         <Separator/>
                         <MenuItem Header="Exit" AutomationProperties.AutomationId="ExitItem" Click="ExitBuilder"/>
                     </MenuItem>
+                    <MenuItem x:Name="ViewMenu" Header="_View" AutomationProperties.AutomationId="ViewMenu">
+                        <MenuItem x:Name="ExtensionsItem" Header="_Extensions" AutomationProperties.AutomationId="ExtensionsItem"
+                                  Click="ShowExtensions"/>
+                    </MenuItem>
                 </Menu>
             </StackPanel>
         </Grid>
@@ -98,18 +102,18 @@
                                TextWrapping="Wrap" TextAlignment="Center" IsHitTestVisible="False"/>
                 </Grid>
             </DockPanel>
-            <DockPanel x:Name="AboutDocument" Grid.Column="2" Margin="0,4,8,8" Visibility="Collapsed">
+            <DockPanel x:Name="ToolDocument" Grid.Column="2" Margin="0,4,8,8" Visibility="Collapsed">
                 <Border DockPanel.Dock="Top" Margin="14,0,0,0" BorderThickness="0,0,0,1"
                         BorderBrush="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}">
                     <DockPanel MinHeight="35">
-                        <Button x:Name="CloseAboutButton" DockPanel.Dock="Right" Content="×" FontSize="17"
+                        <Button x:Name="CloseToolDocumentButton" DockPanel.Dock="Right" Content="×" FontSize="17"
                                 Width="28" Height="26" MinWidth="0" Padding="0" Background="Transparent" BorderThickness="0"
-                                AutomationProperties.AutomationId="CloseAbout" AutomationProperties.Name="Close About Builder"
-                                ToolTip="Close About Builder" Click="CloseAbout"/>
-                        <TextBlock Text="About Builder" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                AutomationProperties.AutomationId="CloseToolDocument" Click="CloseToolDocument"/>
+                        <TextBlock x:Name="ToolDocumentTitle" VerticalAlignment="Center" FontWeight="SemiBold"/>
                     </DockPanel>
                 </Border>
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer x:Name="AboutContent" Visibility="Collapsed"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="26,23,20,20" MaxWidth="560" HorizontalAlignment="Left">
                         <TextBlock Text="About Builder" FontSize="28" FontWeight="SemiBold"
                                    AutomationProperties.HeadingLevel="Level1"/>
@@ -139,7 +143,9 @@
                                 <TextBlock x:Name="AboutUpdateStatus" AutomationProperties.AutomationId="AboutUpdateStatus"
                                            TextWrapping="Wrap"/>
                                 <TextBlock x:Name="ReleaseLink" Margin="0,4,0,0" TextWrapping="Wrap" Visibility="Collapsed">
-                                    <Hyperlink AutomationProperties.AutomationId="AboutReleasesLink" Click="OpenReleases">View releases on GitHub ↗</Hyperlink>
+                                    <Hyperlink AutomationProperties.AutomationId="AboutReleasesLink"
+                                               NavigateUri="https://github.com/everyonesoftware/builder/releases"
+                                               RequestNavigate="OpenReleases">View releases on GitHub ↗</Hyperlink>
                                 </TextBlock>
                             </StackPanel>
                         </Grid>

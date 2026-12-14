@@ -1,5 +1,8 @@
 using System.Net;
 using System.Net.Http;
+using System.Runtime.ExceptionServices;
+using System.Windows.Controls;
+using System.Windows.Documents;
 using Builder.Windows;
 
 internal static class ReleaseChecks
@@ -13,6 +16,33 @@ internal static class ReleaseChecks
         Check(HttpStatusCode.OK, """{"tag_name":25}""", null);
         Check(HttpStatusCode.OK, "not JSON", null);
         Console.WriteLine("PASS GitHub release response parsing and unavailable states");
+        CheckReleasesLink();
+    }
+
+    private static void CheckReleasesLink()
+    {
+        ExceptionDispatchInfo? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var window = new MainWindow();
+                try
+                {
+                    var link = (Hyperlink)((TextBlock)window.FindName("ReleaseLink")).Inlines.FirstInline;
+                    var actual = link.NavigateUri?.AbsoluteUri;
+                    if (actual != "https://github.com/everyonesoftware/builder/releases")
+                        throw new InvalidOperationException($"Expected the GitHub releases index, got {actual ?? "no navigation URI"}.");
+                }
+                finally { window.Close(); }
+            }
+            catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        failure?.Throw();
+        Console.WriteLine("PASS About link targets the GitHub releases index");
     }
 
     private static void Check(HttpStatusCode status, string body, Version? expected)

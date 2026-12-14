@@ -5,6 +5,7 @@ Builder is a Windows-first text editor built around its own document model and t
 - **Open Folder** · `Ctrl+Shift+O`
 - **Open File** · `Ctrl+O`
 - **About Builder** · Open from the title-bar **File** menu to see the installed version, repository, and update status. If GitHub can’t provide release metadata without signing in, use the Releases link in About.
+- **Extensions** · Open from the title-bar **View** menu. The page is empty for now; close it to return to your file.
 - **Scroll horizontally** · `Shift` + mouse wheel in the document pane or folder tree.
 - You can pass a file or folder path to `Builder.exe` as its first argument.
 

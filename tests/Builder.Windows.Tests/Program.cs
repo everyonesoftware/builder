@@ -8,6 +8,7 @@ var root = Directory.CreateTempSubdirectory("builder-ui-").FullName;
 try
 {
     ReleaseChecks.Run();
+    DocumentViews.Check();
     ViewportRendering.Check(root);
     if (args[0] == "--render-only") return;
     var executable = Path.GetFullPath(args[0]);
@@ -66,6 +67,13 @@ try
         Console.WriteLine("PASS Shift+wheel horizontal and plain wheel vertical in both panes");
         pattern.SetScrollPercent(ScrollPattern.NoScroll, 100);
         WaitFor(() => pattern.Current.VerticalScrollPercent >= 99.9 ? scroll : null, "scroll to the end of a long document");
+        InvokeMenuItem(window, "ExtensionsItem", "ViewMenu");
+        var closeExtensions = WaitFor(() => Find(window, AutomationElement.NameProperty, "Close Extensions"), "Close Extensions button");
+        Check(Find(window, AutomationElement.AutomationIdProperty, "Explorer") is not null, "Extensions keeps the Explorer visible");
+        ((InvokePattern)closeExtensions.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        WaitFor(() => ViewerText(window) == text && pattern.Current.VerticalScrollPercent >= 99.9 ? scroll : null,
+            "Extensions closes back to the same document and scroll offset");
+        Console.WriteLine("PASS View → Extensions and document restoration");
         InvokeMenuItem(window, "AboutItem");
         WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "AboutRepository"), "About repository link");
         var version = FileVersionInfo.GetVersionInfo(executable).ProductVersion?.Split('+')[0];
@@ -75,7 +83,7 @@ try
             "terminal About update status", TimeSpan.FromSeconds(10));
         if (updates.Current.Name.StartsWith("Couldn", StringComparison.Ordinal))
             WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "AboutReleasesLink"), "GitHub Releases fallback link");
-        var closeAbout = WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "CloseAbout"), "Close About button");
+        var closeAbout = WaitFor(() => Find(window, AutomationElement.NameProperty, "Close About Builder"), "Close About button");
         ((InvokePattern)closeAbout.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
         WaitFor(() => ViewerText(window) == text && pattern.Current.VerticalScrollPercent >= 99.9 ? scroll : null,
             "About closes back to the same document and scroll offset");
@@ -185,15 +193,15 @@ static void ChoosePath(AutomationElement window, string button, string title, st
     }
 }
 
-static AutomationElement FindMenuItem(AutomationElement window, string id)
+static AutomationElement FindMenuItem(AutomationElement window, string id, string menuId = "FileMenu")
 {
-    var menu = WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "FileMenu"), "File menu");
+    var menu = WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, menuId), menuId);
     ((ExpandCollapsePattern)menu.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
     return WaitFor(() => Find(menu, AutomationElement.AutomationIdProperty, id), id);
 }
 
-static void InvokeMenuItem(AutomationElement window, string id) =>
-    ((InvokePattern)FindMenuItem(window, id).GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+static void InvokeMenuItem(AutomationElement window, string id, string menuId = "FileMenu") =>
+    ((InvokePattern)FindMenuItem(window, id, menuId).GetCurrentPattern(InvokePattern.Pattern)).Invoke();
 
 static void InvokeListItem(AutomationElement dialog, string name)
 {

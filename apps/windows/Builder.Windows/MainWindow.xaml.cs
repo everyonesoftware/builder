@@ -3,8 +3,10 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Navigation;
 using Builder.Core;
 using Microsoft.Win32;
 
@@ -47,15 +49,10 @@ public partial class MainWindow : Window
 
     private async void ShowAbout(object sender, RoutedEventArgs e)
     {
-        if (AboutDocument.IsVisible) return;
-        FileDocument.Visibility = Visibility.Hidden;
-        AboutDocument.Visibility = Visibility.Visible;
+        if (AboutContent.Visibility == Visibility.Visible) return;
+        ShowToolDocument(isAbout: true);
         AboutUpdateStatus.Text = "Checking for updates…";
         ReleaseLink.Visibility = Visibility.Collapsed;
-        _ = Dispatcher.InvokeAsync(() =>
-        {
-            if (AboutDocument.IsVisible) CloseAboutButton.Focus();
-        }, System.Windows.Threading.DispatcherPriority.Input);
 
         var token = ReplaceRequest(ref aboutRequest);
         var latest = await BuilderReleases.GetLatestAsync(ReleaseClient, token);
@@ -66,24 +63,52 @@ public partial class MainWindow : Window
         ReleaseLink.Visibility = latest is null || latest > installed ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void HideAbout()
+    private void ShowExtensions(object sender, RoutedEventArgs e)
     {
         StopRequest(ref aboutRequest);
-        AboutDocument.Visibility = Visibility.Collapsed;
+        ShowToolDocument(isAbout: false);
+    }
+
+    private void ShowToolDocument(bool isAbout)
+    {
+        var title = isAbout ? "About Builder" : "Extensions";
+        var closeLabel = $"Close {title}";
+        ToolDocumentTitle.Text = title;
+        CloseToolDocumentButton.ToolTip = closeLabel;
+        AutomationProperties.SetName(CloseToolDocumentButton, closeLabel);
+        FileDocument.Visibility = Visibility.Hidden;
+        AboutContent.Visibility = isAbout ? Visibility.Visible : Visibility.Collapsed;
+        ToolDocument.Visibility = Visibility.Visible;
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (ToolDocument.IsVisible) CloseToolDocumentButton.Focus();
+        }, System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    private void ShowFileDocument()
+    {
+        StopRequest(ref aboutRequest);
+        ToolDocument.Visibility = Visibility.Collapsed;
+        AboutContent.Visibility = Visibility.Collapsed;
         FileDocument.Visibility = Visibility.Visible;
     }
 
-    private void CloseAbout(object sender, RoutedEventArgs e)
+    private void CloseToolDocument(object sender, RoutedEventArgs e)
     {
-        HideAbout();
-        FileMenu.Focus();
+        var menu = AboutContent.Visibility == Visibility.Visible ? FileMenu : ViewMenu;
+        ShowFileDocument();
+        menu.Focus();
     }
 
     private void ExitBuilder(object sender, RoutedEventArgs e) => Close();
 
     private void OpenRepository(object sender, RoutedEventArgs e) => OpenInBrowser(BuilderReleases.Repository);
 
-    private void OpenReleases(object sender, RoutedEventArgs e) => OpenInBrowser(BuilderReleases.Repository + "/releases/latest");
+    private void OpenReleases(object sender, RequestNavigateEventArgs e)
+    {
+        e.Handled = true;
+        OpenInBrowser(e.Uri.AbsoluteUri);
+    }
 
     private void OpenInBrowser(string url)
     {
@@ -102,7 +127,7 @@ public partial class MainWindow : Window
 
     private async Task OpenFolderAsync(string path)
     {
-        HideAbout();
+        ShowFileDocument();
         var token = ReplaceRequest(ref workspaceRequest);
         StopRequest(ref fileRequest);
         selectedContainer = null;
@@ -158,7 +183,7 @@ public partial class MainWindow : Window
 
     private async Task OpenFileAsync(string path)
     {
-        HideAbout();
+        ShowFileDocument();
         var token = ReplaceRequest(ref fileRequest);
         var fileName = Path.GetFileName(path);
         FileLabel.ToolTip = path;
