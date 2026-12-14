@@ -1,0 +1,150 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows.Automation;
+
+if (args.Length != 1) throw new ArgumentException("Pass the path to Builder.exe.");
+var executable = Path.GetFullPath(args[0]);
+var root = Directory.CreateTempSubdirectory("builder-ui-").FullName;
+try
+{
+    ViewportRendering.Check(root);
+    var nested = Directory.CreateDirectory(Path.Combine(root, "Nested")).FullName;
+    var text = "Builder fixture — 世界\r\n" + new string('x', 250) + "\n" +
+        string.Join('\n', Enumerable.Range(1, 500).Select(i => $"Line {i:000}"));
+    var file = Path.Combine(nested, "message.txt");
+    File.WriteAllText(file, text);
+    var other = Path.Combine(nested, "other.txt");
+    File.WriteAllText(other, "Picked separately");
+    var binary = Path.Combine(root, "binary.bin");
+    File.WriteAllBytes(binary, [0, 1, 2]);
+
+    CheckApp(executable, null, window =>
+    {
+        ChoosePath(window, "Open Folder", "Open Folder in Builder", root);
+        var tree = WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "Explorer"), "folder tree");
+        var folder = WaitFor(() => Find(tree, AutomationElement.NameProperty, "Nested"), "nested folder");
+        Check(Find(tree, AutomationElement.NameProperty, "message.txt") is null, "Unexpanded folder does not expose its files");
+        ((ExpandCollapsePattern)folder.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
+        var item = WaitFor(() => Find(tree, AutomationElement.NameProperty, "message.txt"), "nested file");
+        ((SelectionItemPattern)item.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        WaitFor(() => ViewerText(window) == text ? window : null, "selected UTF-8 file in custom viewer");
+        var scroll = WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "DocumentScroll"), "document scroll area");
+        var pattern = (ScrollPattern)scroll.GetCurrentPattern(ScrollPattern.Pattern);
+        Check(pattern.Current.HorizontallyScrollable, "A long line can scroll horizontally");
+        Check(pattern.Current.VerticallyScrollable, "Long document can scroll vertically");
+        pattern.SetScrollPercent(ScrollPattern.NoScroll, 100);
+        WaitFor(() => pattern.Current.VerticalScrollPercent >= 99.9 ? scroll : null, "scroll to the end of a long document");
+        ChoosePath(window, "Open File", "Open File in Builder", other);
+        WaitFor(() => ViewerText(window) == "Picked separately" ? window : null, "file picked from Open File dialog");
+        ((SelectionItemPattern)item.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        WaitFor(() => ViewerText(window) == text ? window : null, "reselect nested file after using picker");
+        var bad = WaitFor(() => Find(tree, AutomationElement.NameProperty, "binary.bin"), "binary file tree item");
+        ((SelectionItemPattern)bad.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        WaitFor(() => Find(window, AutomationElement.NameProperty, "This file contains non-text control characters."), "binary file error");
+        Check(ViewerText(window) == "", "Previous document clears on failed open");
+
+        Console.WriteLine("PASS Windows folder and file pickers, lazy tree, Unicode text, scrolling and binary error");
+    });
+
+    CheckApp(executable, file, window =>
+    {
+        WaitFor(() => ViewerText(window) == text ? window : null, "standalone text file");
+        Console.WriteLine("PASS Windows standalone text file");
+    });
+}
+finally { Directory.Delete(root, recursive: true); }
+
+static string? ViewerText(AutomationElement window)
+{
+    var viewport = Find(window, AutomationElement.AutomationIdProperty, "TextViewport");
+    return viewport?.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern) == true
+        ? ((ValuePattern)pattern).Current.Value : null;
+}
+
+static AutomationElement? Find(AutomationElement parent, AutomationProperty property, string value) =>
+    parent.FindFirst(TreeScope.Descendants, new PropertyCondition(property, value));
+
+static AutomationElement WaitFor(Func<AutomationElement?> get, string description)
+{
+    var timer = Stopwatch.StartNew();
+    do
+    {
+        var result = get();
+        if (result is not null) return result;
+        Thread.Sleep(40);
+    } while (timer.Elapsed < TimeSpan.FromSeconds(5));
+    throw new InvalidOperationException($"Timed out waiting for {description}.");
+}
+
+static void ChoosePath(AutomationElement window, string button, string title, string path)
+{
+    var invoke = WaitFor(() => Find(window, AutomationElement.NameProperty, button), button);
+    // Invoke can wait until a modal dialog closes; keep the automation thread free to drive it.
+    var activation = Task.Run(() => ((InvokePattern)invoke.GetCurrentPattern(InvokePattern.Pattern)).Invoke());
+    var dialog = WaitFor(() => Find(window, AutomationElement.NameProperty, title), title);
+    if (button == "Open File")
+    {
+        InvokeListItem(dialog, "Nested");
+        InvokeListItem(dialog, Path.GetFileNameWithoutExtension(path));
+    }
+    else
+    {
+        var field = WaitFor(() => dialog.FindAll(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit))
+            .Cast<AutomationElement>().FirstOrDefault(element => element.TryGetCurrentPattern(ValuePattern.Pattern, out _) &&
+                element.Current.Name.StartsWith("Folder", StringComparison.Ordinal)), "native folder path field");
+        field.SetFocus();
+        ((ValuePattern)field.GetCurrentPattern(ValuePattern.Pattern)).SetValue(path);
+        var accept = WaitFor(() => dialog.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.AutomationIdProperty, "1"),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button))), "native folder picker confirmation");
+        ((InvokePattern)accept.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+    }
+    activation.GetAwaiter().GetResult();
+    try { WaitFor(() => Find(window, AutomationElement.NameProperty, title) is null ? window : null, $"{title} to close"); }
+    catch (InvalidOperationException)
+    {
+        foreach (AutomationElement element in dialog.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text)))
+            Console.Error.WriteLine($"Dialog text: {element.Current.Name}");
+        throw;
+    }
+}
+
+static void InvokeListItem(AutomationElement dialog, string name)
+{
+    var item = WaitFor(() => dialog.FindAll(TreeScope.Descendants,
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)).Cast<AutomationElement>()
+        .FirstOrDefault(element => element.Current.Name == name || Path.GetFileNameWithoutExtension(element.Current.Name) == name),
+        $"native picker item {name}");
+    ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+}
+
+static void CheckApp(string executable, string? path, Action<AutomationElement> test)
+{
+    var info = new ProcessStartInfo(executable) { UseShellExecute = false };
+    if (path is not null) info.ArgumentList.Add(path);
+    using var app = Process.Start(info) ?? throw new InvalidOperationException("Builder did not start.");
+    try
+    {
+        var window = WaitFor(() =>
+        {
+            app.Refresh();
+            if (app.HasExited) throw new InvalidOperationException($"Builder exited with code {app.ExitCode}.");
+            return app.MainWindowHandle == IntPtr.Zero ? null : AutomationElement.FromHandle(app.MainWindowHandle);
+        }, "Builder window");
+        test(window);
+    }
+    finally
+    {
+        if (!app.HasExited)
+        {
+            app.CloseMainWindow();
+            if (!app.WaitForExit(3000)) { app.Kill(); app.WaitForExit(); }
+        }
+    }
+}
+
+static void Check(bool condition, string description)
+{
+    if (!condition) throw new InvalidOperationException(description);
+}

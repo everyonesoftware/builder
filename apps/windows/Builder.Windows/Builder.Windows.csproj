@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>Builder</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../../../src/Builder.Core/Builder.Core.csproj" /></ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="Builder.Windows.Tests" /></ItemGroup>
+</Project>
