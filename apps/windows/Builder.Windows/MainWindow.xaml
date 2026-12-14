@@ -16,6 +16,15 @@
                 <TextBlock Text="{Binding Label}" VerticalAlignment="Center"/>
             </StackPanel>
         </HierarchicalDataTemplate>
+        <DataTemplate x:Key="DocumentTabHeader">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="×" FontSize="16" Width="24" Height="24" MinWidth="0"
+                        Padding="0" Margin="6,0,0,0" Background="Transparent" BorderThickness="0"
+                        AutomationProperties.Name="{Binding StringFormat='Close {0}'}"
+                        Tag="{Binding RelativeSource={RelativeSource AncestorType=TabItem}}" Click="CloseDocumentTab"/>
+                <TextBlock Text="{Binding}" MaxWidth="180" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+            </DockPanel>
+        </DataTemplate>
     </Window.Resources>
     <Window.InputBindings>
         <KeyBinding Gesture="Ctrl+O" Command="{x:Static local:MainWindow.OpenFileCommand}"/>
@@ -86,34 +95,32 @@
                     </ControlTemplate>
                 </GridSplitter.Template>
             </GridSplitter>
-            <DockPanel x:Name="FileDocument" Grid.Column="2" Margin="0,4,8,8">
-                <TextBlock DockPanel.Dock="Top" x:Name="FileLabel" Text="No file open"
-                           FontWeight="SemiBold" Margin="14,6,10,7" TextTrimming="CharacterEllipsis"/>
-                <TextBlock DockPanel.Dock="Bottom" x:Name="FileStatus" Text="Read only" Margin="14,5,10,2" Opacity="0.72"/>
-                <Grid>
-                    <ScrollViewer x:Name="DocumentScroll" AutomationProperties.AutomationId="DocumentScroll"
-                                  AutomationProperties.Name="Document scroll area" CanContentScroll="True"
-                                  HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
-                        <local:TextViewport x:Name="Viewport" AutomationProperties.AutomationId="TextViewport"
-                                            AutomationProperties.Name="File contents"/>
-                    </ScrollViewer>
-                    <TextBlock x:Name="Message" Text="Open a file or choose one from the folder tree."
-                               HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20"
-                               TextWrapping="Wrap" TextAlignment="Center" IsHitTestVisible="False"/>
-                </Grid>
-            </DockPanel>
-            <DockPanel x:Name="ToolDocument" Grid.Column="2" Margin="0,4,8,8" Visibility="Collapsed">
-                <Border DockPanel.Dock="Top" Margin="14,0,0,0" BorderThickness="0,0,0,1"
-                        BorderBrush="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}">
-                    <DockPanel MinHeight="35">
-                        <Button x:Name="CloseToolDocumentButton" DockPanel.Dock="Right" Content="×" FontSize="17"
-                                Width="28" Height="26" MinWidth="0" Padding="0" Background="Transparent" BorderThickness="0"
-                                AutomationProperties.AutomationId="CloseToolDocument" Click="CloseToolDocument"/>
-                        <TextBlock x:Name="ToolDocumentTitle" VerticalAlignment="Center" FontWeight="SemiBold"/>
-                    </DockPanel>
-                </Border>
-                <ScrollViewer x:Name="AboutContent" Visibility="Collapsed"
-                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <TextBlock x:Name="EmptyDocuments" Grid.Column="2" Text="Open a file or choose one from the folder tree."
+                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20"
+                       TextWrapping="Wrap" TextAlignment="Center"/>
+            <TabControl x:Name="DocumentTabs" Grid.Column="2" Margin="0,4,8,8" Visibility="Collapsed"
+                        AutomationProperties.Name="Documents" AutomationProperties.AutomationId="DocumentTabs">
+                <TabControl.Template>
+                    <ControlTemplate TargetType="TabControl">
+                        <DockPanel KeyboardNavigation.TabNavigation="Local">
+                            <Border DockPanel.Dock="Top" BorderThickness="0,0,0,1"
+                                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                                              Focusable="False" PanningMode="HorizontalOnly">
+                                    <StackPanel IsItemsHost="True" Orientation="Horizontal"
+                                                KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                </ScrollViewer>
+                            </Border>
+                            <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"
+                                              KeyboardNavigation.TabNavigation="Local"/>
+                        </DockPanel>
+                    </ControlTemplate>
+                </TabControl.Template>
+                <TabItem x:Name="ExtensionsTab" Header="Extensions" HeaderTemplate="{StaticResource DocumentTabHeader}"
+                         AutomationProperties.Name="Extensions"/>
+                <TabItem x:Name="AboutTab" Header="About Builder" HeaderTemplate="{StaticResource DocumentTabHeader}"
+                         AutomationProperties.Name="About Builder">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="26,23,20,20" MaxWidth="560" HorizontalAlignment="Left">
                         <TextBlock Text="About Builder" FontSize="28" FontWeight="SemiBold"
                                    AutomationProperties.HeadingLevel="Level1"/>
@@ -151,7 +158,8 @@
                         </Grid>
                     </StackPanel>
                 </ScrollViewer>
-            </DockPanel>
+                </TabItem>
+            </TabControl>
         </Grid>
     </Grid>
 </Window>

@@ -8,7 +8,7 @@ var root = Directory.CreateTempSubdirectory("builder-ui-").FullName;
 try
 {
     ReleaseChecks.Run();
-    DocumentViews.Check();
+    DocumentViews.Check(root);
     ViewportRendering.Check(root);
     if (args[0] == "--render-only") return;
     var executable = Path.GetFullPath(args[0]);
@@ -90,6 +90,16 @@ try
         Console.WriteLine("PASS About document, installed version and document restoration");
         ChoosePath(window, "OpenFileItem", "Open File in Builder", other);
         WaitFor(() => ViewerText(window) == "Picked separately" ? window : null, "file picked from Open File dialog");
+        var tabs = WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "DocumentTabs"), "document tabs");
+        var originalTab = WaitFor(() => Find(tabs, AutomationElement.NameProperty, "message.txt"), "first file still open");
+        var otherTab = WaitFor(() => Find(tabs, AutomationElement.NameProperty, "other.txt"), "second file tab");
+        ((SelectionItemPattern)originalTab.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        WaitFor(() => ViewerText(window) == text && pattern.Current.VerticalScrollPercent >= 99.9 ? scroll : null,
+            "selecting the first tab restores its file and scroll position");
+        var closeOther = WaitFor(() => Find(otherTab, AutomationElement.NameProperty, "Close other.txt"), "second file close button");
+        ((InvokePattern)closeOther.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        WaitFor(() => Find(tabs, AutomationElement.NameProperty, "other.txt") is null && ViewerText(window) == text ? tabs : null,
+            "closing the background tab leaves the selected file open");
         ((SelectionItemPattern)item.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
         WaitFor(() => ViewerText(window) == text ? window : null, "reselect nested file after using picker");
         var bad = WaitFor(() => Find(tree, AutomationElement.NameProperty, "binary.bin"), "binary file tree item");

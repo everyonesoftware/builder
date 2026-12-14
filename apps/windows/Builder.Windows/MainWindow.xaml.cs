@@ -7,6 +7,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Navigation;
+using System.Windows.Threading;
 using Builder.Core;
 using Microsoft.Win32;
 
@@ -18,8 +19,10 @@ public partial class MainWindow : Window
     public static RoutedCommand OpenFolderCommand { get; } = new();
 
     private static readonly HttpClient ReleaseClient = new() { Timeout = TimeSpan.FromSeconds(6) };
+    // Case-sensitive directories can contain different files whose names differ only by case.
+    private readonly Dictionary<string, TabItem> fileTabs = new(StringComparer.Ordinal);
+    private readonly Dictionary<TabItem, CancellationTokenSource> pendingFiles = [];
     private CancellationTokenSource? workspaceRequest;
-    private CancellationTokenSource? fileRequest;
     private CancellationTokenSource? aboutRequest;
     private string? workspacePath;
     private TreeViewItem? selectedContainer;
@@ -27,18 +30,19 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        DocumentTabs.Items.Clear();
+        DocumentTabs.SelectionChanged += DocumentSelectionChanged;
         AboutVersion.Text = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
         Explorer.AddHandler(TreeViewItem.SelectedEvent, new RoutedEventHandler((_, e) =>
             selectedContainer = e.OriginalSource as TreeViewItem));
         CommandBindings.Add(new(OpenFileCommand, async (_, _) =>
         {
-            var picker = new OpenFileDialog { Title = "Open File in Builder", Filter = "All files|*.*", InitialDirectory = workspacePath ?? "" };
-            if (picker.ShowDialog(this) == true)
+            var picker = new OpenFileDialog
             {
-                if (selectedContainer is { IsSelected: true } selected && ReferenceEquals(selected.DataContext, Explorer.SelectedItem))
-                    selected.IsSelected = false;
-                await OpenFileAsync(picker.FileName);
-            }
+                Title = "Open File in Builder", Filter = "All files|*.*", InitialDirectory = workspacePath ?? "", Multiselect = true
+            };
+            if (picker.ShowDialog(this) == true)
+                await Task.WhenAll(picker.FileNames.Select(OpenFileAsync));
         }));
         CommandBindings.Add(new(OpenFolderCommand, async (_, _) =>
         {
@@ -47,10 +51,21 @@ public partial class MainWindow : Window
         }));
     }
 
-    private async void ShowAbout(object sender, RoutedEventArgs e)
+    private void ShowAbout(object sender, RoutedEventArgs e) => OpenToolTab(AboutTab);
+
+    private void ShowExtensions(object sender, RoutedEventArgs e) => OpenToolTab(ExtensionsTab);
+
+    private void OpenToolTab(TabItem tab)
     {
-        if (AboutContent.Visibility == Visibility.Visible) return;
-        ShowToolDocument(isAbout: true);
+        ActivateTab(tab);
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (tab.IsSelected) tab.Focus();
+        }, DispatcherPriority.Input);
+    }
+
+    private async void CheckForUpdates()
+    {
         AboutUpdateStatus.Text = "Checking for updates…";
         ReleaseLink.Visibility = Visibility.Collapsed;
 
@@ -63,41 +78,57 @@ public partial class MainWindow : Window
         ReleaseLink.Visibility = latest is null || latest > installed ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void ShowExtensions(object sender, RoutedEventArgs e)
+    private void ActivateTab(TabItem tab)
     {
-        StopRequest(ref aboutRequest);
-        ShowToolDocument(isAbout: false);
+        EmptyDocuments.Visibility = Visibility.Collapsed;
+        DocumentTabs.Visibility = Visibility.Visible;
+        if (!DocumentTabs.Items.Contains(tab)) DocumentTabs.Items.Add(tab);
+        DocumentTabs.SelectedItem = tab;
     }
 
-    private void ShowToolDocument(bool isAbout)
+    private void DocumentSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        var title = isAbout ? "About Builder" : "Extensions";
-        var closeLabel = $"Close {title}";
-        ToolDocumentTitle.Text = title;
-        CloseToolDocumentButton.ToolTip = closeLabel;
-        AutomationProperties.SetName(CloseToolDocumentButton, closeLabel);
-        FileDocument.Visibility = Visibility.Hidden;
-        AboutContent.Visibility = isAbout ? Visibility.Visible : Visibility.Collapsed;
-        ToolDocument.Visibility = Visibility.Visible;
-        _ = Dispatcher.InvokeAsync(() =>
+        if (e.Source != DocumentTabs) return;
+        var tab = DocumentTabs.SelectedItem as TabItem;
+        if (tab == AboutTab) CheckForUpdates();
+        else StopRequest(ref aboutRequest);
+
+        // Let a click on the previously open file in Explorer activate it again.
+        if (selectedContainer is { IsSelected: true, DataContext: ExplorerNode { Entry: { IsFolder: false } entry } } selected &&
+            ReferenceEquals(selected.DataContext, Explorer.SelectedItem) &&
+            !StringComparer.Ordinal.Equals(entry.Path, tab?.Tag as string))
+            selected.IsSelected = false;
+
+        if (tab is not null) _ = Dispatcher.InvokeAsync(() =>
         {
-            if (ToolDocument.IsVisible) CloseToolDocumentButton.Focus();
-        }, System.Windows.Threading.DispatcherPriority.Input);
+            if (tab.IsSelected) tab.BringIntoView();
+        }, DispatcherPriority.Loaded);
     }
 
-    private void ShowFileDocument()
+    private void CloseDocumentTab(object sender, RoutedEventArgs e)
     {
-        StopRequest(ref aboutRequest);
-        ToolDocument.Visibility = Visibility.Collapsed;
-        AboutContent.Visibility = Visibility.Collapsed;
-        FileDocument.Visibility = Visibility.Visible;
-    }
+        if (sender is not Button { Tag: TabItem tab }) return;
+        var index = DocumentTabs.Items.IndexOf(tab);
+        if (index < 0) return;
 
-    private void CloseToolDocument(object sender, RoutedEventArgs e)
-    {
-        var menu = AboutContent.Visibility == Visibility.Visible ? FileMenu : ViewMenu;
-        ShowFileDocument();
-        menu.Focus();
+        if (tab.Tag is string path) fileTabs.Remove(path);
+        CancelFileOpen(tab);
+
+        var restoreFocus = tab.IsSelected || tab.IsKeyboardFocusWithin;
+        if (tab.IsSelected && DocumentTabs.Items.Count > 1)
+            DocumentTabs.SelectedIndex = index + 1 < DocumentTabs.Items.Count ? index + 1 : index - 1;
+        DocumentTabs.Items.RemoveAt(index);
+        if (DocumentTabs.Items.IsEmpty)
+        {
+            DocumentTabs.Visibility = Visibility.Collapsed;
+            EmptyDocuments.Visibility = Visibility.Visible;
+        }
+        if (restoreFocus)
+        {
+            if (DocumentTabs.SelectedItem is TabItem next) next.Focus();
+            else if (tab == ExtensionsTab) ViewMenu.Focus();
+            else FileMenu.Focus();
+        }
     }
 
     private void ExitBuilder(object sender, RoutedEventArgs e) => Close();
@@ -127,11 +158,8 @@ public partial class MainWindow : Window
 
     private async Task OpenFolderAsync(string path)
     {
-        ShowFileDocument();
         var token = ReplaceRequest(ref workspaceRequest);
-        StopRequest(ref fileRequest);
         selectedContainer = null;
-        SetFileView("No file open", null, "Open a file or choose one from the folder tree.");
         workspacePath = path;
         var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
         FolderLabel.Text = string.IsNullOrEmpty(name) ? path : name;
@@ -183,31 +211,58 @@ public partial class MainWindow : Window
 
     private async Task OpenFileAsync(string path)
     {
-        ShowFileDocument();
-        var token = ReplaceRequest(ref fileRequest);
+        // Keep invalid startup paths on the normal per-tab error path.
+        try { path = Path.GetFullPath(path); }
+        catch (Exception error) when (IsFileError(error)) { }
+        if (fileTabs.TryGetValue(path, out var existing))
+        {
+            ActivateTab(existing);
+            if (existing.Content is FileDocumentView { LoadFailed: true } failedView)
+                await LoadFileAsync(path, existing, failedView);
+            return;
+        }
+
         var fileName = Path.GetFileName(path);
-        FileLabel.ToolTip = path;
-        SetFileView(fileName, null, "Opening file…");
+        if (string.IsNullOrEmpty(fileName)) fileName = path;
+        var view = new FileDocumentView();
+        var tab = new TabItem
+        {
+            Header = fileName, HeaderTemplate = (DataTemplate)FindResource("DocumentTabHeader"),
+            Content = view, ToolTip = path, Tag = path
+        };
+        AutomationProperties.SetName(tab, fileName);
+        fileTabs.Add(path, tab);
+        ActivateTab(tab);
+        await LoadFileAsync(path, tab, view);
+    }
+
+    private async Task LoadFileAsync(string path, TabItem tab, FileDocumentView view)
+    {
+        view.ShowLoading();
+        var request = new CancellationTokenSource();
+        pendingFiles.Add(tab, request);
+        var token = request.Token;
         try
         {
             var document = await Task.Run(() => TextDocument.Open(path, token), token);
-            if (!token.IsCancellationRequested) SetFileView(fileName, document, null);
+            if (!token.IsCancellationRequested) view.ShowResult(document, null);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (IsFileError(error))
         {
-            if (!token.IsCancellationRequested) SetFileView(fileName, null, error.Message);
+            if (!token.IsCancellationRequested) view.ShowResult(null, error.Message);
+        }
+        finally
+        {
+            if (pendingFiles.Remove(tab)) request.Dispose();
         }
     }
 
-    private void SetFileView(string name, TextDocument? document, string? message)
+    private void CancelFileOpen(TabItem tab)
     {
-        FileLabel.Text = name;
-        if (name == "No file open") FileLabel.ClearValue(ToolTipProperty);
-        Viewport.ShowDocument(document);
-        FileStatus.Text = document is null ? "Read only" : $"{document.LineCount:N0} lines  ·  Read only";
-        Message.Text = message ?? "";
-        Message.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
+        if (!pendingFiles.Remove(tab, out var request)) return;
+        request.Cancel();
+        request.Dispose();
     }
 
     private static Task<ExplorerNode[]> ReadFolderAsync(string path, CancellationToken token) => Task.Run(() =>
@@ -232,7 +287,7 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         StopRequest(ref workspaceRequest);
-        StopRequest(ref fileRequest);
+        foreach (var tab in pendingFiles.Keys.ToArray()) CancelFileOpen(tab);
         StopRequest(ref aboutRequest);
         base.OnClosed(e);
     }

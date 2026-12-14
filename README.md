@@ -3,9 +3,9 @@
 Builder is a Windows-first text editor built around its own document model and text viewport. The first milestone is read-only: open a folder, expand directories in the sidebar, and select a file to view it. You can also open a standalone file.
 
 - **Open Folder** · `Ctrl+Shift+O`
-- **Open File** · `Ctrl+O`
+- **Open File** · `Ctrl+O`. Select one or more files. Each opens in its own tab; switch between tabs to pick up where you left off, or click a tab’s **×** to close it.
 - **About Builder** · Open from the title-bar **File** menu to see the installed version, repository, and update status. If GitHub can’t provide release metadata without signing in, use the Releases link in About.
-- **Extensions** · Open from the title-bar **View** menu. The page is empty for now; close it to return to your file.
+- **Extensions** · Open from the title-bar **View** menu. Like About Builder, it opens in a tab alongside your files. The page is empty for now.
 - **Scroll horizontally** · `Shift` + mouse wheel in the document pane or folder tree.
 - You can pass a file or folder path to `Builder.exe` as its first argument.
 
