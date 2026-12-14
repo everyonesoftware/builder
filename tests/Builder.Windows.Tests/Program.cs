@@ -2,7 +2,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows.Automation;
 
-if (args.Length != 1) throw new ArgumentException("Pass the path to Builder.exe or --render-only.");
+if (args.Length != 1 && !(args.Length == 2 && args[1] == "--installed-smoke"))
+    throw new ArgumentException("Pass the path to Builder.exe [--installed-smoke] or --render-only.");
 var root = Directory.CreateTempSubdirectory("builder-ui-").FullName;
 try
 {
@@ -18,6 +19,16 @@ try
     File.WriteAllText(other, "Picked separately");
     var binary = Path.Combine(root, "binary.bin");
     File.WriteAllBytes(binary, [0, 1, 2]);
+
+    if (args.Length == 2)
+    {
+        CheckApp(executable, file, window =>
+        {
+            WaitFor(() => ViewerText(window) == text ? window : null, "installed Builder displaying its fixture");
+        }, requireGracefulExit: true);
+        Console.WriteLine("PASS installed Builder launched, displayed its fixture, and closed cleanly");
+        return;
+    }
 
     CheckApp(executable, null, window =>
     {
@@ -120,7 +131,7 @@ static void InvokeListItem(AutomationElement dialog, string name)
     ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
 }
 
-static void CheckApp(string executable, string? path, Action<AutomationElement> test)
+static void CheckApp(string executable, string? path, Action<AutomationElement> test, bool requireGracefulExit = false)
 {
     var info = new ProcessStartInfo(executable) { UseShellExecute = false };
     if (path is not null) info.ArgumentList.Add(path);
@@ -134,6 +145,8 @@ static void CheckApp(string executable, string? path, Action<AutomationElement> 
             return app.MainWindowHandle == IntPtr.Zero ? null : AutomationElement.FromHandle(app.MainWindowHandle);
         }, "Builder window");
         test(window);
+        if (requireGracefulExit && (!app.CloseMainWindow() || !app.WaitForExit(5000) || app.ExitCode != 0))
+            throw new InvalidOperationException("Installed Builder did not close cleanly.");
     }
     finally
     {

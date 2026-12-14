@@ -11,7 +11,8 @@
       "script": "scripts/build-windows-release.ps1",
       "prepare": "scripts/prepare-windows-release.mjs",
       "path": "artifacts/release-windows",
-      "inputs": ["apps/windows/"]
+      "evidencePath": "artifacts/windows-installer-evidence",
+      "inputs": ["apps/windows/", ".config/dotnet-tools.json", "scripts/test-windows-installer.ps1"]
     }
   }
 }

@@ -4,11 +4,13 @@
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
     <AssemblyName>Builder</AssemblyName>
+    <StartupObject>Builder.Windows.Program</StartupObject>
     <ApplicationIcon>Assets/Builder.ico</ApplicationIcon>
     <WindowsCommonVersion>0.1.18</WindowsCommonVersion>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Core/Builder.Core.csproj" /></ItemGroup>
   <ItemGroup><InternalsVisibleTo Include="Builder.Windows.Tests" /></ItemGroup>
+  <ItemGroup><PackageReference Include="Velopack" Version="[1.2.161]" /></ItemGroup>
   <ItemGroup>
     <!-- Import only the build tooling. The WindowsCommon runtime controls depend on WinUI, not WPF. -->
     <PackageDownload Include="EveryoneSoftware.WindowsCommon" Version="[$(WindowsCommonVersion)]" />
