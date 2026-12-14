@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "name": "Builder",
+  "versionSource": "git-commit-count",
+  "verify": "scripts/verify-release.sh",
+  "sharedInputs": ["src/", "Directory.Build.props", "global.json"],
+  "ignoredInputs": ["README.md", ".gitignore", ".gitattributes", "tests/"],
+  "platforms": {
+    "windows": {
+      "label": "Windows x64",
+      "script": "scripts/build-windows-release.ps1",
+      "prepare": "scripts/prepare-windows-release.mjs",
+      "path": "artifacts/release-windows",
+      "inputs": ["apps/windows/"]
+    }
+  }
+}

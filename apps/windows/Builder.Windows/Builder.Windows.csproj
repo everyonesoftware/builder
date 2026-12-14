@@ -4,7 +4,21 @@
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
     <AssemblyName>Builder</AssemblyName>
+    <ApplicationIcon>Assets/Builder.ico</ApplicationIcon>
+    <WindowsCommonVersion>0.1.18</WindowsCommonVersion>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Core/Builder.Core.csproj" /></ItemGroup>
   <ItemGroup><InternalsVisibleTo Include="Builder.Windows.Tests" /></ItemGroup>
+  <ItemGroup>
+    <!-- Import only the build tooling. The WindowsCommon runtime controls depend on WinUI, not WPF. -->
+    <PackageDownload Include="EveryoneSoftware.WindowsCommon" Version="[$(WindowsCommonVersion)]" />
+    <WindowsCommonShellIcon Include="Assets/Builder.ico" />
+  </ItemGroup>
+  <PropertyGroup>
+    <WindowsCommonIconTargets>$(NuGetPackageRoot)/everyonesoftware.windowscommon/$(WindowsCommonVersion)/buildTransitive/EveryoneSoftware.WindowsCommon.targets</WindowsCommonIconTargets>
+  </PropertyGroup>
+  <Import Project="$(WindowsCommonIconTargets)" Condition="Exists('$(WindowsCommonIconTargets)')" />
+  <Target Name="RequireWindowsCommonIconTools" BeforeTargets="Build;Publish" Condition="!Exists('$(WindowsCommonIconTargets)')">
+    <Error Text="Restore EveryoneSoftware.WindowsCommon before building Builder." />
+  </Target>
 </Project>

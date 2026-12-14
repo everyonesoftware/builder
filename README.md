@@ -22,6 +22,14 @@ dotnet run --project tests/Builder.Windows.Tests -c Release -- apps/windows/Buil
 
 The Windows smoke test needs an interactive desktop and uses the native English folder picker. It drives a separate Builder process against temporary files.
 
+## Releases
+
+| Platform | Download |
+| --- | --- |
+| Windows x64 | [Latest release](https://github.com/everyonesoftware/builder/releases/latest) |
+
+The shared release workflow builds changed Windows inputs on `main`, verifies the artifact, and publishes a ZIP and SHA-256 checksum. Pull requests run verification without publishing. The version is `0.1.N`, where `N` counts every commit reachable from the exact build SHA, including merged commits. The Windows build uses WindowsCommon's shell-icon MSBuild targets without adding WinUI to the WPF app.
+
 ## Layout
 
 - `src/Builder.Core`: platform-neutral directory and document logic; no WPF references.

@@ -2,12 +2,13 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows.Automation;
 
-if (args.Length != 1) throw new ArgumentException("Pass the path to Builder.exe.");
-var executable = Path.GetFullPath(args[0]);
+if (args.Length != 1) throw new ArgumentException("Pass the path to Builder.exe or --render-only.");
 var root = Directory.CreateTempSubdirectory("builder-ui-").FullName;
 try
 {
     ViewportRendering.Check(root);
+    if (args[0] == "--render-only") return;
+    var executable = Path.GetFullPath(args[0]);
     var nested = Directory.CreateDirectory(Path.Combine(root, "Nested")).FullName;
     var text = "Builder fixture — 世界\r\n" + new string('x', 250) + "\n" +
         string.Join('\n', Enumerable.Range(1, 500).Select(i => $"Line {i:000}"));

@@ -1,0 +1,16 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  release:
+    permissions:
+      contents: write
+      packages: read
+    uses: everyonesoftware/workflows-common/.github/workflows/release-v1.yml@57459ecc3eeba16db0a64caf352126c818d815f7
