@@ -7,24 +7,21 @@ if (args.Length != 1 && !(args.Length == 2 && args[1] == "--installed-smoke"))
 var root = Directory.CreateTempSubdirectory("builder-ui-").FullName;
 try
 {
-    ReleaseChecks.Run();
-    DocumentViews.Check(root);
-    ViewportRendering.Check(root);
-    if (args[0] == "--render-only") return;
+    var installedSmoke = args.Length == 2;
+    if (!installedSmoke)
+    {
+        ReleaseChecks.Run();
+        DocumentViews.Check(root);
+        ViewportRendering.Check(root);
+        if (args[0] == "--render-only") return;
+    }
     var executable = Path.GetFullPath(args[0]);
     var nested = Directory.CreateDirectory(Path.Combine(root, "Nested")).FullName;
     var text = "Builder fixture — 世界\r\n" + new string('x', 250) + "\n" +
         string.Join('\n', Enumerable.Range(1, 500).Select(i => $"Line {i:000}"));
     var file = Path.Combine(nested, "message.txt");
     File.WriteAllText(file, text);
-    var other = Path.Combine(nested, "other.txt");
-    File.WriteAllText(other, "Picked separately");
-    var binary = Path.Combine(root, "binary.bin");
-    File.WriteAllBytes(binary, [0, 1, 2]);
-    for (var i = 0; i < 80; i++)
-        File.WriteAllText(Path.Combine(root, $"wide-{i:00}-{new string('w', 80)}.txt"), "");
-
-    if (args.Length == 2)
+    if (installedSmoke)
     {
         CheckApp(executable, file, window =>
         {
@@ -33,6 +30,13 @@ try
         Console.WriteLine("PASS installed Builder launched, displayed its fixture, and closed cleanly");
         return;
     }
+
+    var other = Path.Combine(nested, "other.txt");
+    File.WriteAllText(other, "Picked separately");
+    var binary = Path.Combine(root, "binary.bin");
+    File.WriteAllBytes(binary, [0, 1, 2]);
+    for (var i = 0; i < 80; i++)
+        File.WriteAllText(Path.Combine(root, $"wide-{i:00}-{new string('w', 80)}.txt"), "");
 
     CheckApp(executable, null, window =>
     {

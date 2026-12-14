@@ -13,4 +13,4 @@ jobs:
     permissions:
       contents: write
       packages: read
-    uses: everyonesoftware/workflows-common/.github/workflows/release-v1.yml@57459ecc3eeba16db0a64caf352126c818d815f7
+    uses: everyonesoftware/workflows-common/.github/workflows/release-v1.yml@61b0b54be7fd5a7bc776775bf74c7f50c70c1c89

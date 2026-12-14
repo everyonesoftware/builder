@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="apps/windows/Builder.Windows/Builder.Windows.csproj" />
+  <Project Path="src/Builder.Core/Builder.Core.csproj" />
+  <Project Path="tests/Builder.Core.Tests/Builder.Core.Tests.csproj" />
+  <Project Path="tests/Builder.Windows.Tests/Builder.Windows.Tests.csproj" />
+</Solution>

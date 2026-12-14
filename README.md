@@ -17,13 +17,15 @@ This milestone supports UTF-8 and BOM-marked UTF-16/32 files up to 8 MiB, with a
 
 Use the .NET 10 SDK on Windows. The local framework-dependent package requires the .NET 10 Desktop Runtime; extract it and run `Builder.exe`.
 
+From Git Bash, run `bash scripts/check.sh` (requires Node.js for the release tests). It builds the solution once and runs the core, non-interactive Windows, and release tests without building again. For a narrower loop, use `bash scripts/check.sh core` or `bash scripts/check.sh windows`.
+
+The full native smoke test needs an isolated interactive Windows desktop and uses the native English folder picker. After building with `bash scripts/check.sh windows`, run:
+
 ```sh
-dotnet build apps/windows/Builder.Windows -c Release
-dotnet run --project tests/Builder.Core.Tests -c Release
-dotnet run --project tests/Builder.Windows.Tests -c Release -- apps/windows/Builder.Windows/bin/Release/net10.0-windows/Builder.exe
+dotnet tests/Builder.Windows.Tests/bin/Release/net10.0-windows/Builder.Windows.Tests.dll apps/windows/Builder.Windows/bin/Release/net10.0-windows/Builder.exe
 ```
 
-The Windows smoke test needs an interactive desktop and uses the native English folder picker. It drives a separate Builder process against temporary files.
+The smoke test drives a separate Builder process against temporary files. The release gate runs the render tests separately, then exercises the packaged installer and its installed executable.
 
 ## Releases
 
