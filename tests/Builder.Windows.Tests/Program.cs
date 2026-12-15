@@ -18,8 +18,8 @@ try
     {
         ReleaseChecks.Run();
         ExtensionChecks.Run(root);
-        DocumentViews.Check(root);
         ViewportRendering.Check(root);
+        DocumentViews.Check(root);
         if (args[0] == "--render-only") return;
     }
     var executable = Path.GetFullPath(args[0]);

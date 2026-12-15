@@ -43,7 +43,7 @@
                             <Border x:Name="PickerRow" CornerRadius="4" Background="Transparent" MinHeight="34">
                                 <DockPanel>
                                     <Button DockPanel.Dock="Right" x:Name="PART_RecentChevron" Width="32" Background="Transparent"
-                                            Focusable="False" IsTabStop="False"
+                                            VerticalAlignment="Stretch" Focusable="False" IsTabStop="False"
                                             AutomationProperties.Name="{TemplateBinding Tag}">
                                         <Button.Template>
                                             <ControlTemplate TargetType="Button">

@@ -37,6 +37,20 @@ internal static class DocumentViews
                     CheckRecent(window, root, settings);
                 }
                 finally { window.Close(); }
+                var app = new App();
+                app.InitializeComponent();
+                window = new MainWindow(settings);
+                try
+                {
+                    var menu = (MenuItem)window.FindName("FileMenu");
+                    foreach (var picker in menu.Items.OfType<MenuItem>().Take(2))
+                    {
+                        picker.ApplyTemplate();
+                        CheckPickerDivider(picker, (Button)picker.Template.FindName("PART_RecentChevron", picker));
+                    }
+                    Console.WriteLine("PASS both inset dividers render with the production Fluent theme");
+                }
+                finally { window.Close(); }
             }
             catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
         });
@@ -366,7 +380,7 @@ internal static class DocumentViews
             var action = (FrameworkElement)picker.Template.FindName("PART_PickerAction", picker);
             var edge = chevron.TranslatePoint(new Point(), picker).X;
             var boundary = (int)edge;
-            var mid = (int)chevron.ActualHeight / 2;
+            var mid = (int)picker.ActualHeight / 2;
             var bitmap = new RenderTargetBitmap(width, (int)picker.ActualHeight, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(picker);
             byte AlphaAt(int x, int y)
@@ -376,11 +390,12 @@ internal static class DocumentViews
                 return pixel[3];
             }
             int EdgeAlpha(int y) => AlphaAt(boundary, y) + AlphaAt(boundary + 1, y);
-            if (EdgeAlpha(mid) < 64 || AlphaAt(boundary + 2, mid) != 0 || EdgeAlpha(0) != 0 || EdgeAlpha(bitmap.PixelHeight - 1) != 0)
+            if (EdgeAlpha(mid - 4) < 64 || EdgeAlpha(mid) < 64 || EdgeAlpha(mid + 4) < 64 ||
+                AlphaAt(boundary + 2, mid) != 0 || EdgeAlpha(0) != 0 || EdgeAlpha(bitmap.PixelHeight - 1) != 0)
                 throw new InvalidOperationException("Each recents button should paint a narrow inset divider at its left edge.");
             var actionEnd = action.TranslatePoint(new Point(action.ActualWidth, 0), picker).X;
-            var hit = VisualTreeHelper.HitTest(chevron, new Point(0.5, mid));
-            if (Math.Abs(actionEnd - edge) > 0.01 || hit is null)
+            var hit = VisualTreeHelper.HitTest(chevron, new Point(0.5, chevron.ActualHeight / 2));
+            if (Math.Abs(actionEnd - edge) > 0.01 || Math.Abs(chevron.ActualHeight - action.ActualHeight) > 0.01 || hit is null)
                 throw new InvalidOperationException($"The divider should mark the shared edge without taking space from either click target (picker ends at {actionEnd}, chevron begins at {edge}, hit: {hit is not null}).");
         }
     }
