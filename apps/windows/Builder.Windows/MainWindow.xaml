@@ -359,6 +359,26 @@
                                     </StackPanel>
                                 </DockPanel>
                             </Border>
+                            <Border BorderThickness="1" CornerRadius="6" Padding="9,12,13,12" Margin="0,7,0,0"
+                                    Background="{DynamicResource ControlFillColorDefaultBrush}"
+                                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                                <DockPanel>
+                                    <CheckBox DockPanel.Dock="Left" x:Name="MsBuildExtensionEnabled" IsChecked="True"
+                                              Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
+                                              AutomationProperties.Name="Enable MSBuild extension" AutomationProperties.AutomationId="MsBuildExtensionEnabled"/>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <WrapPanel>
+                                            <TextBlock Text="MSBuild" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                       AutomationProperties.HeadingLevel="Level2"/>
+                                            <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,2"
+                                                    Margin="6,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="Built in" FontSize="11" FontWeight="SemiBold"/>
+                                            </Border>
+                                        </WrapPanel>
+                                        <TextBlock FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0">Highlights MSBuild project files and shows Microsoft Learn documentation when you hover over an element.</TextBlock>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
                             <TextBlock x:Name="ExtensionSettingsError" TextWrapping="Wrap" Margin="0,6,0,0"/>
                         </StackPanel>
                     </ScrollViewer>

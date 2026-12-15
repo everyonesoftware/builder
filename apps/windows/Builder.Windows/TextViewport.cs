@@ -29,9 +29,14 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
     private MarkdownWarning[] warnings = [];
     private readonly DispatcherTimer warningHoverTimer;
     private readonly ToolTip warningTooltip;
+    private DocumentationSpan[] documentation = [];
+    private HighlightSpan[] documentationSpans = [];
+    private DocumentationHover? documentationHover;
+    internal event Action<Uri>? DocumentationRequested;
     private readonly List<PaintRow> rows = [];
-    private sealed record PaintRow(FormattedText Number, FormattedText[] Fragments, double Width, List<WarningRange> Warnings);
-    private readonly record struct WarningRange(double Left, double Right, int Index);
+    private sealed record PaintRow(FormattedText Number, FormattedText[] Fragments, double Width,
+        List<AnnotationRange>? Warnings, List<AnnotationRange>? Documentation);
+    private readonly record struct AnnotationRange(double Left, double Right, int Index);
     private int firstRow = -1;
     private double dpi;
     private double gutter;
@@ -48,8 +53,8 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
             warningHoverTimer.Stop();
             if (IsVisible && IsMouseOver && warningTooltip.Content is not null) warningTooltip.IsOpen = true;
         };
-        IsVisibleChanged += (_, _) => { if (!IsVisible) ClearWarningHover(); };
-        Unloaded += (_, _) => ClearWarningHover();
+        IsVisibleChanged += (_, _) => { if (!IsVisible) ClearHovers(); };
+        Unloaded += (_, _) => ClearHovers();
     }
 
     internal void ShowDocument(TextDocument? value)
@@ -58,7 +63,9 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
         highlights = [];
         warnings = [];
         warningSpans = [];
-        ClearWarningHover();
+        documentation = [];
+        documentationSpans = [];
+        ClearHovers();
         HorizontalOffset = VerticalOffset = contentWidth = 0;
         firstRow = -1;
         rows.Clear();
@@ -83,6 +90,17 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
         warnings = value;
         warningSpans = value.Select((warning, index) => new HighlightSpan(warning.Start, warning.Length, index)).ToArray();
         ClearWarningHover();
+        firstRow = -1;
+        rows.Clear();
+        InvalidateVisual();
+    }
+
+    internal void ShowDocumentation(DocumentationSpan[] value)
+    {
+        documentationHover?.Clear();
+        documentation = value;
+        documentationSpans = value.Select((entry, index) => new HighlightSpan(entry.Start, entry.Length, index)).ToArray();
+        if (value.Length != 0) documentationHover ??= new(this, uri => DocumentationRequested?.Invoke(uri));
         firstRow = -1;
         rows.Clear();
         InvalidateVisual();
@@ -128,13 +146,13 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
                     drawing.DrawText(fragment, new Point(x, top + row.Number.Baseline - fragment.Baseline));
                 x += width;
             }
-            if (row.Warnings.Count != 0) DrawWarnings(drawing, row.Warnings, origin, top + RowHeight - 5);
+            if (row.Warnings is { } marks) DrawWarnings(drawing, marks, origin, top + RowHeight - 5);
             top += RowHeight;
         }
         drawing.Pop();
     }
 
-    private void DrawWarnings(DrawingContext drawing, List<WarningRange> ranges, double origin, double y)
+    private void DrawWarnings(DrawingContext drawing, List<AnnotationRange> ranges, double origin, double y)
     {
         var pen = new Pen(SystemParameters.HighContrast ? SystemColors.WindowTextBrush : Brushes.DarkOrange, 1);
         foreach (var range in ranges)
@@ -159,7 +177,9 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        var warning = WarningAt(e.GetPosition(this));
+        var point = e.GetPosition(this);
+        if (documentation.Length != 0) documentationHover?.Move(point);
+        var warning = WarningAt(point);
         if (Equals(warningTooltip.Content, warning)) return;
         ClearWarningHover();
         if (warning is null) return;
@@ -170,7 +190,20 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
+        documentationHover?.Leave();
         ClearWarningHover();
+    }
+
+    protected override void OnMouseDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseDown(e);
+        documentationHover?.Clear();
+    }
+
+    private void ClearHovers()
+    {
+        ClearWarningHover();
+        documentationHover?.Clear();
     }
 
     private void ClearWarningHover()
@@ -180,14 +213,20 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
         warningTooltip.Content = null;
     }
 
-    internal string? WarningAt(Point point)
+    internal string? WarningAt(Point point) => AnnotationAt(point, forDocumentation: false) is { } index ? warnings[index].Message : null;
+
+    internal DocumentationSpan? DocumentationAt(Point point) =>
+        AnnotationAt(point, forDocumentation: true) is { } index ? documentation[index] : null;
+
+    private int? AnnotationAt(Point point, bool forDocumentation)
     {
         var row = (int)Math.Floor((point.Y + VerticalOffset - 2) / RowHeight) - firstRow;
-        if ((uint)row < (uint)rows.Count && point.X >= gutter)
+        if ((uint)row < (uint)rows.Count && point.X >= gutter && point.X < ActualWidth && point.Y >= 0 && point.Y < ActualHeight)
         {
             var x = point.X - (gutter + Inset - HorizontalOffset);
-            foreach (var range in rows[row].Warnings)
-                if (x >= range.Left && x <= range.Right) return warnings[range.Index].Message;
+            var ranges = forDocumentation ? rows[row].Documentation : rows[row].Warnings;
+            if (ranges is not null) foreach (var range in ranges)
+                if (x >= range.Left && x < range.Right) return range.Index;
         }
         return null;
     }
@@ -227,13 +266,15 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
         var lineStart = document.GetLineStart(index);
         var styles = SystemParameters.HighContrast ? null : RowHighlights(highlights, lineStart, source, text.Length != source.Length);
         var flags = RowHighlights(warningSpans, lineStart, source, text.Length != source.Length);
-        List<WarningRange> ranges = [];
+        var docs = RowHighlights(documentationSpans, lineStart, source, text.Length != source.Length);
+        List<AnnotationRange>? warningRanges = flags is null ? null : [];
+        List<AnnotationRange>? documentationRanges = docs is null ? null : [];
         var width = 0d;
-        if (text.Length == 0) return new(number, [], 0, ranges);
+        if (text.Length == 0) return new(number, [], 0, null, null);
         if (text.Length <= FragmentLength)
         {
             var fragment = FormatFragment(0, text.Length);
-            return new(number, [fragment], fragment.WidthIncludingTrailingWhitespace, ranges);
+            return new(number, [fragment], fragment.WidthIncludingTrailingWhitespace, warningRanges, documentationRanges);
         }
 
         var fragments = new List<FormattedText>();
@@ -259,7 +300,7 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
             width += fragment.WidthIncludingTrailingWhitespace;
             start = end;
         }
-        return new(number, fragments.ToArray(), width, ranges);
+        return new(number, fragments.ToArray(), width, warningRanges, documentationRanges);
 
         FormattedText FormatFragment(int start, int end)
         {
@@ -271,7 +312,15 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
                 var to = Math.Min(end, style.Start + style.Length);
                 if (to > from) fragment.SetForegroundBrush(TokenBrush(style.Kind), from - start, to - from);
             }
-            if (flags is not null) foreach (var flag in flags)
+            AddRanges(fragment, start, end, flags, warningRanges);
+            AddRanges(fragment, start, end, docs, documentationRanges);
+            return fragment;
+        }
+
+        void AddRanges(FormattedText fragment, int start, int end, List<HighlightSpan>? spans, List<AnnotationRange>? ranges)
+        {
+            if (spans is null || ranges is null) return;
+            foreach (var flag in spans)
             {
                 if (flag.Start >= end) break;
                 var from = Math.Max(start, flag.Start);
@@ -279,7 +328,6 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
                 if (to > from && fragment.BuildHighlightGeometry(new Point(width, 0), from - start, to - from) is { Bounds: var bounds })
                     ranges.Add(new(bounds.Left, bounds.Right, flag.Kind));
             }
-            return fragment;
         }
     }
 
@@ -323,6 +371,7 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
             0 => dark ? Brushes.LightSkyBlue : Brushes.DarkBlue,
             1 => dark ? Brushes.LightSalmon : Brushes.Maroon,
             2 => dark ? Brushes.PaleGreen : Brushes.DarkGreen,
+            4 => dark ? Brushes.LightGray : Brushes.DimGray,
             _ => dark ? Brushes.Plum : Brushes.DarkMagenta
         };
     }
@@ -350,14 +399,14 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
         {
             var next = Math.Clamp(offset, 0, Math.Max(0, ExtentWidth - ViewportWidth));
             if (next == HorizontalOffset) return;
-            ClearWarningHover();
+            ClearHovers();
             HorizontalOffset = next;
         }
         else
         {
             var next = Math.Clamp(offset, 0, Math.Max(0, ExtentHeight - ViewportHeight));
             if (next == VerticalOffset) return;
-            ClearWarningHover();
+            ClearHovers();
             VerticalOffset = next;
             PrepareRows();
         }

@@ -34,6 +34,7 @@ internal static class DocumentViews
                     CheckFileMenuOrder(window);
                     CheckJson(window, root, settings);
                     CheckMarkdown(window, root, settings);
+                    CheckMsBuild(window, root, settings);
                     CheckRetry(window, root);
                     CheckRecent(window, root, settings);
                     CheckWorkspaceRestore(root);
@@ -480,6 +481,60 @@ internal static class DocumentViews
         WaitFor(window, () => modes.Visibility == Visibility.Visible && preview.Visibility == Visibility.Visible);
         while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
         Console.WriteLine("PASS Markdown source colors, inline diagnostic pixels, safe GFM preview, tab modes and persistent toggle");
+    }
+
+    private static void CheckMsBuild(MainWindow window, string root, string settings)
+    {
+        var path = Path.Combine(root, "Directory.Build.PROPS");
+        const string source = "<Project Sdk=\"Microsoft.NET.Sdk\">\r\n\t<Target Name=\"Report\">\r\n\t\t<Message Text=\"Build $(Configuration)\" />\r\n\t</Target>\r\n</Project>";
+        File.WriteAllText(path, source);
+        window.OpenStartupPath(path);
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        var view = (FileDocumentView)tabs.SelectedContent;
+        var viewport = (TextViewport)view.FindName("Viewport");
+        TextElement.SetForeground(viewport, Brushes.Black);
+        WaitFor(window, () => VisibleText(tabs) == source);
+        if (window.FindName("MsBuildExtensionEnabled") is not CheckBox { IsChecked: true } toggle)
+            throw new InvalidOperationException("Extensions should include an enabled-by-default MSBuild extension.");
+        var file = (TabItem)tabs.SelectedItem;
+        var projectPoint = new Point(60, 12);
+        var messagePoint = new Point(120, 56);
+        WaitFor(window, () => viewport.DocumentationAt(projectPoint) is not null &&
+            (SystemParameters.HighContrast || PaintsColor(viewport)));
+        var project = viewport.DocumentationAt(projectPoint)?.Documentation;
+        var task = viewport.DocumentationAt(messagePoint)?.Documentation;
+        if (project?.Link.AbsoluteUri != "https://learn.microsoft.com/en-us/visualstudio/msbuild/project-element-msbuild" ||
+            task?.Link.AbsoluteUri != "https://learn.microsoft.com/en-us/visualstudio/msbuild/message-task" ||
+            viewport.DocumentationAt(new Point(150, 12)) is not null)
+            throw new InvalidOperationException("MSBuild hover should resolve specific articles at the painted element names only.");
+        Uri? opened = null;
+        var card = DocumentationHover.CreateContent(task, uri => opened = uri);
+        var body = (StackPanel)card.Child;
+        var description = ((TextBlock)body.Children[1]).Text;
+        var link = (Hyperlink)((TextBlock)body.Children[^1]).Inlines.FirstInline;
+        if (description != task.Description || link.NavigateUri != task.Link || opened is not null)
+            throw new InvalidOperationException("The documentation card should show a description followed by its link, without automatically navigating.");
+        ((IInvokeProvider)new HyperlinkAutomationPeer(link).GetPattern(PatternInterface.Invoke)).Invoke();
+        WaitFor(window, () => opened == task.Link);
+        var menu = (MenuItem)window.FindName("ExtensionsItem");
+        menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
+        ((IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)).Toggle();
+        var second = new MainWindow(settings);
+        try
+        {
+            if (((CheckBox)second.FindName("MsBuildExtensionEnabled")).IsChecked != false)
+                throw new InvalidOperationException("The MSBuild toggle should persist.");
+        }
+        finally { second.Close(); }
+        file.IsSelected = true;
+        WaitFor(window, () => VisibleText(tabs) == source);
+        if (PaintsColor(viewport) || viewport.DocumentationAt(projectPoint) is not null)
+            throw new InvalidOperationException("Disabling MSBuild should restore plain source and clear the documentation ranges.");
+        toggle.IsChecked = true;
+        WaitFor(window, () => viewport.DocumentationAt(projectPoint) is not null &&
+            (SystemParameters.HighContrast || PaintsColor(viewport)));
+        while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
+        Console.WriteLine("PASS MSBuild source highlighting, hover hit ranges, documentation link invocation, and persistent toggle");
     }
 
     private static void CheckJson(MainWindow window, string root, string settings)

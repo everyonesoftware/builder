@@ -8,6 +8,7 @@ internal static class ExtensionChecks
 {
     internal static void Run(string root)
     {
+        CheckMsBuildAnalysis();
         var hook = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "Builder.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true
@@ -67,6 +68,61 @@ internal static class ExtensionChecks
         }
         finally { if (!host.HasExited) host.Kill(); }
         Console.WriteLine("PASS separate JSON worker, valid JSON highlighting, worker disposal, and abrupt host termination");
+    }
+
+    private static void CheckMsBuildAnalysis()
+    {
+        const string source = "<?xml version=\"1.0\"?>\r<!-- <Target/> -->\r\n" +
+            "<m:Project xmlns:m=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n" +
+            "<m:PropertyGroup><m:Target>🐱\u2028$([System.String]::Copy('a(b)'))</m:Target></m:PropertyGroup>\r" +
+            "<m:ItemDefinitionGroup><m:ClCompile><m:WarningLevel>Level4</m:WarningLevel></m:ClCompile></m:ItemDefinitionGroup>\n" +
+            "<m:UsingTask><m:Task><![CDATA[<Target/>]]></m:Task></m:UsingTask>\n" +
+            "<m:Target><m:CL/><m:Custom><m:Output/></m:Custom><Other xmlns=\"urn:foreign\"/></m:Target></m:Project>";
+        var analysis = MsBuildAnalysis.Parse(source, CancellationToken.None);
+        var highlights = analysis.Highlights;
+        if (highlights.Length == 0 || highlights[0].Start != 0 ||
+            highlights.Zip(highlights.Skip(1)).Any(pair => pair.First.Start + pair.First.Length > pair.Second.Start) ||
+            !highlights.Select(token => source.Substring(token.Start, token.Length)).Contains("$([System.String]::Copy('a(b)'))") ||
+            !highlights.Select(token => source.Substring(token.Start, token.Length)).Contains("<!-- <Target/> -->"))
+            throw new InvalidOperationException("MSBuild should return sorted raw UTF-16 highlights for XML and build expressions.");
+
+        string[] Pages(string element) => analysis.Hovers
+            .Where(span => source.Substring(span.Start, span.Length) == element)
+            .Select(span => span.Documentation.Link.Segments[^1]).ToArray();
+        if (!Pages("m:Target").SequenceEqual(["property-element-msbuild", "property-element-msbuild", "target-element-msbuild", "target-element-msbuild"]) ||
+            !Pages("m:Task").SequenceEqual(["taskbody-element-msbuild", "taskbody-element-msbuild"]) ||
+            !Pages("m:Custom").SequenceEqual(["task-element-msbuild", "task-element-msbuild"]) ||
+            !Pages("m:Output").SequenceEqual(["output-element-msbuild"]) ||
+            Pages("Other").Length != 0 ||
+            !Pages("m:CL").SequenceEqual(["cl-task"]) ||
+            !Pages("m:ClCompile").SequenceEqual(["itemdefinitiongroup-element-msbuild", "itemdefinitiongroup-element-msbuild"]))
+            throw new InvalidOperationException("MSBuild documentation should follow element context, including legacy namespaces, task declarations, and C++ tasks.");
+
+        if (MsBuildAnalysis.Parse("<!DOCTYPE Project SYSTEM 'file:///no-access'><Project/>", CancellationToken.None).Highlights.Length != 0 ||
+            MsBuildAnalysis.Parse("<Project xmlns='urn:foreign'><Target/></Project>", CancellationToken.None).Highlights.Length != 0 ||
+            MsBuildAnalysis.Parse("<Project><Target/><Import", CancellationToken.None).Hovers.Length != 2 ||
+            !MsBuildAnalysis.Supports("C:/test/build.CSPROJ.user") || !MsBuildAnalysis.Supports("C:/test/work.vcxproj") ||
+            !MsBuildAnalysis.Supports("C:/test/Microsoft.Common.tasks") || MsBuildAnalysis.Supports("C:/test/project.xml"))
+            throw new InvalidOperationException("MSBuild should analyze the valid prefix of incomplete projects without processing DTDs or unrelated files.");
+        var sdk = MsBuildAnalysis.Parse("<Project Sdk='Microsoft.NET.Sdk'><PropertyGroup><TargetFramework>net10.0</TargetFramework>" +
+            "<PackageReference>NotAnItem</PackageReference></PropertyGroup><ItemGroup><PackageReference Include='Example'/></ItemGroup></Project>", CancellationToken.None);
+        if (!sdk.Hovers.Where(span => span.Documentation.Name == "TargetFramework").Select(span => span.Documentation.Link.Fragment)
+                .SequenceEqual(["#targetframework", "#targetframework"]) ||
+            !sdk.Hovers.Where(span => span.Documentation.Name == "PackageReference").Select(span => span.Documentation.Link.Fragment)
+                .SequenceEqual(["", "", "#packagereference"]))
+            throw new InvalidOperationException("Documented .NET SDK names should link to their own section only in the matching element context.");
+        const string escapedExpression = "$([System.String]::Copy(&quot;a)b&quot;))";
+        const string escapedMarkers = "&#36;&#40;Configuration&#41;";
+        var specialized = $"<Project><Target><Message Text=\"{escapedExpression} {escapedMarkers}\"/><Copy/></Target>" +
+            "<UsingTask TaskName='Custom.Message' AssemblyFile='Custom.dll' Override='true'/></Project>";
+        var declared = MsBuildAnalysis.Parse(specialized, CancellationToken.None);
+        var tokens = declared.Highlights.Select(token => specialized.Substring(token.Start, token.Length)).ToArray();
+        if (!tokens.Contains(escapedExpression) || !tokens.Contains(escapedMarkers))
+            throw new InvalidOperationException("XML entities should participate in MSBuild expressions while highlights retain the full raw source span.");
+        if (declared.Hovers.Single(span => span.Documentation.Name == "Message").Documentation.Link.Segments[^1] != "task-element-msbuild" ||
+            declared.Hovers.Single(span => span.Documentation.Name == "Copy").Documentation.Link.Segments[^1] != "copy-task")
+            throw new InvalidOperationException("A local task declaration should suppress only the matching built-in task article regardless of declaration order.");
+        Console.WriteLine("PASS MSBuild project detection, contextual documentation, raw UTF-16 ranges, and DTD rejection");
     }
 
     internal static void HoldWorker(string path)

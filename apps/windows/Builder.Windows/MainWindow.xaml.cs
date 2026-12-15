@@ -43,6 +43,7 @@ public partial class MainWindow : Window
         OpenFileItem.CommandTarget = OpenFolderItem.CommandTarget = this;
         InitializeExtensions(settingsDirectory);
         InitializeMarkdown(settingsDirectory);
+        InitializeMsBuild(settingsDirectory);
         InitializeRecentItems(settingsDirectory);
         sessionPath = Path.Combine(settingsDirectory, "workspace.json");
         DocumentTabs.Items.Clear();
@@ -275,6 +276,7 @@ public partial class MainWindow : Window
         var fileName = Path.GetFileName(path);
         if (string.IsNullOrEmpty(fileName)) fileName = path;
         var view = new FileDocumentView();
+        view.Viewport.DocumentationRequested += uri => OpenInBrowser(uri.AbsoluteUri);
         var tab = new TabItem
         {
             Header = fileName, HeaderTemplate = (DataTemplate)FindResource("DocumentTabHeader"),
@@ -301,6 +303,7 @@ public partial class MainWindow : Window
                 if (!request.Restoring) RememberRecent(path, folder: false);
                 AnalyzeJson(path, tab, view);
                 AnalyzeMarkdown(path, tab, view);
+                AnalyzeMsBuild(path, tab, view);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

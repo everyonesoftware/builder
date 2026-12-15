@@ -54,6 +54,12 @@ public partial class FileDocumentView : UserControl
         LanguageStatus.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    internal void ShowMsBuild(MsBuildAnalysis? analysis)
+    {
+        Viewport.ShowHighlights(analysis?.Highlights ?? []);
+        Viewport.ShowDocumentation(analysis?.Hovers ?? []);
+    }
+
     internal void SetMarkdownMode(MarkdownViewMode mode)
     {
         Mode = mode;
