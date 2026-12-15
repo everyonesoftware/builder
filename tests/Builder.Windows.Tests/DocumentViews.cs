@@ -168,8 +168,38 @@ internal static class DocumentViews
             explorer.Visibility != Visibility.Visible)
             throw new InvalidOperationException("Extensions should open as a tab alongside the files and keep Explorer visible.");
 
-        if (window.FindName("JsonExtensionEnabled") is not CheckBox { IsChecked: true })
+        if (window.FindName("JsonExtensionEnabled") is not CheckBox { IsChecked: true } toggle)
             throw new InvalidOperationException("Extensions should offer an enabled-by-default JSON extension toggle.");
+        if (toggle.Content is not null || new CheckBoxAutomationPeer(toggle).GetName() != "Enable JSON extension")
+            throw new InvalidOperationException("The JSON switch should have an accessible name but no visible text.");
+
+        var page = (FrameworkElement)extensions.Content;
+        var icon = (Image)window.FindName("JsonExtensionIcon");
+        var name = (TextBlock)window.FindName("JsonExtensionName");
+        var badge = (TextBlock)window.FindName("JsonExtensionBadge");
+        foreach (var width in new[] { 1000, 600 })
+        {
+            WaitFor(window, () => toggle.ActualWidth > 0, width);
+            double Left(FrameworkElement element) => element.TranslatePoint(new Point(), page).X;
+            if (icon.Source is null || name.Text != "JSON" || badge.Text != "Built in" ||
+                Left(toggle) + toggle.ActualWidth > Left(icon) || Left(icon) + icon.ActualWidth > Left(name) ||
+                Left(badge) + badge.ActualWidth > page.ActualWidth)
+                throw new InvalidOperationException("Expected a visible switch, Brace Pair icon, and JSON title with its badge in that order.");
+        }
+        var switchPeer = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
+        var thumb = (FrameworkElement)toggle.Template.FindName("Thumb", toggle);
+        var enabledPosition = thumb.TranslatePoint(new Point(), toggle).X;
+        switchPeer.Toggle();
+        WaitFor(window, () => switchPeer.ToggleState == ToggleState.Off && thumb.TranslatePoint(new Point(), toggle).X < enabledPosition, 600);
+        switchPeer.Toggle();
+        WaitFor(window, () => switchPeer.ToggleState == ToggleState.On && thumb.TranslatePoint(new Point(), toggle).X == enabledPosition, 600);
+
+        var iconSource = icon.Source;
+        var originalNameLeft = name.TranslatePoint(new Point(), page).X;
+        icon.SetCurrentValue(Image.SourceProperty, null);
+        WaitFor(window, () => icon.Visibility == Visibility.Collapsed && name.TranslatePoint(new Point(), page).X < originalNameLeft, 600);
+        icon.SetCurrentValue(Image.SourceProperty, iconSource);
+        Console.WriteLine("PASS Extensions list layout, accessible icon-only switch, and collapsed artwork slot");
 
         CloseTab(window, extensions);
         if (tabs.Items.Count != 2 || tabs.SelectedItem != secondTab || !tabs.Items.Contains(firstTab))
@@ -208,10 +238,10 @@ internal static class DocumentViews
         return null;
     }
 
-    private static void WaitFor(MainWindow window, Func<bool> condition)
+    private static void WaitFor(MainWindow window, Func<bool> condition, double width = 1000)
     {
         var layout = (FrameworkElement)window.Content;
-        var size = new Size(1000, 650);
+        var size = new Size(width, 650);
         var end = Environment.TickCount64 + 5000;
         do
         {
