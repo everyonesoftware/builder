@@ -347,7 +347,7 @@
                                               Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
                                               AutomationProperties.Name="Enable Markdown extension" AutomationProperties.AutomationId="MarkdownExtensionEnabled"/>
                                     <Path DockPanel.Dock="Left" x:Name="MarkdownIconGeometry" Width="36" Height="36" Margin="0,0,12,0"
-                                          VerticalAlignment="Center" Stretch="Uniform" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                                          VerticalAlignment="Center" Stretch="Uniform" Fill="{DynamicResource TextFillColorPrimaryBrush}"/>
                                     <StackPanel VerticalAlignment="Center">
                                         <WrapPanel>
                                             <TextBlock Text="Markdown" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"

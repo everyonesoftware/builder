@@ -58,6 +58,7 @@ internal static class DocumentViews
                     Console.WriteLine("PASS both inset dividers render with the production Fluent theme");
                     CheckPickerHover(menu);
                     CheckScrollbarGutters(window, root);
+                    CheckMarkdownIcon(window);
                 }
                 finally { window.Close(); }
             }
@@ -67,6 +68,38 @@ internal static class DocumentViews
         thread.Start();
         thread.Join();
         failure?.Throw();
+    }
+
+    private static void CheckMarkdownIcon(MainWindow window)
+    {
+        var tab = (TabItem)window.FindName("ExtensionsTab");
+        var page = (FrameworkElement)tab.Content;
+        var icon = (System.Windows.Shapes.Path)window.FindName("MarkdownIconGeometry");
+        // The selected tab's content can be presented before its Window ancestor is available.
+        tab.Content = null;
+        const int width = 600, height = 360;
+        using var host = new HwndSource(new HwndSourceParameters("Builder Extensions render fixture", width, height)
+        {
+            WindowStyle = unchecked((int)0x80000000) // Hidden WS_POPUP.
+        });
+        host.RootVisual = page;
+        page.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+
+        byte[] RenderPage()
+        {
+            page.UpdateLayout();
+            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(page);
+            var pixels = new byte[width * height * 4];
+            bitmap.CopyPixels(pixels, width * 4, 0);
+            return pixels;
+        }
+
+        var withIcon = RenderPage();
+        icon.Fill = null;
+        if (withIcon.AsSpan().SequenceEqual(RenderPage()))
+            throw new InvalidOperationException("The Markdown icon should paint visible pixels without a Window ancestor.");
+        Console.WriteLine("PASS the Markdown extension icon paints with the Fluent theme");
     }
 
     private static void CheckScrollbarGutters(MainWindow window, string root)
