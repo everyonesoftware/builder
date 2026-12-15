@@ -268,34 +268,50 @@
                             <Border DockPanel.Dock="Top" BorderThickness="0,0,0,1"
                                     BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
                                 <DockPanel>
+                                    <DockPanel.Resources>
+                                        <Style x:Key="DocumentViewButton" TargetType="ToggleButton" BasedOn="{StaticResource {x:Type ToggleButton}}">
+                                            <Setter Property="Width" Value="32"/>
+                                            <Setter Property="Height" Value="28"/>
+                                            <Setter Property="MinWidth" Value="0"/>
+                                            <Setter Property="Padding" Value="6,4"/>
+                                        </Style>
+                                        <Style x:Key="MsBuildModeStroke" TargetType="Shape">
+                                            <Setter Property="Stroke" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}"/>
+                                            <Setter Property="StrokeThickness" Value="1.3"/>
+                                            <Setter Property="StrokeStartLineCap" Value="Round"/>
+                                            <Setter Property="StrokeEndLineCap" Value="Round"/>
+                                        </Style>
+                                    </DockPanel.Resources>
                                     <StackPanel x:Name="MsBuildInlayModes" DockPanel.Dock="Right" Orientation="Horizontal"
                                                 Margin="4,0,2,0" VerticalAlignment="Center" Visibility="Collapsed">
-                                        <ToggleButton x:Name="MsBuildSourceOnly" Content="Source only" Padding="7,2" Height="28"
-                                                      Click="ChangeMsBuildInlayView" AutomationProperties.Name="Source only"/>
-                                        <ToggleButton x:Name="MsBuildInlays" Content="Inlay hints" Padding="7,2" Height="28"
-                                                      Click="ChangeMsBuildInlayView" AutomationProperties.Name="Inlay hints"/>
+                                        <ToggleButton x:Name="MsBuildSourceOnly" Style="{StaticResource DocumentViewButton}"
+                                                      Click="ChangeMsBuildInlayView" AutomationProperties.Name="Source only" ToolTip="Source only">
+                                            <Canvas Width="16" Height="16" IsHitTestVisible="False">
+                                                <Path Style="{StaticResource MsBuildModeStroke}" Data="M 2,4 H 14 M 2,8 H 10 M 2,12 H 14"/>
+                                            </Canvas>
+                                        </ToggleButton>
+                                        <ToggleButton x:Name="MsBuildInlays" Style="{StaticResource DocumentViewButton}" Margin="2,0,0,0"
+                                                      Click="ChangeMsBuildInlayView" AutomationProperties.Name="Inlay hints" ToolTip="Inlay hints">
+                                            <Canvas Width="16" Height="16" IsHitTestVisible="False">
+                                                <Path Style="{StaticResource MsBuildModeStroke}" Data="M 2,3 H 14 M 2,13 H 14 M 2,8 H 4 M 5.5,8 H 8"/>
+                                                <Rectangle Style="{StaticResource MsBuildModeStroke}" Canvas.Left="9.6" Canvas.Top="5.6"
+                                                           Width="4.8" Height="4.8" RadiusX="0.65" RadiusY="0.65"/>
+                                            </Canvas>
+                                        </ToggleButton>
                                     </StackPanel>
                                     <StackPanel x:Name="MarkdownModes" DockPanel.Dock="Right" Orientation="Horizontal"
                                                 Margin="4,0,2,0" VerticalAlignment="Center" Visibility="Collapsed">
-                                        <StackPanel.Resources>
-                                            <Style x:Key="MarkdownViewButton" TargetType="ToggleButton" BasedOn="{StaticResource {x:Type ToggleButton}}">
-                                                <Setter Property="Width" Value="32"/>
-                                                <Setter Property="Height" Value="28"/>
-                                                <Setter Property="MinWidth" Value="0"/>
-                                                <Setter Property="Padding" Value="6,4"/>
-                                            </Style>
-                                        </StackPanel.Resources>
-                                        <ToggleButton x:Name="MarkdownSource" Tag="Source" Style="{StaticResource MarkdownViewButton}"
+                                        <ToggleButton x:Name="MarkdownSource" Tag="Source" Style="{StaticResource DocumentViewButton}"
                                                       Click="ChangeMarkdownView" AutomationProperties.Name="Source" ToolTip="Show Markdown source">
                                             <Path Data="M 5,2 L 1,6 L 5,10 M 11,2 L 15,6 L 11,10 M 9,0 L 7,12"
                                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}" StrokeThickness="1.25"/>
                                         </ToggleButton>
-                                        <ToggleButton x:Name="MarkdownSplit" Tag="Split" Style="{StaticResource MarkdownViewButton}"
+                                        <ToggleButton x:Name="MarkdownSplit" Tag="Split" Style="{StaticResource DocumentViewButton}"
                                                       Click="ChangeMarkdownView" AutomationProperties.Name="Split" ToolTip="Show source and preview side by side">
                                             <Path Data="M 1,1 H 15 V 11 H 1 Z M 8,1 V 11"
                                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}" StrokeThickness="1.25"/>
                                         </ToggleButton>
-                                        <ToggleButton x:Name="MarkdownRendered" Tag="Preview" Style="{StaticResource MarkdownViewButton}"
+                                        <ToggleButton x:Name="MarkdownRendered" Tag="Preview" Style="{StaticResource DocumentViewButton}"
                                                       Click="ChangeMarkdownView" AutomationProperties.Name="Preview" ToolTip="Show rendered Markdown preview">
                                             <Path Data="M 0,6 Q 8,-4 16,6 Q 8,16 0,6 Z M 6,6 A 2,2 0 1 1 10,6 A 2,2 0 1 1 6,6"
                                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}" StrokeThickness="1.25"/>

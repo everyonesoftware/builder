@@ -754,13 +754,25 @@ internal static class DocumentViews
             viewport.ExtentHeight != 8 * 22)
             throw new InvalidOperationException("The SDK project must render separate implicit XML rows with hover details.");
         var sourceOnly = (ToggleButton)tabs.Template.FindName("MsBuildSourceOnly", tabs);
+        var hints = (ToggleButton)tabs.Template.FindName("MsBuildInlays", tabs);
+        foreach (var (button, name) in new[] { (sourceOnly, "Source only"), (hints, "Inlay hints") })
+        {
+            if (button.Content is not Canvas { Width: 16, Height: 16 } icon ||
+                button.ActualWidth != 32 || button.ActualHeight != 28 ||
+                button.ToolTip as string != name || new ToggleButtonAutomationPeer(button).GetName() != name ||
+                icon.Children.Count != (button == hints ? 2 : 1) ||
+                icon.Children.OfType<System.Windows.Shapes.Shape>().Any(shape => shape.Stroke is null || !Equals(shape.Stroke, button.Foreground)))
+                throw new InvalidOperationException($"{name} must have a compact, themed icon with the original accessible name and tooltip.");
+        }
         sourceOnly.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, sourceOnly));
         WaitFor(window, () => viewport.ExtentHeight == 5 * 22);
-        if (VisibleText(tabs) != source || viewport.DocumentationAt(inlay)?.Documentation == tooltip)
+        if (VisibleText(tabs) != source || viewport.DocumentationAt(inlay)?.Documentation == tooltip ||
+            sourceOnly.IsChecked != true || hints.IsChecked != false)
             throw new InvalidOperationException("Source only should hide inlays without changing the source text.");
-        var hints = (ToggleButton)tabs.Template.FindName("MsBuildInlays", tabs);
         hints.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, hints));
         WaitFor(window, () => viewport.DocumentationAt(inlay)?.Documentation == tooltip);
+        if (sourceOnly.IsChecked != false || hints.IsChecked != true)
+            throw new InvalidOperationException("The two icon buttons must preserve mutually exclusive selection.");
         while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
         Console.WriteLine("PASS MSBuild XML inlay rows, hover details, source-only view, and unchanged source");
     }
