@@ -280,7 +280,7 @@ public partial class MainWindow : Window
         var tab = new TabItem
         {
             Header = fileName, HeaderTemplate = (DataTemplate)FindResource("DocumentTabHeader"),
-            Content = view, ToolTip = path, Tag = path
+            Content = view, Tag = path
         };
         AutomationProperties.SetName(tab, fileName);
         fileTabs.Add(path, tab);

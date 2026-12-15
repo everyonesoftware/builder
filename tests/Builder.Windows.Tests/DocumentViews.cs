@@ -385,6 +385,7 @@ internal static class DocumentViews
         firstTab.IsSelected = true;
         WaitFor(window, () => VisibleText(tabs) == firstText);
         var viewport = FindVisual<TextViewport>((DependencyObject)tabs.SelectedContent)!;
+        CheckFilePathTooltip(firstTab, viewport, first);
         var scroll = viewport.ScrollOwner!;
         scroll.ScrollToVerticalOffset(300);
         scroll.ScrollToHorizontalOffset(100);
@@ -408,6 +409,24 @@ internal static class DocumentViews
             ((FrameworkElement)window.FindName("EmptyDocuments")).Visibility != Visibility.Visible)
             throw new InvalidOperationException("Closing the last document should restore the empty state.");
         Console.WriteLine("PASS multiple documents, independent loading, selection, scroll restoration, duplicate prevention, and tab closing");
+    }
+
+    private static void CheckFilePathTooltip(TabItem tab, TextViewport viewport, string path)
+    {
+        // Run WPF's mouse tooltip lookup without moving the desktop pointer.
+        const BindingFlags staticInternal = BindingFlags.Static | BindingFlags.NonPublic;
+        var service = typeof(FrameworkElement).GetProperty("PopupControlService", staticInternal)!.GetValue(null)!;
+        var findOwner = service.GetType().GetMethod("FindToolTipOwner", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var mouse = Enum.Parse(findOwner.GetParameters()[1].ParameterType, "Mouse");
+        object? FindTooltip(IInputElement target) => findOwner.Invoke(service, [target, mouse]) is DependencyObject owner
+            ? ToolTipService.GetToolTip(owner) : null;
+
+        if (FindTooltip(viewport) is not null)
+            throw new InvalidOperationException("Hovering over the document must not resolve the file path tooltip.");
+        var header = Visuals(tab).OfType<TextBlock>().Single(text => Equals(text.Text, tab.Header));
+        if (!Equals(FindTooltip(header), path))
+            throw new InvalidOperationException("Hovering over the tab header should resolve the full file path.");
+        Console.WriteLine("PASS WPF resolves the file path tooltip from the tab header only");
     }
 
     private static void CheckMarkdown(MainWindow window, string root, string settings)
