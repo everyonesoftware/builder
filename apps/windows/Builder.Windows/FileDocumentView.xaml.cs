@@ -14,6 +14,12 @@ public partial class FileDocumentView : UserControl
     internal bool LoadFailed { get; private set; }
     internal bool LanguageFailed { get; private set; }
     internal TextDocument? Document { get; private set; }
+    internal string? MsBuildProject { get; set; }
+    internal int? DefinitionLine { get; set; }
+    internal bool DefinitionOnly { get; set; }
+    private MsBuildInlay[] msBuildInlays = [];
+    internal bool HasMsBuildInlays => msBuildInlays.Length != 0;
+    internal bool MsBuildInlaysVisible { get; private set; } = true;
     internal bool HasMarkdownPreview => MarkdownPreview.Document is not null;
     internal MarkdownViewMode Mode { get; private set; } = MarkdownViewMode.Split;
 
@@ -58,6 +64,22 @@ public partial class FileDocumentView : UserControl
     {
         Viewport.ShowHighlights(analysis?.Highlights ?? []);
         Viewport.ShowDocumentation(analysis?.Hovers ?? []);
+        msBuildInlays = analysis?.Inlays ?? [];
+        Viewport.ShowInlays(MsBuildInlaysVisible ? msBuildInlays : []);
+    }
+
+    internal void SetMsBuildInlayVisibility(bool visible)
+    {
+        if (visible == MsBuildInlaysVisible) return;
+        MsBuildInlaysVisible = visible;
+        Viewport.ShowInlays(visible ? msBuildInlays : []);
+    }
+
+    internal void RevealDefinition()
+    {
+        if (Document is null || DefinitionLine is not { } line) return;
+        DefinitionLine = null;
+        Viewport.RevealLine(SourceScroll, line);
     }
 
     internal void SetMarkdownMode(MarkdownViewMode mode)

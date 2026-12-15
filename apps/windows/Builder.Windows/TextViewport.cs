@@ -15,7 +15,7 @@ using Builder.Windows.Extensions;
 namespace Builder.Windows;
 
 // Owns document geometry and painting. WPF supplies fonts, glyph shaping and scroll chrome.
-public sealed class TextViewport : FrameworkElement, IScrollInfo
+public sealed partial class TextViewport : FrameworkElement, IScrollInfo
 {
     private const double RowHeight = 22;
     private const double Inset = 12;
@@ -33,9 +33,19 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
     private HighlightSpan[] documentationSpans = [];
     private DocumentationHover? documentationHover;
     internal event Action<Uri>? DocumentationRequested;
+    internal event Action<MsBuildPropertySource, string?>? DefinitionRequested;
+    internal void RequestDefinition(MsBuildPropertySource source, string? project) => DefinitionRequested?.Invoke(source, project);
+
+    internal void RevealLine(ScrollViewer scroll, int line)
+    {
+        if (document is null || line < 1 || line > document.LineCount) return;
+        ClearHovers();
+        scroll.ScrollToHorizontalOffset(0);
+        scroll.ScrollToVerticalOffset(VisualRowForLine(line - 1) * RowHeight);
+    }
     private readonly List<PaintRow> rows = [];
-    private sealed record PaintRow(FormattedText Number, FormattedText[] Fragments, double Width,
-        List<AnnotationRange>? Warnings, List<AnnotationRange>? Documentation);
+    private sealed record PaintRow(FormattedText? Number, FormattedText[] Fragments, double Width,
+        List<AnnotationRange>? Warnings, List<AnnotationRange>? Documentation, MsBuildInlay? Hint = null);
     private readonly record struct AnnotationRange(double Left, double Right, int Index);
     private int firstRow = -1;
     private double dpi;
@@ -65,6 +75,7 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
         warningSpans = [];
         documentation = [];
         documentationSpans = [];
+        inlays = [];
         ClearHovers();
         HorizontalOffset = VerticalOffset = contentWidth = 0;
         firstRow = -1;
@@ -100,10 +111,16 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
         documentationHover?.Clear();
         documentation = value;
         documentationSpans = value.Select((entry, index) => new HighlightSpan(entry.Start, entry.Length, index)).ToArray();
-        if (value.Length != 0) documentationHover ??= new(this, uri => DocumentationRequested?.Invoke(uri));
+        EnsureDocumentationHover();
         firstRow = -1;
         rows.Clear();
         InvalidateVisual();
+    }
+
+    private void EnsureDocumentationHover()
+    {
+        if (documentation.Length != 0 || inlays.Length != 0)
+            documentationHover ??= new(this, uri => DocumentationRequested?.Invoke(uri));
     }
 
     protected override Size MeasureOverride(Size available)
@@ -126,8 +143,7 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
         drawing.PushOpacity(0.55);
         foreach (var row in rows)
         {
-            var number = row.Number;
-            drawing.DrawText(number, new Point(gutter - Inset - number.Width, top));
+            if (row.Number is { } number) drawing.DrawText(number, new Point(gutter - Inset - number.Width, top));
             top += RowHeight;
         }
         drawing.Pop();
@@ -137,13 +153,19 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
         foreach (var row in rows)
         {
             var origin = gutter + Inset - HorizontalOffset;
+            if (row.Hint is not null)
+            {
+                DrawInlay(drawing, row, origin, top);
+                top += RowHeight;
+                continue;
+            }
             var x = origin;
             foreach (var fragment in row.Fragments)
             {
                 if (x >= ActualWidth) break;
                 var width = fragment.WidthIncludingTrailingWhitespace;
                 if (x + width + FontSizeInDips >= gutter)
-                    drawing.DrawText(fragment, new Point(x, top + row.Number.Baseline - fragment.Baseline));
+                    drawing.DrawText(fragment, new Point(x, top + row.Number!.Baseline - fragment.Baseline));
                 x += width;
             }
             if (row.Warnings is { } marks) DrawWarnings(drawing, marks, origin, top + RowHeight - 5);
@@ -178,7 +200,7 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
     {
         base.OnMouseMove(e);
         var point = e.GetPosition(this);
-        if (documentation.Length != 0) documentationHover?.Move(point);
+        if (documentation.Length != 0 || inlays.Length != 0) documentationHover?.Move(point);
         var warning = WarningAt(point);
         if (Equals(warningTooltip.Content, warning)) return;
         ClearWarningHover();
@@ -215,13 +237,17 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
 
     internal string? WarningAt(Point point) => AnnotationAt(point, forDocumentation: false) is { } index ? warnings[index].Message : null;
 
-    internal DocumentationSpan? DocumentationAt(Point point) =>
-        AnnotationAt(point, forDocumentation: true) is { } index ? documentation[index] : null;
+    internal DocumentationSpan? DocumentationAt(Point point) => InlayDocumentationAt(point) ??
+        (AnnotationAt(point, forDocumentation: true) is { } index ? documentation[index] : null);
+
+    private int VisualRowAt(Point point) => point.X >= gutter && point.X < ActualWidth && point.Y >= 0 && point.Y < ActualHeight
+        ? (int)Math.Floor((point.Y + VerticalOffset - 2) / RowHeight) : -1;
 
     private int? AnnotationAt(Point point, bool forDocumentation)
     {
-        var row = (int)Math.Floor((point.Y + VerticalOffset - 2) / RowHeight) - firstRow;
-        if ((uint)row < (uint)rows.Count && point.X >= gutter && point.X < ActualWidth && point.Y >= 0 && point.Y < ActualHeight)
+        var indexOnScreen = VisualRowAt(point);
+        var row = indexOnScreen - firstRow;
+        if (indexOnScreen >= 0 && (uint)row < (uint)rows.Count)
         {
             var x = point.X - (gutter + Inset - HorizontalOffset);
             var ranges = forDocumentation ? rows[row].Documentation : rows[row].Warnings;
@@ -235,7 +261,7 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
     {
         if (document is null || ViewportHeight <= 0) return;
         var first = (int)(VerticalOffset / RowHeight);
-        var count = Math.Min(document.LineCount - first, (int)Math.Ceiling(ViewportHeight / RowHeight) + 1);
+        var count = Math.Min(document.LineCount + inlays.Length - first, (int)Math.Ceiling(ViewportHeight / RowHeight) + 1);
         var newDpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         var newColor = TextElement.GetForeground(this);
         var sameStyle = dpi == newDpi && color == newColor;
@@ -251,7 +277,7 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
         for (var index = first; index < first + count; index++)
         {
             var previous = index - oldFirst;
-            var row = (uint)previous < (uint)oldRows.Length ? oldRows[previous] : FormatRow(index);
+            var row = (uint)previous < (uint)oldRows.Length ? oldRows[previous] : FormatVisualRow(index);
             contentWidth = Math.Max(contentWidth, row.Width);
             rows.Add(row);
         }
@@ -383,7 +409,7 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
     public bool CanHorizontallyScroll { get; set; }
     public bool CanVerticallyScroll { get; set; }
     public double ExtentWidth => document is null ? 0 : gutter + contentWidth + 2 * Inset;
-    public double ExtentHeight => (document?.LineCount ?? 0) * RowHeight;
+    public double ExtentHeight => ((document?.LineCount ?? 0) + inlays.Length) * RowHeight;
     public double ViewportWidth { get; private set; }
     public double ViewportHeight { get; private set; }
     public double HorizontalOffset { get; private set; }

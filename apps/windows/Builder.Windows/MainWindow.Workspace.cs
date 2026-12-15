@@ -49,8 +49,12 @@ public partial class MainWindow
 
     private void SaveWorkspace()
     {
-        var files = DocumentTabs.Items.OfType<TabItem>().Select(tab => tab.Tag).OfType<string>().Where(IsSavedPath).ToArray();
-        var session = new WorkspaceSession(workspacePath, files, (DocumentTabs.SelectedItem as TabItem)?.Tag as string);
+        // A definition link uses a stricter reader than an explicit file open. Do not turn it into
+        // a normal automatic file open on restart, including failed definition attempts.
+        var files = DocumentTabs.Items.OfType<TabItem>().Where(tab => tab.Content is FileDocumentView { DefinitionOnly: false })
+            .Select(tab => tab.Tag).OfType<string>().Where(IsSavedPath).ToArray();
+        var active = (DocumentTabs.SelectedItem as TabItem)?.Tag as string;
+        var session = new WorkspaceSession(workspacePath, files, files.Contains(active, StringComparer.Ordinal) ? active : null);
         var temporary = sessionPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {

@@ -1,6 +1,7 @@
 namespace Builder.Windows.Extensions;
 
-internal sealed record ElementDocumentation(string Name, string Description, Uri Link);
+internal sealed record ElementDocumentation(string Name, string Description, Uri Link, MsBuildPropertySource[]? Sources = null,
+    string? Project = null);
 internal readonly record struct DocumentationSpan(int Start, int Length, ElementDocumentation Documentation);
 
 // Summaries paraphrase the linked Microsoft Learn schema and task reference articles.
@@ -144,6 +145,33 @@ internal static partial class MsBuildDocumentation
         ["XDCMake"] = ("xdcmake-task", "Merges .xdc documentation files into an XML documentation file."),
         ["XSD"] = ("xsd-task", "Invokes the XML Schema Definition tool to generate schemas or class files."),
     };
+
+    internal static ElementDocumentation DescribeReference(string name, MsBuildPropertyTrace? trace)
+    {
+        var known = name.ToUpperInvariant() switch
+        {
+            "NUGETPACKAGEROOT" => new(name, "Root of the NuGet global packages folder.",
+                new Uri("https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders")),
+            "CONFIGURATION" => new(name, "Build configuration, such as Debug or Release.",
+                new Uri(Learn + "common-msbuild-project-properties")),
+            "MSBUILDTHISFILEDIRECTORY" => new(name, "Directory of the file containing this reference, including the trailing separator.",
+                new Uri(Learn + "msbuild-reserved-and-well-known-properties")),
+            "MSBUILDPROJECTDIRECTORY" => new(name, "Directory of the top-level project, without a trailing separator.",
+                new Uri(Learn + "msbuild-reserved-and-well-known-properties")),
+            _ => Find("Property", name, false),
+        };
+        var sources = trace?.Sources.TryGetValue(name, out var matches) == true ? matches : null;
+        var status = sources?.Count switch
+        {
+            null or 0 => "No assignment found in the files traced.",
+            1 => "One assignment found. MSBuild was not evaluated.",
+            var count => $"{count} assignments found. MSBuild was not evaluated.",
+        };
+        if (sources?.Count > 6) status += " Showing the first six.";
+        if (trace?.Note is { } note) status += " " + note;
+        return new($"$({name})", known.Description + "\n" + status, known.Link,
+            sources?.Take(6).ToArray(), trace?.Project);
+    }
 
     internal static ElementDocumentation Find(string role, string name, bool locallyDeclaredTask)
     {

@@ -13,6 +13,11 @@ if (args.Length != 1 && !(args.Length == 2 && args[1] == "--installed-smoke"))
 var root = Directory.CreateTempSubdirectory("builder-ui-").FullName;
 try
 {
+    if (args[0] == "--document-views")
+    {
+        DocumentViews.Check(root);
+        return;
+    }
     var installedSmoke = args.Length == 2;
     if (!installedSmoke)
     {

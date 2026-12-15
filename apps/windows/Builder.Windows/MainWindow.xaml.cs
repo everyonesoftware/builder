@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Navigation;
 using System.Windows.Threading;
 using Builder.Core;
+using Builder.Windows.Extensions;
 using Microsoft.Win32;
 
 namespace Builder.Windows;
@@ -108,6 +109,8 @@ public partial class MainWindow : Window
         if (e.Source != DocumentTabs) return;
         var tab = DocumentTabs.SelectedItem as TabItem;
         RefreshMarkdownModes();
+        RefreshSharedMsBuild(tab);
+        RefreshMsBuildInlayModes();
         if (tab == AboutTab) CheckForUpdates();
         else StopRequest(ref aboutRequest);
 
@@ -246,21 +249,32 @@ public partial class MainWindow : Window
         catch (Exception error) when (IsFileError(error)) { return path; }
     }
 
-    private async Task OpenFileAsync(string path, bool restoring = false)
+    private async Task OpenFileAsync(string path, bool restoring = false, MsBuildPropertySource? definition = null, string? msBuildProject = null)
     {
         path = NormalizeFilePath(path);
         if (fileTabs.TryGetValue(path, out var existing))
         {
+            if (existing.Content is FileDocumentView destination)
+            {
+                if (definition is not null)
+                {
+                    destination.DefinitionLine = definition.Line;
+                    destination.MsBuildProject = msBuildProject;
+                    if (existing.IsSelected) RefreshSharedMsBuild(existing);
+                }
+                else if (!restoring) destination.DefinitionOnly = false;
+            }
             ActivateTab(existing);
             if (pendingFiles.TryGetValue(existing, out var pending))
             {
-                if (!restoring) pending.Restoring = false;
+                if (!restoring && definition is null) pending.Restoring = false;
             }
             else if (existing.Content is FileDocumentView { LoadFailed: true } failedView)
-                await LoadFileAsync(path, existing, failedView, restoring);
+                await LoadFileAsync(path, existing, failedView, restoring, definition is not null);
             else if (existing.Content is FileDocumentView { Document: not null } loadedView)
             {
-                if (!restoring) RememberRecent(path, folder: false);
+                loadedView.RevealDefinition();
+                if (!restoring && definition is null) RememberRecent(path, folder: false);
                 if (loadedView.LanguageFailed) AnalyzeJson(path, existing, loadedView);
             }
             return;
@@ -268,8 +282,11 @@ public partial class MainWindow : Window
 
         var fileName = Path.GetFileName(path);
         if (string.IsNullOrEmpty(fileName)) fileName = path;
-        var view = new FileDocumentView();
+        var view = new FileDocumentView { DefinitionLine = definition?.Line, MsBuildProject = msBuildProject,
+            DefinitionOnly = definition is not null };
         view.Viewport.DocumentationRequested += uri => OpenInBrowser(uri.AbsoluteUri);
+        view.Viewport.DefinitionRequested += async (source, project) =>
+            await OpenFileAsync(source.Path, definition: source, msBuildProject: project);
         var tab = new TabItem
         {
             Header = fileName, HeaderTemplate = (DataTemplate)FindResource("DocumentTabHeader"),
@@ -278,10 +295,10 @@ public partial class MainWindow : Window
         AutomationProperties.SetName(tab, fileName);
         fileTabs.Add(path, tab);
         ActivateTab(tab);
-        await LoadFileAsync(path, tab, view, restoring);
+        await LoadFileAsync(path, tab, view, restoring, definition is not null);
     }
 
-    private async Task LoadFileAsync(string path, TabItem tab, FileDocumentView view, bool restoring)
+    private async Task LoadFileAsync(string path, TabItem tab, FileDocumentView view, bool restoring, bool sourceLink)
     {
         view.ShowLoading();
         var request = new FileOpenRequest(restoring);
@@ -289,11 +306,13 @@ public partial class MainWindow : Window
         var token = request.Cancellation.Token;
         try
         {
-            var document = await readDocumentAsync(path, token);
+            var document = sourceLink ? await Task.Run(() => MsBuildLocalFile.ReadDefinition(path, token), token) :
+                await readDocumentAsync(path, token);
             if (!token.IsCancellationRequested)
             {
                 view.ShowResult(document, null);
-                if (!request.Restoring) RememberRecent(path, folder: false);
+                view.RevealDefinition();
+                if (!request.Restoring && !view.DefinitionOnly) RememberRecent(path, folder: false);
                 AnalyzeJson(path, tab, view);
                 AnalyzeMarkdown(path, tab, view);
                 AnalyzeMsBuild(path, tab, view);

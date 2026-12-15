@@ -63,6 +63,13 @@ public sealed class TextDocument
     {
         cancellation.ThrowIfCancellationRequested();
         using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return Read(stream, cancellation);
+    }
+
+    // Callers that validate a file handle can decode that same file without reopening its path.
+    public static TextDocument Read(FileStream stream, CancellationToken cancellation = default)
+    {
+        cancellation.ThrowIfCancellationRequested();
         var length = stream.Length;
         if (length > MaxBytes) throw new InvalidDataException("This file exceeds the 8 MiB viewing limit.");
         var bytes = new byte[(int)length];

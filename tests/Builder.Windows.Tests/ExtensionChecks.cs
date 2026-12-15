@@ -10,6 +10,9 @@ internal static class ExtensionChecks
     {
         CheckMsBuildAnalysis();
         CheckMsBuildAttributes();
+        CheckMsBuildContexts(root);
+        CheckMsBuildLocalFiles(root);
+        CheckMsBuildInlayXml();
         var hook = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "Builder.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true
@@ -146,6 +149,99 @@ internal static class ExtensionChecks
             !shadow.Hovers.Any(span => span.Documentation.Name.Contains("Condition", StringComparison.Ordinal)))
             throw new InvalidOperationException("A locally declared task should not inherit built-in task parameter documentation.");
         Console.WriteLine("PASS MSBuild attribute names, contextual documentation links, and custom task isolation");
+    }
+
+    private static void CheckMsBuildContexts(string root)
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(root, "trace-contexts")).FullName;
+        var shared = Path.Combine(directory, "Shared.props");
+        var first = Path.Combine(directory, "First.csproj");
+        var second = Path.Combine(directory, "Second.csproj");
+        File.WriteAllText(shared, "<Project><PropertyGroup><Own>$(Hint)</Own></PropertyGroup></Project>");
+        File.WriteAllText(first, "<Project><Import Project='Shared.props'/><PropertyGroup><Hint>first</Hint></PropertyGroup></Project>");
+        File.WriteAllText(second, "<Project><Import Project='Shared.props'/><PropertyGroup><Hint>second</Hint></PropertyGroup></Project>");
+        var document = TextDocument.Open(shared);
+        var ambiguous = new MsBuildPropertyGraph(shared, document, default).Trace(null, [first, second]);
+        var explicitContext = new MsBuildPropertyGraph(shared, document, default).Trace(second, [first, second]);
+        if (ambiguous.Project is not null || ambiguous.Sources.ContainsKey("Hint") ||
+            !ambiguous.Sources.ContainsKey("Own") || ambiguous.Note?.Contains("Multiple open projects", StringComparison.Ordinal) != true ||
+            explicitContext.Project != second || explicitContext.Sources["hint"].Single().Value != "second")
+            throw new InvalidOperationException("Shared MSBuild files should not mix assignments from different projects.");
+        var only = new MsBuildPropertyGraph(shared, document, default).Trace(null, [first]);
+        if (only.Project != first || only.Sources["Hint"].Single().Value != "first")
+            throw new InvalidOperationException("A shared file opened directly should identify its matching open project.");
+        var unrelated = Enumerable.Range(0, 5).Select(i => Path.Combine(directory, $"Unrelated{i}.csproj")).ToArray();
+        foreach (var path in unrelated) File.WriteAllText(path, "<Project/>");
+        var skipped = new MsBuildPropertyGraph(shared, document, default).Trace(null, [first, .. unrelated, second]);
+        if (skipped.Project is not null || skipped.Sources.ContainsKey("Hint"))
+            throw new InvalidOperationException("A bounded search must not claim a unique project while candidates remain unchecked.");
+        var alias = Path.ChangeExtension(shared, ".PROPS");
+        if (File.Exists(alias) && new MsBuildPropertyGraph(alias, TextDocument.Open(alias), default).Trace(null, [first]).Project != first)
+            throw new InvalidOperationException("A case-only spelling of the same file must retain its project context.");
+        File.WriteAllText(second, "<!DOCTYPE Project SYSTEM 'file:///no-access'><Project><Import Project='Shared.props'/></Project>");
+        if (new MsBuildPropertyGraph(shared, document, default).Trace(second, []).Project is not null)
+            throw new InvalidOperationException("A rejected project must not supply a shared file's project context.");
+        var convention = Path.Combine(directory, "Directory.Build.props");
+        File.WriteAllText(convention, "<Project><PropertyGroup><Convention>test</Convention></PropertyGroup></Project>");
+        var rejected = new MsBuildPropertyGraph(convention, TextDocument.Open(convention), default).Trace(second, [second]);
+        if (rejected.Project is not null)
+            throw new InvalidOperationException("A rejected entry project cannot confer context through adjacent convention files.");
+        Console.WriteLine("PASS standalone, unique, ambiguous, and explicit MSBuild project contexts");
+    }
+
+    private static void CheckMsBuildInlayXml()
+    {
+        const string source = "<Project\r\n Sdk='Microsoft.NET.Sdk' Label='a > b'>\r\n  <PropertyGroup />\r\n</Project>";
+        var hints = MsBuildAnalysis.Parse(source, default, path: "Sample.csproj").Inlays;
+        if (hints is not [var props, var compile, var targets] ||
+            props.Xml != "<Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk\" />" ||
+            props.Offset != source.IndexOf("'>", StringComparison.Ordinal) + 1 || props.BeforeLine ||
+            !compile.Xml.StartsWith("<Compile Include=\"**/*$(DefaultLanguageSourceExtension)\"", StringComparison.Ordinal) ||
+            !targets.BeforeLine || targets.Offset != source.IndexOf("</Project>", StringComparison.Ordinal) ||
+            targets.Xml != "<Import Project=\"Sdk.targets\" Sdk=\"Microsoft.NET.Sdk\" />")
+            throw new InvalidOperationException("Inlays must carry literal XML and anchor to the true opening and closing tags.");
+        foreach (var unsupported in new[] { "<Project/>", "<Project Sdk='A;B'/>", "<Project Sdk='A/1.2.3'/>", "<Project Sdk='$(Sdk)'/>", "<Project Sdk='Microsoft.NET.Sdk'>" })
+            if (MsBuildAnalysis.Parse(unsupported, default, path: "Sample.csproj").Inlays.Length != 0)
+                throw new InvalidOperationException("Inlays should not infer unknown or incomplete SDK forms.");
+        foreach (var separator in new[] { '\u0085', '\u2028', '\u2029' })
+        {
+            var split = $"<Project Sdk='Microsoft.NET.Sdk'><PropertyGroup/>{separator}</Project>";
+            if (MsBuildAnalysis.Parse(split, default, path: "Sample.csproj").Inlays.Last().BeforeLine != true)
+                throw new InvalidOperationException("The targets inlay must precede its closing tag when a Unicode separator starts a display line.");
+        }
+        Console.WriteLine("PASS exact SDK import XML, default compile rule, true tag anchors, and unsupported forms");
+    }
+
+    private static void CheckMsBuildLocalFiles(string root)
+    {
+        var real = Directory.CreateDirectory(Path.Combine(root, "real-msbuild-import")).FullName;
+        var junction = Path.Combine(root, "redirected-msbuild-import");
+        var path = Path.Combine(real, "Defaults.props");
+        const string source = "<Project><PropertyGroup><LocalDefault>value</LocalDefault></PropertyGroup></Project>";
+        File.WriteAllText(path, source);
+        var command = new ProcessStartInfo("cmd.exe", $"/d /c mklink /J \"{junction}\" \"{real}\"")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+        };
+        using var process = Process.Start(command) ?? throw new InvalidOperationException("Couldn't create the junction fixture.");
+        if (!process.WaitForExit(5000)) { process.Kill(); throw new InvalidOperationException("Junction fixture creation timed out."); }
+        if (process.ExitCode != 0) throw new InvalidOperationException("Junction fixture creation failed.");
+        try
+        {
+            var linkedFile = Path.Combine(junction, "Defaults.props");
+            if (TextDocument.Open(linkedFile).Text != source || MsBuildLocalFile.ReadDefinition(path, default).Text != source)
+                throw new InvalidOperationException("The junction fixture and the direct local definition must both be readable by their permitted routes.");
+            using var implicitOpen = MsBuildLocalFile.TryOpen(linkedFile, out _);
+            if (implicitOpen is not null) throw new InvalidOperationException("MSBuild must not implicitly traverse a directory junction.");
+            try
+            {
+                MsBuildLocalFile.ReadDefinition(linkedFile, default);
+                throw new InvalidOperationException("Navigating from a source link must not traverse a directory junction.");
+            }
+            catch (IOException) { }
+        }
+        finally { Directory.Delete(junction); }
+        Console.WriteLine("PASS MSBuild local handle reads and junction rejection for implicit imports and source links");
     }
 
     internal static void HoldWorker(string path)

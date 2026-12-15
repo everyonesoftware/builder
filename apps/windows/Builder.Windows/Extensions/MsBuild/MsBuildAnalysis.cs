@@ -1,11 +1,13 @@
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Xml;
 
 namespace Builder.Windows.Extensions;
 
 internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, DocumentationSpan[] Hovers)
 {
+    internal MsBuildInlay[] Inlays { get; private init; } = [];
     private const string LegacyNamespace = "http://schemas.microsoft.com/developer/msbuild/2003";
     private const int MaxTokens = 250_000;
     private const int MaxDepth = 256;
@@ -19,16 +21,22 @@ internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, Documentation
             (extension == ".user" && Path.GetExtension(Path.GetFileNameWithoutExtension(path)).EndsWith("proj", StringComparison.OrdinalIgnoreCase));
     }
 
-    internal static MsBuildAnalysis Parse(string source, CancellationToken cancellation)
+    internal static bool IsProject(string path) => Path.GetExtension(path).EndsWith("proj", StringComparison.OrdinalIgnoreCase);
+
+    internal static MsBuildAnalysis Parse(string source, CancellationToken cancellation, MsBuildPropertyTrace? trace = null, string? path = null)
     {
         var highlights = new List<HighlightSpan>();
         var names = new List<(int Start, int Length, string Role, string Name, string? Attribute)>();
+        var references = new List<(int Start, int Length, string Name)>();
         var ancestors = new Stack<(string? Role, string Name)>();
         var declaredTasks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rawLine = 1;
         var lineStart = 0;
         var projectNamespace = "";
         var sawRoot = false;
+        string? sdk = null;
+        int opening = -1, closing = -1;
+        var closingBeforeLine = true;
         using var reader = XmlReader.Create(new StringReader(source), new XmlReaderSettings
         {
             DtdProcessing = DtdProcessing.Prohibit,
@@ -53,6 +61,12 @@ internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, Documentation
                                 return new([], []);
                             projectNamespace = reader.NamespaceURI;
                             sawRoot = true;
+                            sdk = reader.GetAttribute("Sdk");
+                            if (sdk is not null)
+                            {
+                                opening = EndOfOpeningTag(start);
+                                if (reader.IsEmptyElement) { closing = opening; closingBeforeLine = false; }
+                            }
                         }
                         var parent = ancestors.TryPeek(out var enclosing) ? enclosing.Role : null;
                         var name = reader.LocalName;
@@ -83,6 +97,13 @@ internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, Documentation
                     case XmlNodeType.EndElement:
                         var (closedRole, closedName) = ancestors.Pop();
                         AddName(start, reader.Name.Length, closedRole, closedName);
+                        if (closedRole == "Project" && sdk is not null)
+                        {
+                            closing = start - 2;
+                            var prefix = source.AsSpan(lineStart, closing - lineStart);
+                            // XmlReader omits the Unicode line separators that the viewer treats as new rows.
+                            closingBeforeLine = prefix[(prefix.LastIndexOfAny('\u0085', '\u2028', '\u2029') + 1)..].Trim().IsEmpty;
+                        }
                         break;
                     case XmlNodeType.Comment:
                         AddDelimited(start, "<!--", "-->", Comment);
@@ -123,7 +144,32 @@ internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, Documentation
             }
             if (documentation is not null) hovers.Add(new(start, length, documentation));
         }
-        return new(highlights.ToArray(), hovers.ToArray());
+        var properties = new Dictionary<string, ElementDocumentation>(StringComparer.Ordinal);
+        foreach (var (start, length, name) in references)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (!properties.TryGetValue(name, out var documentation))
+                properties[name] = documentation = MsBuildDocumentation.DescribeReference(name, trace);
+            hovers.Add(new(start, length, documentation));
+        }
+        return new(highlights.ToArray(), hovers.OrderBy(span => span.Start).ToArray())
+        {
+            Inlays = MsBuildInlay.ForSdk(sdk, path, opening, closing, closingBeforeLine),
+        };
+
+        int EndOfOpeningTag(int start)
+        {
+            var quote = '\0';
+            for (var cursor = start; cursor < source.Length; cursor++)
+            {
+                if ((cursor & 0x3fff) == 0) cancellation.ThrowIfCancellationRequested();
+                var c = source[cursor];
+                if (quote != '\0') { if (c == quote) quote = '\0'; }
+                else if (c is '\'' or '"') quote = c;
+                else if (c == '>') return cursor;
+            }
+            return -1;
+        }
 
         int Offset()
         {
@@ -162,9 +208,11 @@ internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, Documentation
                 for (var i = start; i < end && highlights.Count < MaxTokens;)
                 {
                     var marker = i;
-                    if (ReadXmlCharacter(ref i, end) is not ('$' or '@' or '%') || i == end) continue;
+                    var prefix = ReadXmlCharacter(ref i, end);
+                    if (prefix is not ('$' or '@' or '%') || i == end) continue;
                     var cursor = i;
                     if (ReadXmlCharacter(ref cursor, end) != '(') continue;
+                    var nameStart = cursor;
                     var depth = 1;
                     char quote = '\0';
                     while (cursor < end && depth != 0)
@@ -181,6 +229,21 @@ internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, Documentation
                     if (depth != 0) break;
                     Add(literal, marker, literalStyle);
                     Add(marker, cursor, Expression);
+                    if (prefix == '$')
+                    {
+                        var name = new StringBuilder();
+                        var closed = false;
+                        while (nameStart < cursor && name.Length <= 256)
+                        {
+                            var character = ReadXmlCharacter(ref nameStart, cursor);
+                            if (character == ')') { closed = true; break; }
+                            if (char.IsLetterOrDigit(character) || character is '_' or '-') name.Append(character);
+                            else break;
+                        }
+                        if (closed && nameStart == cursor && name.Length is > 0 and <= 256 &&
+                            (char.IsLetter(name[0]) || name[0] == '_'))
+                            references.Add((marker, cursor - marker, name.ToString()));
+                    }
                     i = literal = cursor;
                 }
             }
@@ -209,7 +272,7 @@ internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, Documentation
         }
     }
 
-    private static string? RoleFor(int depth, string? parent, string name) => (depth, parent, name) switch
+    internal static string? RoleFor(int depth, string? parent, string name) => (depth, parent, name) switch
     {
         (0, _, "Project") => "Project",
         (_, "Project", "Sdk" or "Import" or "ImportGroup" or "PropertyGroup" or "ItemGroup" or "ItemDefinitionGroup" or "Choose" or "Target" or "UsingTask" or "ProjectExtensions") => name,

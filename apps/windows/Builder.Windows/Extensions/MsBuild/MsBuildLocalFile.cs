@@ -1,0 +1,101 @@
+using System.IO;
+using System.Runtime.InteropServices;
+using Builder.Core;
+using Microsoft.Win32.SafeHandles;
+
+namespace Builder.Windows.Extensions;
+
+// Only implicit reads use this policy. An ordinary user-requested Open File can still open a network file.
+internal static class MsBuildLocalFile
+{
+    internal readonly record struct Identity(ulong Volume, ulong Low, ulong High);
+
+    internal static bool IsLocalPath(string path) => path.Length > 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' &&
+        Path.IsPathFullyQualified(path) && path.AsSpan(2).IndexOf(':') < 0;
+
+    internal static TextDocument ReadDefinition(string path, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        using var stream = TryOpen(path, out _) ?? throw new IOException("This MSBuild source is no longer available as a regular local file.");
+        return TextDocument.Read(stream, cancellation);
+    }
+
+    internal static FileStream? TryOpen(string path, out Identity? identity)
+    {
+        identity = null;
+        if (!IsLocalPath(path) || path.Length > 32760) return null;
+        try
+        {
+            var root = Path.GetPathRoot(path)!;
+            if (new DriveInfo(root).DriveType != DriveType.Fixed) return null;
+            using var volume = CreateFileW(root, 0x80 /* FILE_READ_ATTRIBUTES */, ShareAll, 0, 3 /* OPEN_EXISTING */,
+                0x02200000 /* BACKUP_SEMANTICS | OPEN_REPARSE_POINT */, 0);
+            if (volume.IsInvalid || !Regular(volume, directory: true)) return null;
+
+            // Resolve relative to an already opened root. OBJ_DONT_REPARSE rejects a redirect at any
+            // component inside the volume, so validation and reading refer to the very same open file.
+            var relative = path[root.Length..].Replace('/', '\\');
+            var characters = Marshal.StringToHGlobalUni(relative);
+            var name = Marshal.AllocHGlobal(Marshal.SizeOf<UnicodeName>());
+            try
+            {
+                var length = checked((ushort)(relative.Length * 2));
+                Marshal.StructureToPtr(new UnicodeName(length, characters), name, false);
+                var attributes = new ObjectAttributes(volume.DangerousGetHandle(), name);
+                var result = NtOpenFile(out var handle, 0x00100081 /* SYNCHRONIZE | READ_ATTRIBUTES | READ_DATA */,
+                    ref attributes, out _, ShareAll, 0x60 /* SYNCHRONOUS_IO_NONALERT | NON_DIRECTORY_FILE */);
+                if (result != 0 || handle.IsInvalid || !Regular(handle, directory: false))
+                {
+                    handle.Dispose();
+                    return null;
+                }
+                GC.KeepAlive(volume);
+                if (GetFileId(handle, 18 /* FileIdInfo */, out var id, 24)) identity = new(id.Volume, id.Low, id.High);
+                try { return new FileStream(handle, FileAccess.Read); }
+                catch { handle.Dispose(); throw; }
+            }
+            finally { Marshal.FreeHGlobal(name); Marshal.FreeHGlobal(characters); }
+        }
+        catch (Exception error) when (error is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private const uint ShareAll = 7;
+    private static bool Regular(SafeFileHandle file, bool directory) => GetFileFlags(file, 9 /* FileAttributeTagInfo */, out var info, 8) &&
+        (info.Flags & (FileAttributes.ReparsePoint | FileAttributes.Offline | FileAttributes.Device)) == 0 &&
+        info.Flags.HasFlag(FileAttributes.Directory) == directory;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UnicodeName(ushort length, nint buffer)
+    {
+        public ushort Length = length, MaximumLength = length;
+        public nint Buffer = buffer;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ObjectAttributes(nint root, nint name)
+    {
+        public int Length = Marshal.SizeOf<ObjectAttributes>();
+        public nint Root = root, Name = name;
+        public uint Attributes = 0x1040; // OBJ_DONT_REPARSE | OBJ_CASE_INSENSITIVE
+        public nint SecurityDescriptor = 0, SecurityQualityOfService = 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct IoStatus { public nint Status, Information; }
+    [StructLayout(LayoutKind.Sequential)] private struct NativeFlags { public FileAttributes Flags; public uint Tag; }
+    [StructLayout(LayoutKind.Sequential)] private struct NativeId { public ulong Volume, Low, High; }
+
+    [DllImport("ntdll.dll", ExactSpelling = true)]
+    private static extern int NtOpenFile(out SafeFileHandle handle, uint access, ref ObjectAttributes attributes,
+        out IoStatus status, uint sharing, uint options);
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, nint security, uint creation, uint flags, nint template);
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileFlags(SafeFileHandle file, int kind, out NativeFlags flags, uint size);
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileId(SafeFileHandle file, int kind, out NativeId id, uint size);
+}

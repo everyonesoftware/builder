@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
@@ -42,6 +43,7 @@ public partial class MainWindow
                 view.ShowMsBuild(null);
             }
         }
+        RefreshMsBuildInlayModes();
     }
 
     private async void AnalyzeMsBuild(string path, TabItem tab, FileDocumentView view)
@@ -50,10 +52,20 @@ public partial class MainWindow
         var request = new CancellationTokenSource();
         pendingAnalysis.Add(tab, request);
         var cancellation = request.Token;
+        var project = view.MsBuildProject;
+        string[] openProjects = MsBuildAnalysis.IsProject(path) ? [] : fileTabs.Keys.Where(MsBuildAnalysis.IsProject).ToArray();
         try
         {
-            var analysis = await Task.Run(() => MsBuildAnalysis.Parse(document.Text, cancellation), cancellation);
-            if (!cancellation.IsCancellationRequested) view.ShowMsBuild(analysis);
+            var analysis = await Task.Run(() =>
+            {
+                var trace = new MsBuildPropertyGraph(path, document, cancellation).Trace(project, openProjects);
+                return MsBuildAnalysis.Parse(document.Text, cancellation, trace, path);
+            }, cancellation);
+            if (!cancellation.IsCancellationRequested)
+            {
+                view.ShowMsBuild(analysis);
+                if (tab.IsSelected) RefreshMsBuildInlayModes();
+            }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         finally
@@ -64,5 +76,33 @@ public partial class MainWindow
                 request.Dispose();
             }
         }
+    }
+
+    private void RefreshSharedMsBuild(TabItem? tab)
+    {
+        if (!msBuildEnabled || tab is not { Tag: string path, Content: FileDocumentView { Document: not null } view } ||
+            !MsBuildAnalysis.Supports(path) || MsBuildAnalysis.IsProject(path)) return;
+        CancelAnalysis(tab);
+        view.ShowMsBuild(null);
+        AnalyzeMsBuild(path, tab, view);
+    }
+
+    private void RefreshMsBuildInlayModes()
+    {
+        var template = DocumentTabs.Template;
+        if (template?.FindName("MsBuildInlayModes", DocumentTabs) is not FrameworkElement modes) return;
+        var view = DocumentTabs.SelectedContent as FileDocumentView;
+        modes.Visibility = view is { HasMsBuildInlays: true } ? Visibility.Visible : Visibility.Collapsed;
+        if (template.FindName("MsBuildSourceOnly", DocumentTabs) is ToggleButton source)
+            source.IsChecked = view is { MsBuildInlaysVisible: false };
+        if (template.FindName("MsBuildInlays", DocumentTabs) is ToggleButton hints)
+            hints.IsChecked = view is { MsBuildInlaysVisible: true };
+    }
+
+    private void ChangeMsBuildInlayView(object sender, RoutedEventArgs e)
+    {
+        if (sender is ToggleButton button && DocumentTabs.SelectedContent is FileDocumentView view)
+            view.SetMsBuildInlayVisibility(button.Name == "MsBuildInlays");
+        RefreshMsBuildInlayModes();
     }
 }

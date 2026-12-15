@@ -36,9 +36,11 @@ internal static class DocumentViews
                     CheckJson(window, root, settings);
                     CheckMarkdown(window, root, settings);
                     CheckMsBuild(window, root, settings);
+                    CheckMsBuildInlays(window, root);
                     CheckRetry(window, root);
                     CheckRecent(window, root, settings);
                     CheckWorkspaceRestore(root);
+                    CheckDefinitionTabsDoNotRestore(root);
                     CheckExplicitOpenDuringRestore(root);
                 }
                 finally { window.Close(); }
@@ -308,6 +310,38 @@ internal static class DocumentViews
         }
         finally { empty.Close(); }
         Console.WriteLine("PASS explicit file and folder launches, closing all tabs, and missing workspace folder on restart");
+    }
+
+    private static void CheckDefinitionTabsDoNotRestore(string root)
+    {
+        var settings = Path.Combine(root, "definition-restore-settings");
+        var project = Path.Combine(root, "restore-source.csproj");
+        var imported = Path.Combine(root, "restore-import.props");
+        File.WriteAllText(project, "<Project/>");
+        File.WriteAllText(imported, "<Project/>");
+        var window = new MainWindow(settings);
+        try
+        {
+            window.OpenStartupPath(project);
+            var tabs = (TabControl)window.FindName("DocumentTabs");
+            WaitFor(window, () => VisibleText(tabs) == "<Project/>");
+            var view = (FileDocumentView)tabs.SelectedContent;
+            view.Viewport.RequestDefinition(new(imported, 1, "", null, false), project);
+            WaitFor(window, () => tabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { Document: not null } } && path == imported);
+        }
+        finally { window.Close(); }
+        var restored = new MainWindow(settings);
+        try
+        {
+            var restoredWorkspace = App.StartWorkspaceAsync(restored, []);
+            WaitFor(restored, () => restoredWorkspace.IsCompleted);
+            restoredWorkspace.GetAwaiter().GetResult();
+            var tabs = (TabControl)restored.FindName("DocumentTabs");
+            if (!tabs.Items.OfType<TabItem>().Select(tab => tab.Tag).SequenceEqual(new[] { project }))
+                throw new InvalidOperationException("Definition-only tabs must not be auto-opened through the ordinary restore path.");
+        }
+        finally { restored.Close(); }
+        Console.WriteLine("PASS workspace restore excludes tabs opened only by MSBuild definition links");
     }
 
     private static void CheckExplicitOpenDuringRestore(string root)
@@ -678,6 +712,11 @@ internal static class DocumentViews
             throw new InvalidOperationException("The documentation card should show a description followed by its link, without automatically navigating.");
         ((IInvokeProvider)new HyperlinkAutomationPeer(link).GetPattern(PatternInterface.Invoke)).Invoke();
         WaitFor(window, () => opened == attribute.Link);
+        var property = Enumerable.Range(175, 250).Select(x => viewport.DocumentationAt(new Point(x, 56))?.Documentation)
+            .FirstOrDefault(doc => doc?.Name == "$(Configuration)");
+        if (property is null)
+            throw new InvalidOperationException("Hovering the painted property reference should describe $(Configuration).");
+        CheckMsBuildPropertySources(window, tabs, root);
         var menu = (MenuItem)window.FindName("ExtensionsItem");
         menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
         ((IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)).Toggle();
@@ -697,6 +736,80 @@ internal static class DocumentViews
             (SystemParameters.HighContrast || PaintsColor(viewport)));
         while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
         Console.WriteLine("PASS MSBuild source highlighting, hover hit ranges, documentation link invocation, and persistent toggle");
+    }
+
+    private static void CheckMsBuildInlays(MainWindow window, string root)
+    {
+        var path = Path.Combine(root, "Inlays.csproj");
+        const string source = "<Project Sdk=\"Microsoft.NET.Sdk\">\r\n  <PropertyGroup>\r\n    <TargetFramework>net10.0</TargetFramework>\r\n  </PropertyGroup>\r\n</Project>";
+        File.WriteAllText(path, source);
+        window.OpenStartupPath(path);
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        WaitFor(window, () => VisibleText(tabs) == source);
+        var viewport = ((FileDocumentView)tabs.SelectedContent).Viewport;
+        WaitFor(window, () => viewport.DocumentationAt(new Point(60, 12)) is not null);
+        var inlay = new Point(65, 34);
+        var tooltip = viewport.DocumentationAt(inlay)?.Documentation;
+        if (tooltip is null || !tooltip.Description.Contains("before", StringComparison.Ordinal) ||
+            viewport.ExtentHeight != 8 * 22)
+            throw new InvalidOperationException("The SDK project must render separate implicit XML rows with hover details.");
+        var sourceOnly = (ToggleButton)tabs.Template.FindName("MsBuildSourceOnly", tabs);
+        sourceOnly.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, sourceOnly));
+        WaitFor(window, () => viewport.ExtentHeight == 5 * 22);
+        if (VisibleText(tabs) != source || viewport.DocumentationAt(inlay)?.Documentation == tooltip)
+            throw new InvalidOperationException("Source only should hide inlays without changing the source text.");
+        var hints = (ToggleButton)tabs.Template.FindName("MsBuildInlays", tabs);
+        hints.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, hints));
+        WaitFor(window, () => viewport.DocumentationAt(inlay)?.Documentation == tooltip);
+        while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
+        Console.WriteLine("PASS MSBuild XML inlay rows, hover details, source-only view, and unchanged source");
+    }
+
+    private static void CheckMsBuildPropertySources(MainWindow window, TabControl tabs, string root)
+    {
+        var traceRoot = Directory.CreateDirectory(Path.Combine(root, "msbuild-trace")).FullName;
+        var projectDir = Directory.CreateDirectory(Path.Combine(traceRoot, "app")).FullName;
+        var project = Path.Combine(projectDir, "Sample.csproj");
+        var props = Path.Combine(traceRoot, "shared #100%.props");
+        var directoryProps = Path.Combine(traceRoot, "Directory.Build.props");
+        var directoryTargets = Path.Combine(traceRoot, "Directory.Build.targets");
+        var generated = Path.Combine(Directory.CreateDirectory(Path.Combine(projectDir, "obj")).FullName, "Sample.csproj.nuget.g.props");
+        File.WriteAllText(project, "<Project Sdk='Microsoft.NET.Sdk'>\n<ImportGroup Condition=\"'$(Configuration)' == 'Release'\">" +
+            "<Import Project='$(MSBuildThisFileDirectory)../shared #100%.props'/></ImportGroup>" +
+            "<Import Project='$(UnknownPath)'/>\n<PropertyGroup><Result>&#36;&#40;BuildFlavor&#41;</Result></PropertyGroup></Project>");
+        var importedText = "<Project>\n" + new string('\n', 45) +
+            "<PropertyGroup><BuildFlavor>shared</BuildFlavor><Other>$(Result)</Other></PropertyGroup>\n" +
+            "<Import Project='app/Sample.csproj'/></Project>";
+        File.WriteAllText(props, importedText);
+        File.WriteAllText(directoryProps, "<Project><PropertyGroup><BuildFlavor>default</BuildFlavor></PropertyGroup></Project>");
+        File.WriteAllText(directoryTargets, "<Project><PropertyGroup><BuildFlavor>late</BuildFlavor></PropertyGroup></Project>");
+        File.WriteAllText(generated, "<Project><PropertyGroup><BuildFlavor Condition=\"'$(BuildFlavor)' == ''\">generated</BuildFlavor></PropertyGroup></Project>");
+        window.OpenStartupPath(project);
+        WaitFor(window, () => VisibleText(tabs)?.Contains("BuildFlavor", StringComparison.Ordinal) == true);
+        var viewport = ((FileDocumentView)tabs.SelectedContent).Viewport;
+        ElementDocumentation? Hit(TextViewport target, double y, string name) => Enumerable.Range(40, 600)
+            .Select(x => target.DocumentationAt(new Point(x, y))?.Documentation).FirstOrDefault(doc => doc?.Name == name);
+        WaitFor(window, () => Hit(viewport, 100, "$(BuildFlavor)") is not null);
+        var info = Hit(viewport, 100, "$(BuildFlavor)")!;
+        if (info.Project != project || info.Sources is not { Length: 4 } definitions ||
+            !definitions.Select(source => source.Value).Order().SequenceEqual(new[] { "default", "generated", "late", "shared" }) ||
+            definitions.Single(source => source.Path == props) is not { Line: 47, Condition: "'$(Configuration)' == 'Release'" } ||
+            !info.Description.Contains("could not be traced", StringComparison.Ordinal))
+            throw new InvalidOperationException("Property hover should trace explicit, conventional and generated imports without evaluating conditions.");
+        var card = DocumentationHover.CreateContent(info, _ => { }, viewport.RequestDefinition);
+        if (card.Child is not ScrollViewer { Content: StackPanel sources, VerticalScrollBarVisibility: ScrollBarVisibility.Auto })
+            throw new InvalidOperationException("A property card must keep all source links reachable in a bounded scroll area.");
+        var sourceLink = sources.Children.OfType<TextBlock>().SelectMany(block => block.Inlines.OfType<Hyperlink>())
+            .Single(link => ((Run)link.Inlines.FirstInline).Text.EndsWith("shared #100%.props:47", StringComparison.Ordinal));
+        ((IInvokeProvider)new HyperlinkAutomationPeer(sourceLink).GetPattern(PatternInterface.Invoke)).Invoke();
+        WaitFor(window, () => VisibleText(tabs) == importedText);
+        var imported = ((FileDocumentView)tabs.SelectedContent).Viewport;
+        WaitFor(window, () => imported.VerticalOffset > 0);
+        var back = Hit(imported, 46 * 22 + 12 - imported.VerticalOffset, "$(Result)");
+        WaitFor(window, () => (back = Hit(imported, 46 * 22 + 12 - imported.VerticalOffset, "$(Result)"))?.Sources?.Length == 1);
+        if (back?.Project != project || back.Sources![0].Path != project)
+            throw new InvalidOperationException("Following a source link must retain the originating project context.");
+        Console.WriteLine("PASS cross-file MSBuild property provenance, raw entity hover, and in-app definition navigation");
     }
 
     private static void CheckJson(MainWindow window, string root, string settings)
