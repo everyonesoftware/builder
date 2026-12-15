@@ -7,13 +7,21 @@
         <TextBlock DockPanel.Dock="Bottom" x:Name="LanguageStatus" Margin="14,5,10,2"
                    TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.AutomationId="LanguageStatus"/>
         <Grid>
-            <ScrollViewer AutomationProperties.AutomationId="DocumentScroll"
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="SourceColumn" Width="*"/>
+                <ColumnDefinition x:Name="PreviewColumn" Width="0"/>
+            </Grid.ColumnDefinitions>
+            <ScrollViewer x:Name="SourceScroll" AutomationProperties.AutomationId="DocumentScroll"
                           AutomationProperties.Name="Document scroll area" CanContentScroll="True"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
                 <local:TextViewport x:Name="Viewport" AutomationProperties.AutomationId="TextViewport"
                                     AutomationProperties.Name="File contents"/>
             </ScrollViewer>
-            <TextBlock x:Name="Message" HorizontalAlignment="Center" VerticalAlignment="Center"
+            <Border x:Name="PreviewBorder" Grid.Column="1" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                <FlowDocumentScrollViewer x:Name="MarkdownPreview" Visibility="Collapsed" IsToolBarVisible="False"
+                                          AutomationProperties.Name="Rendered Markdown preview" VerticalScrollBarVisibility="Auto"/>
+            </Border>
+            <TextBlock x:Name="Message" Grid.ColumnSpan="2" HorizontalAlignment="Center" VerticalAlignment="Center"
                        Margin="20" TextWrapping="Wrap" TextAlignment="Center" IsHitTestVisible="False"/>
         </Grid>
     </DockPanel>

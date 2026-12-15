@@ -5,12 +5,14 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Builder.Windows;
+using Builder.Windows.Extensions;
 
 internal static class DocumentViews
 {
@@ -29,6 +31,7 @@ internal static class DocumentViews
                     CheckFileTabs(window, root);
                     CheckFileMenuOrder(window);
                     CheckJson(window, root, settings);
+                    CheckMarkdown(window, root, settings);
                     CheckRetry(window, root);
                     CheckRecent(window, root, settings);
                 }
@@ -86,6 +89,79 @@ internal static class DocumentViews
         Console.WriteLine("PASS multiple documents, independent loading, selection, scroll restoration, duplicate prevention, and tab closing");
     }
 
+    private static void CheckMarkdown(MainWindow window, string root, string settings)
+    {
+        var path = Path.Combine(root, "README.MD");
+        const string source = "# Trail\r\n\r\n- [x] Ready\r\n\r\n| Route | Distance |\r\n| --- | --- |\r\n| Ridge | 4 mi |\r\n\r\n[Packing](packing.md\r\n\r\n```js\r\nconst track = 1;";
+        var analysis = MarkdownAnalysis.Parse(source, default);
+        if (!analysis.Warnings.Select(w => w.Start).SequenceEqual(new[] { source.IndexOf("[Packing]", StringComparison.Ordinal), source.IndexOf("```", StringComparison.Ordinal) }))
+            throw new InvalidOperationException("Markdown should flag both likely mistakes at the original UTF-16 offsets: " + string.Join(", ", analysis.Warnings));
+        const string incompleteUrl = "😀 [Trail](https://example.test/route";
+        if (MarkdownAnalysis.Parse(incompleteUrl, default).Warnings is not [{ Start: 3 }])
+            throw new InvalidOperationException("A recognized URL inside an incomplete link must not hide its warning or shift its UTF-16 offset.");
+        var entities = MarkdownAnalysis.Parse("# Heading\n\n&#x1; 😀\n\n[Link](incomplete", default);
+        if (entities.Highlights.Length == 0 || entities.Warnings.Length != 1 || entities.Preview?.Element("h1")?.Value != "Heading" ||
+            !entities.Preview.Value.Contains("😀"))
+            throw new InvalidOperationException("An invalid XML character decoded from a Markdown entity must not disable analysis or damage valid Unicode.");
+        const string valid = "`[no](warning`\r\n\r\n\\[escaped](literal\n\n[OK](path.md)\n\n~~~\n[also](literal\n~~~\n\n![Alt](https://example.test/image.png)\n\n<script src=\"https://example.test\"></script>";
+        var safe = MarkdownAnalysis.Parse(valid, default);
+        if (safe.Warnings.Length != 0 || safe.Preview is null || safe.Preview.Descendants("script").Any())
+            throw new InvalidOperationException($"Markdown should ignore valid fences, code spans and escaped brackets; raw HTML must not create preview elements. Warnings: {string.Join(", ", safe.Warnings)}. Preview: {safe.Preview}");
+        File.WriteAllText(path, source);
+        window.OpenStartupPath(path);
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        WaitFor(window, () => VisibleText(tabs) == source);
+        var view = (FileDocumentView)tabs.SelectedContent;
+        if (tabs.Template.FindName("MarkdownModes", tabs) is not FrameworkElement modes)
+            throw new InvalidOperationException("Markdown should add view controls to the document tab row.");
+        WaitFor(window, () => modes.Visibility == Visibility.Visible);
+        var preview = (FlowDocumentScrollViewer)view.FindName("MarkdownPreview");
+        var rendered = new TextRange(preview.Document.ContentStart, preview.Document.ContentEnd).Text;
+        if (preview.Document.Blocks.FirstBlock is not Paragraph heading || new TextRange(heading.ContentStart, heading.ContentEnd).Text.Trim() != "Trail" ||
+            !preview.Document.Blocks.OfType<Table>().Any() || !rendered.Contains("☑ Ready"))
+            throw new InvalidOperationException($"Markdown preview should render a heading, task list and GFM table: {rendered}");
+        foreach (var id in new[] { "MarkdownSource", "MarkdownRendered", "MarkdownSplit" })
+        {
+            var button = (ToggleButton)tabs.Template.FindName(id, tabs);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var scroll = (ScrollViewer)view.FindName("SourceScroll");
+            if (scroll.Visibility != (id == "MarkdownRendered" ? Visibility.Collapsed : Visibility.Visible) ||
+                preview.Visibility != (id == "MarkdownSource" ? Visibility.Collapsed : Visibility.Visible) || button.ToolTip is null)
+                throw new InvalidOperationException($"Unexpected Markdown pane visibility or missing tooltip for {id}.");
+        }
+        var selected = (TabItem)tabs.SelectedItem;
+        var viewport = (TextViewport)view.FindName("Viewport");
+        TextElement.SetForeground(viewport, Brushes.Black);
+        WaitFor(window, () => viewport.ActualHeight > 245);
+        if (!SystemParameters.HighContrast && (!PaintsColor(viewport) || !PaintsWarning(viewport, 8) || !PaintsWarning(viewport, 10)))
+            throw new InvalidOperationException("Markdown should paint colored glyphs and both inline squiggles on the affected rows.");
+        if (viewport.WarningAt(new Point(55, 8 * 22 + 12)) is not { } linkWarning || !linkWarning.StartsWith("Link looks incomplete", StringComparison.Ordinal) ||
+            viewport.WarningAt(new Point(55, 9 * 22 + 12)) is not null || viewport.WarningAt(new Point(55, 10 * 22 + 12)) != "Code fence is not closed.")
+            throw new InvalidOperationException("Warning hover text should resolve only at the annotated source ranges.");
+
+        var menu = (MenuItem)window.FindName("ExtensionsItem");
+        menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
+        if (modes.Visibility != Visibility.Collapsed) throw new InvalidOperationException("Tool tabs should hide Markdown view controls.");
+        var toggle = (CheckBox)window.FindName("MarkdownExtensionEnabled");
+        var toggleProvider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
+        toggleProvider.Toggle();
+        var second = new MainWindow(settings);
+        try
+        {
+            if (((CheckBox)second.FindName("MarkdownExtensionEnabled")).IsChecked != false)
+                throw new InvalidOperationException("The disabled Markdown extension setting should survive a new window.");
+        }
+        finally { second.Close(); }
+        selected.IsSelected = true;
+        WaitFor(window, () => VisibleText(tabs) == source);
+        if (modes.Visibility != Visibility.Collapsed || preview.Visibility != Visibility.Collapsed || PaintsColor(viewport) || PaintsWarning(viewport, 10))
+            throw new InvalidOperationException("Disabling Markdown should return already-open files to plain source.");
+        toggle.IsChecked = true;
+        WaitFor(window, () => modes.Visibility == Visibility.Visible && preview.Visibility == Visibility.Visible);
+        while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
+        Console.WriteLine("PASS Markdown source colors, inline diagnostic pixels, safe GFM preview, tab modes and persistent toggle");
+    }
+
     private static void CheckJson(MainWindow window, string root, string settings)
     {
         var path = Path.Combine(root, "bad.JSON");
@@ -139,6 +215,19 @@ internal static class DocumentViews
         bitmap.CopyPixels(pixels, width * 4, 0);
         for (var i = 0; i < pixels.Length; i += 4)
             if (pixels[i + 3] > 64 && Math.Abs(pixels[i] - pixels[i + 2]) > 20) return true;
+        return false;
+    }
+
+    private static bool PaintsWarning(TextViewport viewport, int row)
+    {
+        const int width = 250;
+        var height = (row + 1) * 22;
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(viewport);
+        var pixels = new byte[width * height * 4];
+        bitmap.CopyPixels(pixels, width * 4, 0);
+        for (var i = (row * 22 + 18) * width * 4; i < pixels.Length; i += 4)
+            if (pixels[i + 3] > 50 && pixels[i + 2] > pixels[i + 1] + 20 && pixels[i + 1] > pixels[i] + 20) return true;
         return false;
     }
 

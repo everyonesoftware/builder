@@ -248,11 +248,39 @@
                         <DockPanel KeyboardNavigation.TabNavigation="Local">
                             <Border DockPanel.Dock="Top" BorderThickness="0,0,0,1"
                                     BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
-                                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
-                                              Focusable="False" PanningMode="HorizontalOnly">
-                                    <StackPanel IsItemsHost="True" Orientation="Horizontal"
-                                                KeyboardNavigation.DirectionalNavigation="Cycle"/>
-                                </ScrollViewer>
+                                <DockPanel>
+                                    <StackPanel x:Name="MarkdownModes" DockPanel.Dock="Right" Orientation="Horizontal"
+                                                Margin="4,0,2,0" VerticalAlignment="Center" Visibility="Collapsed">
+                                        <StackPanel.Resources>
+                                            <Style x:Key="MarkdownViewButton" TargetType="ToggleButton" BasedOn="{StaticResource {x:Type ToggleButton}}">
+                                                <Setter Property="Width" Value="32"/>
+                                                <Setter Property="Height" Value="28"/>
+                                                <Setter Property="MinWidth" Value="0"/>
+                                                <Setter Property="Padding" Value="6,4"/>
+                                            </Style>
+                                        </StackPanel.Resources>
+                                        <ToggleButton x:Name="MarkdownSource" Tag="Source" Style="{StaticResource MarkdownViewButton}"
+                                                      Click="ChangeMarkdownView" AutomationProperties.Name="Source" ToolTip="Show Markdown source">
+                                            <Path Data="M 5,2 L 1,6 L 5,10 M 11,2 L 15,6 L 11,10 M 9,0 L 7,12"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}" StrokeThickness="1.25"/>
+                                        </ToggleButton>
+                                        <ToggleButton x:Name="MarkdownSplit" Tag="Split" Style="{StaticResource MarkdownViewButton}"
+                                                      Click="ChangeMarkdownView" AutomationProperties.Name="Split" ToolTip="Show source and preview side by side">
+                                            <Path Data="M 1,1 H 15 V 11 H 1 Z M 8,1 V 11"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}" StrokeThickness="1.25"/>
+                                        </ToggleButton>
+                                        <ToggleButton x:Name="MarkdownRendered" Tag="Preview" Style="{StaticResource MarkdownViewButton}"
+                                                      Click="ChangeMarkdownView" AutomationProperties.Name="Preview" ToolTip="Show rendered Markdown preview">
+                                            <Path Data="M 0,6 Q 8,-4 16,6 Q 8,16 0,6 Z M 6,6 A 2,2 0 1 1 10,6 A 2,2 0 1 1 6,6"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}" StrokeThickness="1.25"/>
+                                        </ToggleButton>
+                                    </StackPanel>
+                                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                                                  Focusable="False" PanningMode="HorizontalOnly">
+                                        <StackPanel IsItemsHost="True" Orientation="Horizontal"
+                                                    KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                    </ScrollViewer>
+                                </DockPanel>
                             </Border>
                             <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"
                                               KeyboardNavigation.TabNavigation="Local"/>
@@ -287,6 +315,28 @@
                                             </Border>
                                         </WrapPanel>
                                         <TextBlock FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0">Highlights JSON syntax and reports errors with their line and column. <Run FontFamily="Cascadia Mono, Consolas">.json</Run></TextBlock>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <Border BorderThickness="1" CornerRadius="6" Padding="9,12,13,12" Margin="0,7,0,0"
+                                    Background="{DynamicResource ControlFillColorDefaultBrush}"
+                                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                                <DockPanel>
+                                    <CheckBox DockPanel.Dock="Left" x:Name="MarkdownExtensionEnabled" IsChecked="True"
+                                              Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
+                                              AutomationProperties.Name="Enable Markdown extension" AutomationProperties.AutomationId="MarkdownExtensionEnabled"/>
+                                    <Path DockPanel.Dock="Left" x:Name="MarkdownIconGeometry" Width="36" Height="36" Margin="0,0,12,0"
+                                          VerticalAlignment="Center" Stretch="Uniform" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <WrapPanel>
+                                            <TextBlock Text="Markdown" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                       AutomationProperties.HeadingLevel="Level2"/>
+                                            <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,2"
+                                                    Margin="6,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="Built in" FontSize="11" FontWeight="SemiBold"/>
+                                            </Border>
+                                        </WrapPanel>
+                                        <TextBlock FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0">Highlights Markdown, flags likely formatting mistakes, and adds a GitHub-style preview. <Run FontFamily="Cascadia Mono, Consolas">.md .markdown</Run></TextBlock>
                                     </StackPanel>
                                 </DockPanel>
                             </Border>

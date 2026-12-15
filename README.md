@@ -8,12 +8,15 @@ Builder is a Windows-first text editor built around its own document model and t
 - **Taskbar Jump List** · Right-click Builder’s taskbar icon to reopen files and folders opened in Builder. Windows controls whether its **Recent** section is shown.
 - **About Builder** · Open from the title-bar **File** menu to see the installed version, repository, and update status. If GitHub can’t provide release metadata without signing in, use the Releases link in About.
 - **Extensions** · Open from the title-bar **View** menu. The built-in JSON extension highlights syntax and reports the first syntax error with its line and column. It’s on by default; you can turn it off or on for open `.json` files without restarting Builder.
+- **Markdown** · Open a `.md` or `.markdown` file. The built-in extension highlights Markdown and underlines likely mistakes, such as incomplete links and unclosed code fences. Hover over the underline for details. Use the icons at the far right of the tab row to switch between Source, Split and Preview. The extension is on by default and can be toggled from **View → Extensions**.
 - **Scroll horizontally** · `Shift` + mouse wheel in the document pane or folder tree.
 - You can pass a file or folder path to `Builder.exe` as its first argument.
 
 The sidebar reads one directory at a time. Directory junctions and other reparse-point directories are displayed but aren't expanded. Folder listing and file decoding run off the UI thread. The viewport formats only the visible lines plus a buffer and supports vertical and horizontal scrolling.
 
 This milestone supports UTF-8 and BOM-marked UTF-16/32 files up to 8 MiB, with at most 32,768 UTF-16 code units per line. Editing and saving are not implemented. The built-in JSON language server starts on demand in a separate `Builder.exe` process. Disabling the extension or exiting Builder stops it. Highlighting is limited to the first 250,000 tokens per file; syntax checks cover the whole file. Schema validation and third-party extensions are not supported yet.
+
+Markdown preview is rendered locally. It supports GitHub-style tables, task lists, fenced code blocks and strikethrough. It does not execute raw HTML or fetch images; images display their alt text and external link destinations are shown on hover. Files over 512 Ki UTF-16 code units or the preview complexity limit remain readable in Source. The [Markdown Mark](https://github.com/dcurtis/markdown-mark) by Dustin Curtis is bundled with Builder.
 
 ## Build and test
 

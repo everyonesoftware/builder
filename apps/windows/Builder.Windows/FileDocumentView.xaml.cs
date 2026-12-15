@@ -5,6 +5,8 @@ using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
 
+internal enum MarkdownViewMode { Source, Split, Preview }
+
 public partial class FileDocumentView : UserControl
 {
     internal FileDocumentView() => InitializeComponent();
@@ -12,6 +14,8 @@ public partial class FileDocumentView : UserControl
     internal bool LoadFailed { get; private set; }
     internal bool LanguageFailed { get; private set; }
     internal TextDocument? Document { get; private set; }
+    internal bool HasMarkdownPreview => MarkdownPreview.Document is not null;
+    internal MarkdownViewMode Mode { get; private set; } = MarkdownViewMode.Split;
 
     internal void ShowLoading()
     {
@@ -37,5 +41,28 @@ public partial class FileDocumentView : UserControl
         var status = analysis?.Diagnostic ?? error;
         LanguageStatus.Text = status ?? "";
         LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    internal void ShowMarkdown(MarkdownAnalysis? analysis, string? error = null)
+    {
+        Viewport.ShowHighlights(analysis?.Highlights ?? []);
+        Viewport.ShowWarnings(analysis?.Warnings ?? []);
+        MarkdownPreview.Document = analysis?.Preview is { } preview ? MarkdownPreviewDocument.Create(preview) : null;
+        SetMarkdownMode(Mode);
+        var message = error ?? (analysis is { Preview: null } ? "Markdown preview unavailable for this document." : null);
+        LanguageStatus.Text = message ?? "";
+        LanguageStatus.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    internal void SetMarkdownMode(MarkdownViewMode mode)
+    {
+        Mode = mode;
+        var source = !HasMarkdownPreview || mode != MarkdownViewMode.Preview;
+        var preview = HasMarkdownPreview && mode != MarkdownViewMode.Source;
+        SourceScroll.Visibility = source ? Visibility.Visible : Visibility.Collapsed;
+        MarkdownPreview.Visibility = preview ? Visibility.Visible : Visibility.Collapsed;
+        SourceColumn.Width = source ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        PreviewColumn.Width = preview ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        PreviewBorder.BorderThickness = source && preview ? new Thickness(1, 0, 0, 0) : new Thickness(0);
     }
 }

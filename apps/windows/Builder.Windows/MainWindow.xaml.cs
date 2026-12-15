@@ -34,6 +34,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         OpenFileItem.CommandTarget = OpenFolderItem.CommandTarget = this;
         InitializeExtensions(settingsDirectory);
+        InitializeMarkdown(settingsDirectory);
         InitializeRecentItems(settingsDirectory);
         DocumentTabs.Items.Clear();
         DocumentTabs.SelectionChanged += DocumentSelectionChanged;
@@ -95,6 +96,7 @@ public partial class MainWindow : Window
     {
         if (e.Source != DocumentTabs) return;
         var tab = DocumentTabs.SelectedItem as TabItem;
+        RefreshMarkdownModes();
         if (tab == AboutTab) CheckForUpdates();
         else StopRequest(ref aboutRequest);
 
@@ -266,6 +268,7 @@ public partial class MainWindow : Window
                 view.ShowResult(document, null);
                 RememberRecent(path, folder: false);
                 AnalyzeJson(path, tab, view);
+                AnalyzeMarkdown(path, tab, view);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

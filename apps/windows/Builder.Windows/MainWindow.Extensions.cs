@@ -30,12 +30,7 @@ public partial class MainWindow
         if (enable == jsonEnabled) return;
         try
         {
-            if (enable) File.Delete(jsonDisabledFile);
-            else
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(jsonDisabledFile)!);
-                using var marker = File.Open(jsonDisabledFile, FileMode.OpenOrCreate, FileAccess.Write);
-            }
+            StoreExtensionSetting(jsonDisabledFile, enable);
         }
         catch (Exception error) when (IsFileError(error))
         {
@@ -46,7 +41,12 @@ public partial class MainWindow
 
         jsonEnabled = enable;
         ExtensionSettingsError.Text = "";
-        if (!enable) StopExtensions();
+        if (!enable)
+        {
+            foreach (var (path, tab) in fileTabs)
+                if (IsJson(path)) CancelAnalysis(tab);
+            StopJsonWorker();
+        }
         foreach (var (path, tab) in fileTabs)
         {
             if (!IsJson(path) || tab.Content is not FileDocumentView view) continue;
@@ -56,6 +56,16 @@ public partial class MainWindow
     }
 
     private static bool IsJson(string path) => Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase);
+
+    private static void StoreExtensionSetting(string path, bool enable)
+    {
+        if (enable) File.Delete(path);
+        else
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using var marker = File.Open(path, FileMode.OpenOrCreate, FileAccess.Write);
+        }
+    }
 
     private async void AnalyzeJson(string path, TabItem tab, FileDocumentView view)
     {
@@ -102,6 +112,11 @@ public partial class MainWindow
     private void StopExtensions()
     {
         foreach (var tab in pendingAnalysis.Keys.ToArray()) CancelAnalysis(tab);
+        StopJsonWorker();
+    }
+
+    private void StopJsonWorker()
+    {
         jsonExtension?.Dispose();
         jsonExtension = null;
     }

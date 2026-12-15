@@ -6,7 +6,9 @@ using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Builder.Core;
 using Builder.Windows.Extensions;
 
@@ -23,20 +25,40 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
     private static readonly Typeface CodeFont = new("Cascadia Mono, Consolas, Segoe UI");
     private TextDocument? document;
     private HighlightSpan[] highlights = [];
+    private HighlightSpan[] warningSpans = [];
+    private MarkdownWarning[] warnings = [];
+    private readonly DispatcherTimer warningHoverTimer;
+    private readonly ToolTip warningTooltip;
     private readonly List<PaintRow> rows = [];
-    private sealed record PaintRow(FormattedText Number, FormattedText[] Fragments, double Width);
+    private sealed record PaintRow(FormattedText Number, FormattedText[] Fragments, double Width, List<WarningRange> Warnings);
+    private readonly record struct WarningRange(double Left, double Right, int Index);
     private int firstRow = -1;
     private double dpi;
     private double gutter;
     private Brush? color;
     private double contentWidth;
 
-    public TextViewport() => ClipToBounds = true;
+    public TextViewport()
+    {
+        ClipToBounds = true;
+        warningTooltip = new ToolTip { Placement = PlacementMode.MousePoint, PlacementTarget = this, IsHitTestVisible = false };
+        warningHoverTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        warningHoverTimer.Tick += (_, _) =>
+        {
+            warningHoverTimer.Stop();
+            if (IsVisible && IsMouseOver && warningTooltip.Content is not null) warningTooltip.IsOpen = true;
+        };
+        IsVisibleChanged += (_, _) => { if (!IsVisible) ClearWarningHover(); };
+        Unloaded += (_, _) => ClearWarningHover();
+    }
 
     internal void ShowDocument(TextDocument? value)
     {
         document = value;
         highlights = [];
+        warnings = [];
+        warningSpans = [];
+        ClearWarningHover();
         HorizontalOffset = VerticalOffset = contentWidth = 0;
         firstRow = -1;
         rows.Clear();
@@ -51,6 +73,16 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
     {
         if (highlights == value) return;
         highlights = value;
+        firstRow = -1;
+        rows.Clear();
+        InvalidateVisual();
+    }
+
+    internal void ShowWarnings(MarkdownWarning[] value)
+    {
+        warnings = value;
+        warningSpans = value.Select((warning, index) => new HighlightSpan(warning.Start, warning.Length, index)).ToArray();
+        ClearWarningHover();
         firstRow = -1;
         rows.Clear();
         InvalidateVisual();
@@ -86,7 +118,8 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
         drawing.PushClip(new RectangleGeometry(new Rect(gutter, 0, Math.Max(0, ActualWidth - gutter), ActualHeight)));
         foreach (var row in rows)
         {
-            var x = gutter + Inset - HorizontalOffset;
+            var origin = gutter + Inset - HorizontalOffset;
+            var x = origin;
             foreach (var fragment in row.Fragments)
             {
                 if (x >= ActualWidth) break;
@@ -95,9 +128,68 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
                     drawing.DrawText(fragment, new Point(x, top + row.Number.Baseline - fragment.Baseline));
                 x += width;
             }
+            if (row.Warnings.Count != 0) DrawWarnings(drawing, row.Warnings, origin, top + RowHeight - 5);
             top += RowHeight;
         }
         drawing.Pop();
+    }
+
+    private void DrawWarnings(DrawingContext drawing, List<WarningRange> ranges, double origin, double y)
+    {
+        var pen = new Pen(SystemParameters.HighContrast ? SystemColors.WindowTextBrush : Brushes.DarkOrange, 1);
+        foreach (var range in ranges)
+        {
+            var left = Math.Max(gutter, origin + range.Left);
+            var right = Math.Min(ActualWidth, origin + range.Right);
+            if (right <= left) continue;
+            var wave = new StreamGeometry();
+            using (var path = wave.Open())
+            {
+                path.BeginFigure(new Point(left, y), false, false);
+                for (var x = left + 2; x < right; x += 4)
+                {
+                    path.LineTo(new Point(x, y + 1.5), true, false);
+                    path.LineTo(new Point(Math.Min(right, x + 2), y), true, false);
+                }
+            }
+            drawing.DrawGeometry(null, pen, wave);
+        }
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        var warning = WarningAt(e.GetPosition(this));
+        if (Equals(warningTooltip.Content, warning)) return;
+        ClearWarningHover();
+        if (warning is null) return;
+        warningTooltip.Content = warning;
+        warningHoverTimer.Start();
+    }
+
+    protected override void OnMouseLeave(MouseEventArgs e)
+    {
+        base.OnMouseLeave(e);
+        ClearWarningHover();
+    }
+
+    private void ClearWarningHover()
+    {
+        warningHoverTimer.Stop();
+        warningTooltip.IsOpen = false;
+        warningTooltip.Content = null;
+    }
+
+    internal string? WarningAt(Point point)
+    {
+        var row = (int)Math.Floor((point.Y + VerticalOffset - 2) / RowHeight) - firstRow;
+        if ((uint)row < (uint)rows.Count && point.X >= gutter)
+        {
+            var x = point.X - (gutter + Inset - HorizontalOffset);
+            foreach (var range in rows[row].Warnings)
+                if (x >= range.Left && x <= range.Right) return warnings[range.Index].Message;
+        }
+        return null;
     }
 
     private void PrepareRows()
@@ -132,16 +224,19 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
         var number = Format((index + 1).ToString(CultureInfo.InvariantCulture));
         var source = document!.GetLine(index).ToString();
         var text = source.Replace("\t", "    ");
-        var styles = RowHighlights(document.GetLineStart(index), source, text.Length != source.Length);
-        if (text.Length == 0) return new(number, [], 0);
+        var lineStart = document.GetLineStart(index);
+        var styles = SystemParameters.HighContrast ? null : RowHighlights(highlights, lineStart, source, text.Length != source.Length);
+        var flags = RowHighlights(warningSpans, lineStart, source, text.Length != source.Length);
+        List<WarningRange> ranges = [];
+        var width = 0d;
+        if (text.Length == 0) return new(number, [], 0, ranges);
         if (text.Length <= FragmentLength)
         {
             var fragment = FormatFragment(0, text.Length);
-            return new(number, [fragment], fragment.WidthIncludingTrailingWhitespace);
+            return new(number, [fragment], fragment.WidthIncludingTrailingWhitespace, ranges);
         }
 
         var fragments = new List<FormattedText>();
-        var width = 0d;
         var start = 0;
         var boundary = 0;
         while (start < text.Length)
@@ -164,26 +259,33 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
             width += fragment.WidthIncludingTrailingWhitespace;
             start = end;
         }
-        return new(number, fragments.ToArray(), width);
+        return new(number, fragments.ToArray(), width, ranges);
 
         FormattedText FormatFragment(int start, int end)
         {
             var fragment = Format(text[start..end]);
-            if (styles is null) return fragment;
-            foreach (var style in styles)
+            if (styles is not null) foreach (var style in styles)
             {
                 if (style.Start >= end) break;
                 var from = Math.Max(start, style.Start);
                 var to = Math.Min(end, style.Start + style.Length);
                 if (to > from) fragment.SetForegroundBrush(TokenBrush(style.Kind), from - start, to - from);
             }
+            if (flags is not null) foreach (var flag in flags)
+            {
+                if (flag.Start >= end) break;
+                var from = Math.Max(start, flag.Start);
+                var to = Math.Min(end, flag.Start + flag.Length);
+                if (to > from && fragment.BuildHighlightGeometry(new Point(width, 0), from - start, to - from) is { Bounds: var bounds })
+                    ranges.Add(new(bounds.Left, bounds.Right, flag.Kind));
+            }
             return fragment;
         }
     }
 
-    private List<HighlightSpan>? RowHighlights(int start, string source, bool expandTabs)
+    private static List<HighlightSpan>? RowHighlights(HighlightSpan[] highlights, int start, string source, bool expandTabs)
     {
-        if (highlights.Length == 0 || source.Length == 0 || SystemParameters.HighContrast) return null;
+        if (highlights.Length == 0 || source.Length == 0) return null;
         int low = 0, high = highlights.Length;
         while (low < high)
         {
@@ -248,12 +350,14 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
         {
             var next = Math.Clamp(offset, 0, Math.Max(0, ExtentWidth - ViewportWidth));
             if (next == HorizontalOffset) return;
+            ClearWarningHover();
             HorizontalOffset = next;
         }
         else
         {
             var next = Math.Clamp(offset, 0, Math.Max(0, ExtentHeight - ViewportHeight));
             if (next == VerticalOffset) return;
+            ClearWarningHover();
             VerticalOffset = next;
             PrepareRows();
         }
