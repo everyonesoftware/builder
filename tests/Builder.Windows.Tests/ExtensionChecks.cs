@@ -8,6 +8,24 @@ internal static class ExtensionChecks
 {
     internal static void Run(string root)
     {
+        var hook = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "Builder.exe"))
+        {
+            UseShellExecute = false, CreateNoWindow = true
+        };
+        hook.ArgumentList.Add("--veloapp-install");
+        hook.ArgumentList.Add("0.1.0");
+        using (var app = Process.Start(hook) ?? throw new InvalidOperationException("Builder's installer hook did not start."))
+        {
+            if (!app.WaitForExit(5000))
+            {
+                app.Kill();
+                throw new InvalidOperationException("Builder's installer hook must exit without creating the desktop app.");
+            }
+            if (app.ExitCode != 0)
+                throw new InvalidOperationException($"Builder's installer hook exited with code {app.ExitCode}.");
+        }
+        Console.WriteLine("PASS Builder's Velopack startup hook exits successfully before the UI");
+
         var path = Path.Combine(root, "valid #100%.json");
         var source = "{\r\t\"name\": \"猫\u2028😀\",\r\t\"value\": -1e2, \"flag\": null}";
         File.WriteAllText(path, source);

@@ -13,9 +13,10 @@ internal static class Program
             return JsonLanguageServer.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
 
         // Run installer hooks before creating WPF UI. No update feed is configured yet.
-        var velopack = VelopackApp.Build().SetAutoApplyOnStartup(false);
+        var locator = new WindowsVelopackLocator(null, null);
+        var velopack = VelopackApp.Build().SetLocator(locator).SetAutoApplyOnStartup(false);
         // Installed builds already get the ID on the installer shortcut from Velopack.
-        if (VelopackLocator.Current.AppUserModelId is null)
+        if (locator.AppUserModelId is null)
             velopack.SetAppUserModelId("EveryoneSoftware.Builder.Portable");
         velopack.Run();
         var app = new App();
