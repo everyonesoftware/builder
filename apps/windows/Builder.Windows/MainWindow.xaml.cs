@@ -32,7 +32,9 @@ public partial class MainWindow : Window
     internal MainWindow(string settingsDirectory)
     {
         InitializeComponent();
+        OpenFileItem.CommandTarget = OpenFolderItem.CommandTarget = this;
         InitializeExtensions(settingsDirectory);
+        InitializeRecentItems(settingsDirectory);
         DocumentTabs.Items.Clear();
         DocumentTabs.SelectionChanged += DocumentSelectionChanged;
         AboutVersion.Text = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
@@ -162,6 +164,8 @@ public partial class MainWindow : Window
 
     private async Task OpenFolderAsync(string path)
     {
+        try { path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); }
+        catch (Exception error) when (IsFileError(error)) { }
         var token = ReplaceRequest(ref workspaceRequest);
         selectedContainer = null;
         workspacePath = path;
@@ -174,7 +178,10 @@ public partial class MainWindow : Window
         {
             var entries = await ReadFolderAsync(path, token);
             if (!token.IsCancellationRequested)
+            {
                 Explorer.DataContext = entries.Length == 0 ? new[] { ExplorerNode.Note("Empty folder") } : entries;
+                RememberRecent(path, folder: true);
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (IsFileError(error))
@@ -223,8 +230,11 @@ public partial class MainWindow : Window
             ActivateTab(existing);
             if (existing.Content is FileDocumentView { LoadFailed: true } failedView)
                 await LoadFileAsync(path, existing, failedView);
-            else if (existing.Content is FileDocumentView { LanguageFailed: true } failedLanguage)
-                AnalyzeJson(path, existing, failedLanguage);
+            else if (existing.Content is FileDocumentView { Document: not null } loadedView)
+            {
+                RememberRecent(path, folder: false);
+                if (loadedView.LanguageFailed) AnalyzeJson(path, existing, loadedView);
+            }
             return;
         }
 
@@ -254,6 +264,7 @@ public partial class MainWindow : Window
             if (!token.IsCancellationRequested)
             {
                 view.ShowResult(document, null);
+                RememberRecent(path, folder: false);
                 AnalyzeJson(path, tab, view);
             }
         }

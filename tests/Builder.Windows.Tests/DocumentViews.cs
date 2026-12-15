@@ -6,6 +6,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -26,8 +27,10 @@ internal static class DocumentViews
                 try
                 {
                     CheckFileTabs(window, root);
+                    CheckFileMenuOrder(window);
                     CheckJson(window, root, settings);
                     CheckRetry(window, root);
+                    CheckRecent(window, root, settings);
                 }
                 finally { window.Close(); }
             }
@@ -153,6 +156,76 @@ internal static class DocumentViews
         if (tabs.Items.Count != 1 || tabs.SelectedContent != view)
             throw new InvalidOperationException("Retrying a failed open should reuse the same tab.");
         Console.WriteLine("PASS reopening a failed document retries the read in its existing tab");
+    }
+
+    private static void CheckRecent(MainWindow window, string root, string settings)
+    {
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        var folder = Directory.CreateDirectory(Path.Combine(root, "recent")).FullName;
+        var fileMenu = (MenuItem)window.FindName("FileMenu");
+        var files = (MenuItem)fileMenu.Items[0];
+        var folders = (MenuItem)fileMenu.Items[1];
+        for (var index = 0; index < 11; index++)
+        {
+            var path = Path.Combine(folder, $"file{index}.txt");
+            File.WriteAllText(path, $"recent {index}");
+            window.OpenStartupPath(path);
+            WaitFor(window, () => VisibleText(tabs) == $"recent {index}");
+        }
+        window.OpenStartupPath(folder);
+        WaitFor(window, () => (window.FindName("Explorer") as TreeView)?.DataContext is ExplorerNode[] { Length: 11 });
+        var entries = files.Items.OfType<MenuItem>().ToArray();
+        if (entries.Length != 10 || !entries.Select(entry => entry.ToolTip).SequenceEqual(
+                Enumerable.Range(1, 10).Reverse().Select(index => Path.Combine(folder, $"file{index}.txt"))) ||
+            !folders.Items.OfType<MenuItem>().Any(entry => Equals(entry.ToolTip, folder)))
+            throw new InvalidOperationException("The flyouts should list separate successful opens, newest first, capped at ten.");
+
+        var peer = UIElementAutomationPeer.CreatePeerForElement(files);
+        if (peer?.GetPattern(PatternInterface.Invoke) is not IInvokeProvider ||
+            peer.GetPattern(PatternInterface.ExpandCollapse) is not IExpandCollapseProvider)
+            throw new InvalidOperationException("Open File should expose both the picker action and the recents flyout.");
+        ICommand? invoked = null;
+        ExecutedRoutedEventHandler interceptPicker = (_, e) =>
+        {
+            invoked = e.Command;
+            e.Handled = true; // Observe actual command routing without displaying a modal picker.
+        };
+        CommandManager.AddPreviewExecutedHandler(window, interceptPicker);
+        try
+        {
+            foreach (var parent in new[] { files, folders })
+            {
+                invoked = null;
+                ((IInvokeProvider)UIElementAutomationPeer.CreatePeerForElement(parent).GetPattern(PatternInterface.Invoke)).Invoke();
+                WaitFor(window, () => invoked == parent.Command);
+            }
+        }
+        finally { CommandManager.RemovePreviewExecutedHandler(window, interceptPicker); }
+
+        ((IInvokeProvider)new MenuItemAutomationPeer(entries[^1]).GetPattern(PatternInterface.Invoke)).Invoke();
+        WaitFor(window, () => VisibleText(tabs) == "recent 1" && Equals(((MenuItem)files.Items[0]).ToolTip, Path.Combine(folder, "file1.txt")));
+
+        var reopened = new MainWindow(settings);
+        try
+        {
+            var restored = (MenuItem)((MenuItem)reopened.FindName("FileMenu")).Items[0];
+            if (restored.Items.Count != 10 || !Equals(((MenuItem)restored.Items[0]).ToolTip, Path.Combine(folder, "file1.txt")))
+                throw new InvalidOperationException("Recent items should survive a new window without duplicates.");
+        }
+        finally { reopened.Close(); }
+        Console.WriteLine("PASS recent files and folders, limit, quick reopen, persistence, and split menu automation");
+    }
+
+    private static void CheckFileMenuOrder(MainWindow window)
+    {
+        var menu = (MenuItem)window.FindName("FileMenu");
+        var commands = menu.Items.OfType<MenuItem>().Take(2).ToArray();
+        if (commands.Length != 2 || AutomationProperties.GetAutomationId(commands[0]) != "OpenFileItem" ||
+            commands[0].Command != MainWindow.OpenFileCommand || commands[0].InputGestureText != "Ctrl+O" ||
+            AutomationProperties.GetAutomationId(commands[1]) != "OpenFolderItem" ||
+            commands[1].Command != MainWindow.OpenFolderCommand || commands[1].InputGestureText != "Ctrl+Shift+O")
+            throw new InvalidOperationException("File should list Open File before Open Folder and keep both picker commands and shortcuts.");
+        Console.WriteLine("PASS Open File precedes Open Folder and both retain their picker commands and shortcuts");
     }
 
     private static void CheckExtensions(MainWindow window, TabControl tabs, TabItem firstTab, TabItem secondTab)

@@ -111,6 +111,15 @@ try
         ((InvokePattern)closeOther.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
         WaitFor(() => Find(tabs, AutomationElement.NameProperty, "other.txt") is null && ViewerText(window) == text ? tabs : null,
             "closing the background tab leaves the selected file open");
+        CheckRecentFlyout(window, "OpenFileItem", other);
+        WaitFor(() => ViewerText(window) == "Picked separately" ? window : null, "recent file reopened without the picker");
+        CheckRecentFlyout(window, "OpenFolderItem", root);
+        WaitFor(() => Find(tree, AutomationElement.NameProperty, "Nested") is not null ? tree : null,
+            "recent folder reopened without the picker");
+        folder = WaitFor(() => Find(tree, AutomationElement.NameProperty, "Nested"), "reopened nested folder");
+        ((ExpandCollapsePattern)folder.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
+        item = WaitFor(() => Find(tree, AutomationElement.NameProperty, "message.txt"), "reopened nested file");
+        Console.WriteLine("PASS right-hand recent flyouts, top-edge alignment and quick reopen");
         ((SelectionItemPattern)item.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
         WaitFor(() => ViewerText(window) == text ? window : null, "reselect nested file after using picker");
         var bad = WaitFor(() => Find(tree, AutomationElement.NameProperty, "binary.bin"), "binary file tree item");
@@ -212,6 +221,18 @@ static void ChoosePath(AutomationElement window, string button, string title, st
             Console.Error.WriteLine($"Dialog text: {element.Current.Name}");
         throw;
     }
+}
+
+static void CheckRecentFlyout(AutomationElement window, string parentId, string path)
+{
+    var parent = FindMenuItem(window, parentId);
+    var bounds = parent.Current.BoundingRectangle;
+    ((ExpandCollapsePattern)parent.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
+    var entry = WaitFor(() => Find(parent, AutomationElement.NameProperty, path), $"recent item for {parentId}");
+    var recent = entry.Current.BoundingRectangle;
+    Check(recent.Left >= bounds.Right && Math.Abs(recent.Top - bounds.Top) <= 2 && recent.Height > bounds.Height,
+        "First recent entry should begin at the top edge of its normal-height picker and extend downward");
+    ((InvokePattern)entry.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
 }
 
 static AutomationElement FindMenuItem(AutomationElement window, string id, string menuId = "FileMenu")
