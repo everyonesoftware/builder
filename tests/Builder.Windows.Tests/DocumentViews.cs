@@ -1,4 +1,5 @@
 using System.IO;
+using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Automation;
@@ -55,6 +56,7 @@ internal static class DocumentViews
                         CheckPickerDivider(picker, (Button)picker.Template.FindName("PART_RecentChevron", picker));
                     }
                     Console.WriteLine("PASS both inset dividers render with the production Fluent theme");
+                    CheckPickerHover(menu);
                     CheckScrollbarGutters(window, root);
                 }
                 finally { window.Close(); }
@@ -521,6 +523,59 @@ internal static class DocumentViews
             if (Math.Abs(actionEnd - edge) > 0.01 || Math.Abs(chevron.ActualHeight - action.ActualHeight) > 0.01 || hit is null)
                 throw new InvalidOperationException($"The divider should mark the shared edge without taking space from either click target (picker ends at {actionEnd}, chevron begins at {edge}, hit: {hit is not null}).");
         }
+    }
+
+    private static void CheckPickerHover(MenuItem menu)
+    {
+        // Drive the template's input states without moving the user's cursor or showing a popup.
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
+        var mouseOver = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey", flags)!.GetValue(null)!;
+        var highlighted = (DependencyPropertyKey)typeof(MenuItem).GetField("IsHighlightedPropertyKey", flags)!.GetValue(null)!;
+        var size = new Size(240, 34);
+        uint Sample(MenuItem item, int x)
+        {
+            item.Measure(size);
+            item.Arrange(new Rect(size));
+            item.UpdateLayout();
+            var bitmap = new RenderTargetBitmap((int)size.Width, (int)size.Height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(item);
+            var pixel = new byte[4];
+            bitmap.CopyPixels(new Int32Rect(x, 5, 1, 1), pixel, 4, 0);
+            return BitConverter.ToUInt32(pixel);
+        }
+
+        var about = menu.Items.OfType<MenuItem>().Single(item => AutomationProperties.GetAutomationId(item) == "AboutItem");
+        about.SetValue(highlighted, true);
+        var hover = Sample(about, 180);
+        about.ClearValue(highlighted);
+        if (hover == Sample(about, 180))
+            throw new InvalidOperationException("The Fluent About Builder highlight must paint a visible background.");
+
+        foreach (var picker in menu.Items.OfType<RecentPickerMenuItem>())
+        {
+            var action = (FrameworkElement)picker.Template.FindName("PART_PickerAction", picker);
+            var chevron = (Button)picker.Template.FindName("PART_RecentChevron", picker);
+            const int actionX = 20, chevronX = 220;
+            var idleAction = Sample(picker, actionX);
+            var idleChevron = Sample(picker, chevronX);
+            action.SetValue(mouseOver, true);
+            var actionHover = Sample(picker, actionX);
+            var neighbor = Sample(picker, chevronX);
+            if (actionHover != hover || neighbor != idleChevron)
+                throw new InvalidOperationException($"{picker.Header} should match About Builder's hover background on its picker action only (action: {actionHover:X8}, About: {hover:X8}, chevron: {neighbor:X8}, idle chevron: {idleChevron:X8}).");
+            action.ClearValue(mouseOver);
+            picker.SetValue(highlighted, true);
+            chevron.SetValue(mouseOver, true);
+            if (Sample(picker, actionX) != idleAction || Sample(picker, chevronX) != hover)
+                throw new InvalidOperationException($"{picker.Header} should switch the hover background to its chevron only.");
+            chevron.ClearValue(mouseOver);
+            if (Sample(picker, actionX) != hover)
+                throw new InvalidOperationException($"{picker.Header} should retain its keyboard highlight without pointer input.");
+            picker.ClearValue(highlighted);
+            if (Sample(picker, actionX) != idleAction || Sample(picker, chevronX) != idleChevron)
+                throw new InvalidOperationException($"{picker.Header} should clear its hover background when no longer highlighted.");
+        }
+        Console.WriteLine("PASS both picker actions and chevrons paint independent Fluent hover backgrounds");
     }
 
     private static void CheckFileMenuOrder(MainWindow window)

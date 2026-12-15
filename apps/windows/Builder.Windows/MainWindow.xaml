@@ -58,13 +58,15 @@
                                             </ControlTemplate>
                                         </Button.Template>
                                     </Button>
-                                    <DockPanel x:Name="PART_PickerAction" Background="Transparent">
-                                        <TextBlock DockPanel.Dock="Right" Text="{TemplateBinding InputGestureText}" FontSize="11"
-                                                   Opacity="0.7" Margin="14,0,6,0" VerticalAlignment="Center"/>
-                                        <!-- Match the Fluent submenu labels used by About Builder and Exit. -->
-                                        <ContentPresenter ContentSource="Header" RecognizesAccessKey="True"
-                                                          Margin="13,0,0,0" VerticalAlignment="Center"/>
-                                    </DockPanel>
+                                    <Border x:Name="PART_PickerAction" Background="Transparent" CornerRadius="4,0,0,4">
+                                        <DockPanel>
+                                            <TextBlock DockPanel.Dock="Right" Text="{TemplateBinding InputGestureText}" FontSize="11"
+                                                       Opacity="0.7" Margin="14,0,6,0" VerticalAlignment="Center"/>
+                                            <!-- Match the Fluent submenu labels used by About Builder and Exit. -->
+                                            <ContentPresenter ContentSource="Header" RecognizesAccessKey="True"
+                                                              Margin="13,0,0,0" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                    </Border>
                                 </DockPanel>
                             </Border>
                             <!-- One border DIP + four padding DIPs + the 28-DIP heading sit above item one. -->
@@ -89,13 +91,17 @@
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsHighlighted" Value="True">
-                                <Setter TargetName="PickerRow" Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
+                                <Setter TargetName="PART_PickerAction" Property="Background" Value="{DynamicResource MenuBarItemBackgroundSelected}"/>
                             </Trigger>
                             <Trigger Property="IsSubmenuOpen" Value="True">
-                                <Setter TargetName="PickerRow" Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
+                                <Setter TargetName="PART_PickerAction" Property="Background" Value="{DynamicResource MenuBarItemBackgroundSelected}"/>
+                            </Trigger>
+                            <Trigger SourceName="PART_PickerAction" Property="IsMouseOver" Value="True">
+                                <Setter TargetName="PART_PickerAction" Property="Background" Value="{DynamicResource MenuBarItemBackgroundSelected}"/>
                             </Trigger>
                             <Trigger SourceName="PART_RecentChevron" Property="IsMouseOver" Value="True">
-                                <Setter TargetName="PART_RecentChevron" Property="Background" Value="{DynamicResource ControlFillColorTertiaryBrush}"/>
+                                <Setter TargetName="PART_PickerAction" Property="Background" Value="Transparent"/>
+                                <Setter TargetName="PART_RecentChevron" Property="Background" Value="{DynamicResource MenuBarItemBackgroundSelected}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
