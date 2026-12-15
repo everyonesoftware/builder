@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.IO;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
@@ -52,6 +53,9 @@ internal static class DocumentViews
                 window = new MainWindow(settings);
                 try
                 {
+                    CheckLiveExplorer(window, root);
+                    CheckExplorerDirectoryReplacement(window, root);
+                    CheckExplorerSelectionAfterDelete(window, root);
                     var menu = (MenuItem)window.FindName("FileMenu");
                     foreach (var picker in menu.Items.OfType<MenuItem>().Take(2))
                     {
@@ -71,6 +75,141 @@ internal static class DocumentViews
         thread.Start();
         thread.Join();
         failure?.Throw();
+    }
+
+    private static void CheckLiveExplorer(MainWindow window, string root)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "live-explorer")).FullName;
+        var nested = Directory.CreateDirectory(Path.Combine(folder, "Nested")).FullName;
+        var sibling = Directory.CreateDirectory(Path.Combine(folder, "Sibling")).FullName;
+        File.WriteAllText(Path.Combine(nested, "keep.txt"), "selected");
+        var tree = (TreeView)window.FindName("Explorer");
+        window.OpenStartupPath(folder);
+        WaitFor(window, () => tree.ItemContainerGenerator.ContainerFromIndex(0) is TreeViewItem
+            { DataContext: ExplorerNode { Label: "Nested" } });
+        var branch = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(0);
+        var siblingNode = (ExplorerNode)tree.Items[1];
+        branch.SetCurrentValue(TreeViewItem.IsExpandedProperty, true);
+        WaitFor(window, () => branch.ItemContainerGenerator.ContainerFromIndex(0) is TreeViewItem
+            { DataContext: ExplorerNode { Label: "keep.txt" } });
+        var selected = (TreeViewItem)branch.ItemContainerGenerator.ContainerFromIndex(0);
+        selected.IsSelected = true;
+        var selectedNode = (ExplorerNode)selected.DataContext;
+        var branchNode = (ExplorerNode)branch.DataContext;
+        var items = tree.ItemsSource;
+        var observed = new List<(NotifyCollectionChangedAction Action, string? Name)>();
+        ((INotifyCollectionChanged)items).CollectionChanged += (_, e) =>
+            observed.Add((e.Action, (e.NewItems?[0] as ExplorerNode)?.Label));
+        var branchChanges = new List<(NotifyCollectionChangedAction Action, string? Name)>();
+        branchNode.Children.CollectionChanged += (_, e) =>
+            branchChanges.Add((e.Action, (e.NewItems?[0] as ExplorerNode)?.Label));
+
+        var added = Path.Combine(nested, "added.txt");
+        var newFolder = Path.Combine(folder, "First");
+        File.AppendAllText(Path.Combine(nested, "keep.txt"), "edited outside Builder");
+        File.WriteAllText(added, "added");
+        Directory.CreateDirectory(newFolder);
+        bool Has(ItemsControl parent, string name) => parent.Items.OfType<ExplorerNode>().Any(node => node.Label == name);
+        WaitFor(window, () => Has(branch, "added.txt") && Has(tree, "First"));
+        if (!observed.SequenceEqual([(NotifyCollectionChangedAction.Add, "First")]) ||
+            !branchChanges.SequenceEqual([(NotifyCollectionChangedAction.Add, "added.txt")]))
+            throw new InvalidOperationException("Only the new rows should receive a collection notification.");
+        if (!ReferenceEquals(tree.ItemsSource, items) || !branch.IsExpanded || !ReferenceEquals(tree.SelectedItem, selectedNode) ||
+            !ReferenceEquals(tree.ItemContainerGenerator.ContainerFromIndex(1), branch) ||
+            !ReferenceEquals(tree.Items[2], siblingNode) ||
+            !ReferenceEquals(branch.Items[1], selectedNode))
+            throw new InvalidOperationException($"Live changes should retain unaffected WPF rows, expansion, and selection: " +
+                $"source={ReferenceEquals(tree.ItemsSource, items)}, expanded={branch.IsExpanded}, selected={ReferenceEquals(tree.SelectedItem, selectedNode)}, " +
+                $"branch={ReferenceEquals(tree.ItemContainerGenerator.ContainerFromIndex(1), branch)}, " +
+                $"sibling={ReferenceEquals(tree.Items[2], siblingNode)}, " +
+                $"file={ReferenceEquals(branch.Items[1], selectedNode)}.");
+
+        File.Move(added, Path.Combine(sibling, "moved.txt"));
+        // Virtualization can recycle an unrelated offscreen container. Realize the target before expanding it.
+        var scroll = FindVisual<ScrollViewer>(tree)!;
+        scroll.ScrollToBottom();
+        WaitFor(window, () => tree.ItemContainerGenerator.ContainerFromItem(siblingNode) is TreeViewItem);
+        var siblingRow = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromItem(siblingNode);
+        siblingRow.SetCurrentValue(TreeViewItem.IsExpandedProperty, true);
+        WaitFor(window, () => !Has(branch, "added.txt") && Has(siblingRow, "moved.txt"));
+        var moved = Path.Combine(sibling, "Moved.txt");
+        File.Move(Path.Combine(sibling, "moved.txt"), moved);
+        WaitFor(window, () => Has(siblingRow, "Moved.txt") && !Has(siblingRow, "moved.txt"));
+        File.Move(moved, added);
+        WaitFor(window, () => Has(siblingRow, "Empty folder"));
+        WaitFor(window, () => branchNode.Children.Any(node => node.Label == "added.txt"));
+        File.Delete(added);
+        WaitFor(window, () => branchNode.Children.Count == 1 && ReferenceEquals(branchNode.Children[0], selectedNode));
+        Directory.Move(sibling, Path.Combine(folder, "Renamed"));
+        WaitFor(window, () => Has(tree, "Renamed") && !Has(tree, "Sibling"));
+
+        var replacement = Directory.CreateDirectory(Path.Combine(root, "live-explorer-replacement")).FullName;
+        var previousChanges = observed.Count;
+        File.WriteAllText(Path.Combine(folder, "old workspace.txt"), "queued before switching");
+        window.OpenStartupPath(replacement);
+        WaitFor(window, () => Has(tree, "Empty folder"));
+        File.WriteAllText(Path.Combine(replacement, "replacement.txt"), "new workspace");
+        WaitFor(window, () => Has(tree, "replacement.txt"));
+        if (tree.Items.Count != 1 || observed.Count != previousChanges)
+            throw new InvalidOperationException("Switching folders should stop updates from the old workspace.");
+        Console.WriteLine("PASS live Explorer changes preserve unaffected WPF rows, expansion, and selection");
+    }
+
+    private static void CheckExplorerDirectoryReplacement(MainWindow window, string root)
+    {
+        var workspace = Directory.CreateDirectory(Path.Combine(root, "watched workspace")).FullName;
+        var branch = Directory.CreateDirectory(Path.Combine(workspace, "Branch")).FullName;
+        File.WriteAllText(Path.Combine(branch, "old.txt"), "old");
+        var incoming = Directory.CreateDirectory(Path.Combine(root, "incoming branch")).FullName;
+        File.WriteAllText(Path.Combine(incoming, "new.txt"), "new");
+        var tree = (TreeView)window.FindName("Explorer");
+        window.OpenStartupPath(workspace);
+        WaitFor(window, () => tree.ItemContainerGenerator.ContainerFromIndex(0) is TreeViewItem
+            { DataContext: ExplorerNode { Label: "Branch" } });
+        var row = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(0);
+        row.SetCurrentValue(TreeViewItem.IsExpandedProperty, true);
+        WaitFor(window, () => row.Items[0] is ExplorerNode { Label: "old.txt" });
+        Directory.Move(branch, Path.Combine(root, "retired branch"));
+        Directory.Move(incoming, branch);
+        WaitFor(window, () => row.Items.Count == 1 && row.Items[0] is ExplorerNode { Label: "new.txt" });
+        File.WriteAllText(Path.Combine(branch, "later.txt"), "later");
+        WaitFor(window, () => row.Items.Count == 2);
+        if (!row.IsExpanded || !ReferenceEquals(tree.ItemContainerGenerator.ContainerFromIndex(0), row))
+            throw new InvalidOperationException("Replacing a directory at the same path should retain the expanded row.");
+
+        Directory.Move(workspace, Path.Combine(root, "retired workspace"));
+        WaitFor(window, () => tree.Items.Count == 1 && tree.Items[0] is ExplorerNode { Label: "Cannot read folder" });
+        Directory.CreateDirectory(workspace);
+        File.WriteAllText(Path.Combine(workspace, "restored.txt"), "replacement root");
+        WaitFor(window, () => tree.Items.Count == 1 && tree.Items[0] is ExplorerNode { Label: "restored.txt" });
+        File.WriteAllText(Path.Combine(workspace, "second.txt"), "live again");
+        WaitFor(window, () => tree.Items.Count == 2);
+        Console.WriteLine("PASS Explorer rebinds to replaced directories and a recreated workspace root");
+    }
+
+    private static void CheckExplorerSelectionAfterDelete(MainWindow window, string root)
+    {
+        var workspace = Directory.CreateDirectory(Path.Combine(root, "watched selection")).FullName;
+        var selected = Path.Combine(workspace, "selected.txt");
+        var remaining = Path.Combine(workspace, "other.txt");
+        File.WriteAllText(selected, "selected file");
+        File.WriteAllText(remaining, "other file");
+        var tree = (TreeView)window.FindName("Explorer");
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        window.OpenStartupPath(workspace);
+        WaitFor(window, () => tree.ItemContainerGenerator.ContainerFromIndex(1) is TreeViewItem
+            { DataContext: ExplorerNode { Label: "selected.txt" } });
+        ((TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(1)).IsSelected = true;
+        WaitFor(window, () => VisibleText(tabs) == "selected file");
+        var count = tabs.Items.Count;
+        File.Delete(selected);
+        WaitFor(window, () => tree.Items.Count == 1);
+        if (tabs.Items.Count != count || VisibleText(tabs) != "selected file" || tree.SelectedItem is not null)
+            throw new InvalidOperationException("Deleting the selected file must not automatically select or open another file.");
+        WaitFor(window, () => tree.ItemContainerGenerator.ContainerFromIndex(0) is TreeViewItem);
+        ((TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(0)).IsSelected = true;
+        WaitFor(window, () => VisibleText(tabs) == "other file");
+        Console.WriteLine("PASS Explorer deletion never opens an unrelated file");
     }
 
     private static void CheckWorkspaceRestore(string root)
@@ -670,7 +809,7 @@ internal static class DocumentViews
             WaitFor(window, () => VisibleText(tabs) == $"recent {index}");
         }
         window.OpenStartupPath(folder);
-        WaitFor(window, () => (window.FindName("Explorer") as TreeView)?.DataContext is ExplorerNode[] { Length: 11 });
+        WaitFor(window, () => (window.FindName("Explorer") as TreeView)?.Items.Count == 11);
         if (!reported.SequenceEqual(Enumerable.Range(0, 11).Select(index => (Path.Combine(folder, $"file{index}.txt"), false)).Append((folder, true))))
             throw new InvalidOperationException("The shell observer should receive successful opens in order with their correct types.");
         var entries = files.Items.OfType<MenuItem>().ToArray();

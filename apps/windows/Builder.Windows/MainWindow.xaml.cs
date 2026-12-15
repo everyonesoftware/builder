@@ -29,10 +29,11 @@ public partial class MainWindow : Window
 
     private readonly Dictionary<TabItem, FileOpenRequest> pendingFiles = [];
     private readonly Func<string, CancellationToken, Task<TextDocument>> readDocumentAsync;
-    private CancellationTokenSource? workspaceRequest;
+    private ExplorerFolder? workspaceFolder;
     private CancellationTokenSource? aboutRequest;
     private string? workspacePath;
     private TreeViewItem? selectedContainer;
+    private bool updatingExplorer;
 
     public MainWindow() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Everyone Software", "Builder")) { }
 
@@ -182,68 +183,60 @@ public partial class MainWindow : Window
     {
         try { path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); }
         catch (Exception error) when (IsFileError(error)) { }
-        var token = ReplaceRequest(ref workspaceRequest);
+        workspaceFolder?.Dispose();
         selectedContainer = null;
         workspacePath = path;
         var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
         FolderLabel.Text = string.IsNullOrEmpty(name) ? path : name;
         FolderLabel.ToolTip = path;
-        Explorer.DataContext = new[] { ExplorerNode.Note("Loading…") };
+        var folder = new ExplorerFolder(path, Dispatcher, UpdateExplorer);
+        workspaceFolder = folder;
+        Explorer.DataContext = folder.Children;
 
-        try
+        var loadError = await folder.OpenAsync();
+        if (workspaceFolder != folder) return;
+        if (loadError is null)
         {
-            var entries = await ReadFolderAsync(path, token);
-            if (!token.IsCancellationRequested)
-            {
-                Explorer.DataContext = entries.Length == 0 ? new[] { ExplorerNode.Note("Empty folder") } : entries;
-                if (!restoring) RememberRecent(path, folder: true);
-            }
+            if (!restoring) RememberRecent(path, folder: true);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (DirectoryNotFoundException) when (restoring)
+        else if (restoring && loadError is DirectoryNotFoundException)
         {
-            if (!token.IsCancellationRequested)
-            {
-                workspacePath = null;
-                FolderLabel.Text = "No folder open";
-                FolderLabel.ToolTip = null;
-                Explorer.DataContext = null;
-            }
-        }
-        catch (Exception error) when (IsFileError(error))
-        {
-            if (!token.IsCancellationRequested)
-                Explorer.DataContext = new[] { ExplorerNode.Note("Cannot read folder", error.Message) };
+            folder.Dispose();
+            workspaceFolder = null;
+            workspacePath = null;
+            FolderLabel.Text = "No folder open";
+            FolderLabel.ToolTip = null;
+            Explorer.DataContext = null;
         }
     }
 
-    private async void ExplorerExpanded(object sender, RoutedEventArgs e)
+    private void ExplorerExpanded(object sender, RoutedEventArgs e)
     {
-        if (sender != e.OriginalSource || sender is not TreeViewItem { DataContext: ExplorerNode node } ||
-            node.Entry is not { CanExpand: true } entry || node.LoadStarted || workspaceRequest is null) return;
-
-        var token = workspaceRequest.Token;
-        node.LoadStarted = true;
-        try
-        {
-            var children = await ReadFolderAsync(entry.Path, token);
-            if (!token.IsCancellationRequested)
-                node.Children = children.Length == 0 ? [ExplorerNode.Note("Empty folder")] : children;
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception error) when (IsFileError(error))
-        {
-            if (!token.IsCancellationRequested)
-            {
-                node.Children = [ExplorerNode.Note("Cannot read folder", error.Message)];
-                node.LoadStarted = false;
-            }
-        }
+        if (sender == e.OriginalSource && sender is TreeViewItem { DataContext: ExplorerNode node })
+            workspaceFolder?.Expand(node);
     }
 
     private async void ExplorerSelectionChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
-        if (e.NewValue is ExplorerNode { Entry: { IsFolder: false } entry }) await OpenFileAsync(entry.Path);
+        if (!updatingExplorer && e.NewValue is ExplorerNode { Entry: { IsFolder: false } entry })
+            await OpenFileAsync(entry.Path);
+    }
+
+    private void UpdateExplorer(Action update)
+    {
+        var previous = Explorer.SelectedItem;
+        updatingExplorer = true;
+        try
+        {
+            update();
+            // WPF may select the first remaining row when the selected item disappears.
+            // Clear a fallback file selection so it neither opens now nor consumes the next click.
+            if (!ReferenceEquals(previous, Explorer.SelectedItem) &&
+                selectedContainer is { IsSelected: true, DataContext: ExplorerNode { Entry: { IsFolder: false } } } fallback &&
+                ReferenceEquals(fallback.DataContext, Explorer.SelectedItem))
+                fallback.SetCurrentValue(TreeViewItem.IsSelectedProperty, false);
+        }
+        finally { updatingExplorer = false; }
     }
 
     private static string NormalizeFilePath(string path)
@@ -328,8 +321,6 @@ public partial class MainWindow : Window
         request.Cancellation.Dispose();
     }
 
-    private static Task<ExplorerNode[]> ReadFolderAsync(string path, CancellationToken token) => Task.Run(() =>
-        Array.ConvertAll(FolderTree.ReadChildren(path, token), static entry => new ExplorerNode(entry)), token);
 
     private static bool IsFileError(Exception error) => error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
 
@@ -351,7 +342,8 @@ public partial class MainWindow : Window
     {
         SaveWorkspace();
         StopExtensions();
-        StopRequest(ref workspaceRequest);
+        workspaceFolder?.Dispose();
+        workspaceFolder = null;
         foreach (var tab in pendingFiles.Keys.ToArray()) CancelFileOpen(tab);
         StopRequest(ref aboutRequest);
         base.OnClosed(e);
