@@ -37,8 +37,14 @@ internal static class DocumentViews
                     CheckRecent(window, root, settings);
                 }
                 finally { window.Close(); }
-                var app = new App();
-                app.InitializeComponent();
+                // Load the production theme without running Builder's startup or showing a window.
+#pragma warning disable WPF0001 // Match App.xaml's Fluent theme in the render host.
+                var app = new Application { ThemeMode = ThemeMode.System };
+#pragma warning restore WPF0001
+                app.Resources.MergedDictionaries.Add(new ResourceDictionary
+                {
+                    Source = new Uri("/Builder;component/Scrollbars.xaml", UriKind.Relative)
+                });
                 window = new MainWindow(settings);
                 try
                 {
@@ -49,6 +55,7 @@ internal static class DocumentViews
                         CheckPickerDivider(picker, (Button)picker.Template.FindName("PART_RecentChevron", picker));
                     }
                     Console.WriteLine("PASS both inset dividers render with the production Fluent theme");
+                    CheckScrollbarGutters(window, root);
                 }
                 finally { window.Close(); }
             }
@@ -58,6 +65,122 @@ internal static class DocumentViews
         thread.Start();
         thread.Join();
         failure?.Throw();
+    }
+
+    private static void CheckScrollbarGutters(MainWindow window, string root)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "scrollbars")).FullName;
+        var label = new string('w', 100) + ".txt";
+        for (var i = 0; i < 60; i++) File.WriteAllText(Path.Combine(folder, $"{i:00}-{label}"), "");
+        window.OpenStartupPath(folder);
+        var tree = (TreeView)window.FindName("Explorer");
+        WaitFor(window, () => tree.Items.Count == 60 && FindVisual<ScrollViewer>(tree)?.ScrollableHeight > 0);
+        var explorer = FindVisual<ScrollViewer>(tree)!;
+        CheckGutters(explorer, horizontal: true, vertical: true, "Explorer");
+        var row = (TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(0);
+        var name = Visuals(row).OfType<TextBlock>().Single(block => block.Text == $"00-{label}");
+        var explorerContent = (ScrollContentPresenter)explorer.Template.FindName("PART_ScrollContentPresenter", explorer);
+        var originalNameWidth = name.ActualWidth;
+        if (name.TextTrimming != TextTrimming.CharacterEllipsis ||
+            name.TranslatePoint(new Point(originalNameWidth, 0), explorerContent).X > explorerContent.ActualWidth ||
+            !Visuals(row).OfType<FrameworkElement>().Any(element => Equals(element.ToolTip, Path.Combine(folder, name.Text))))
+            throw new InvalidOperationException("Long filenames should ellipsize before the gutter and retain the full path on hover.");
+        explorer.ScrollToRightEnd();
+        WaitFor(window, () => explorer.HorizontalOffset > 0 && name.ActualWidth > originalNameWidth);
+        explorer.ScrollToLeftEnd();
+        WaitFor(window, () => explorer.HorizontalOffset == 0 && Math.Abs(name.ActualWidth - originalNameWidth) < 1);
+        explorer.ScrollToVerticalOffset(100);
+        WaitFor(window, () => explorer.VerticalOffset > 0);
+
+        var file = Path.Combine(root, "scrollbars.md");
+        var text = new string('w', 300) + "\n\n" + string.Concat(Enumerable.Repeat("Paragraph text.\n\n", 100));
+        File.WriteAllText(file, text);
+        window.OpenStartupPath(file);
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        var view = (FileDocumentView)tabs.SelectedContent;
+        var source = (ScrollViewer)view.FindName("SourceScroll");
+        WaitFor(window, () => source.ScrollableHeight > 0 && source.ScrollableWidth > 0);
+        CheckGutters(source, horizontal: true, vertical: true, "source editor");
+        var horizontalTrack = TrackFor(source, "PART_HorizontalScrollBar");
+        var verticalTrack = TrackFor(source, "PART_VerticalScrollBar");
+        var horizontalBar = (ScrollBar)horizontalTrack.TemplatedParent;
+        var verticalBar = (ScrollBar)verticalTrack.TemplatedParent;
+        InvokeScrollButton(horizontalBar.Template.FindName("LineForward", horizontalBar) as RepeatButton);
+        WaitFor(window, () => source.HorizontalOffset is > 0 and < 100 && source.VerticalOffset == 0);
+        InvokeScrollButton(horizontalBar.Template.FindName("LineBack", horizontalBar) as RepeatButton);
+        WaitFor(window, () => source.HorizontalOffset == 0);
+        InvokeScrollButton(verticalBar.Template.FindName("LineForward", verticalBar) as RepeatButton);
+        WaitFor(window, () => source.VerticalOffset is > 0 and < 100 && source.HorizontalOffset == 0);
+        InvokeScrollButton(verticalBar.Template.FindName("LineBack", verticalBar) as RepeatButton);
+        WaitFor(window, () => source.VerticalOffset == 0);
+        InvokeScrollButton(horizontalTrack.IncreaseRepeatButton);
+        WaitFor(window, () => source.HorizontalOffset >= 100 && source.VerticalOffset == 0);
+        verticalTrack.Thumb.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+        verticalTrack.Thumb.RaiseEvent(new DragDeltaEventArgs(0, 25) { RoutedEvent = Thumb.DragDeltaEvent });
+        verticalTrack.Thumb.RaiseEvent(new DragCompletedEventArgs(0, 25, false) { RoutedEvent = Thumb.DragCompletedEvent });
+        WaitFor(window, () => source.VerticalOffset > 0);
+        source.ScrollToBottom();
+        source.ScrollToRightEnd();
+        WaitFor(window, () => source.VerticalOffset == source.ScrollableHeight && source.HorizontalOffset == source.ScrollableWidth);
+
+        var split = (ToggleButton)tabs.Template.FindName("MarkdownSplit", tabs);
+        WaitFor(window, () => ((FrameworkElement)split.Parent).Visibility == Visibility.Visible);
+        split.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var preview = (FlowDocumentScrollViewer)view.FindName("MarkdownPreview");
+        WaitFor(window, () => FindVisual<ScrollViewer>(preview)?.ScrollableHeight > 0);
+        CheckGutters(FindVisual<ScrollViewer>(preview)!, horizontal: false, vertical: true, "Markdown preview");
+
+        var shortFile = Path.Combine(root, "short.txt");
+        File.WriteAllText(shortFile, "Fits without scrollbars.");
+        window.OpenStartupPath(shortFile);
+        WaitFor(window, () => VisibleText(tabs) == "Fits without scrollbars.");
+        var shortView = (FileDocumentView)tabs.SelectedContent;
+        CheckGutters((ScrollViewer)shortView.FindName("SourceScroll"), horizontal: false, vertical: false, "short document");
+        Console.WriteLine("PASS native scrollbar layout, thumb rendering, paging and dragging, and Explorer ellipsis");
+    }
+
+    private static void CheckGutters(ScrollViewer viewer, bool horizontal, bool vertical, string name)
+    {
+        var content = (ScrollContentPresenter)viewer.Template.FindName("PART_ScrollContentPresenter", viewer);
+        var xBar = (ScrollBar)viewer.Template.FindName("PART_HorizontalScrollBar", viewer);
+        var yBar = (ScrollBar)viewer.Template.FindName("PART_VerticalScrollBar", viewer);
+        var edge = content.TranslatePoint(new Point(content.ActualWidth, content.ActualHeight), viewer);
+        if (xBar.Visibility != (horizontal ? Visibility.Visible : Visibility.Collapsed) ||
+            yBar.Visibility != (vertical ? Visibility.Visible : Visibility.Collapsed) ||
+            (horizontal && (xBar.ActualHeight is < 10 or > 14 || xBar.TranslatePoint(new Point(), viewer).Y < edge.Y - 0.5)) ||
+            (vertical && (yBar.ActualWidth is < 10 or > 14 || yBar.TranslatePoint(new Point(), viewer).X < edge.X - 0.5)))
+            throw new InvalidOperationException($"{name} should reserve slim scrollbar gutters outside its content.");
+        if (horizontal) CheckThumb(TrackFor(viewer, "PART_HorizontalScrollBar"), name);
+        if (vertical) CheckThumb(TrackFor(viewer, "PART_VerticalScrollBar"), name);
+    }
+
+    private static void InvokeScrollButton(RepeatButton? button)
+    {
+        if (button is null || new RepeatButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke) is not IInvokeProvider invoke)
+            throw new InvalidOperationException("The scrollbar should offer invokable line and page buttons.");
+        invoke.Invoke();
+    }
+
+    private static Track TrackFor(ScrollViewer viewer, string part)
+    {
+        var bar = (ScrollBar)viewer.Template.FindName(part, viewer);
+        return (Track)bar.Template.FindName("PART_Track", bar);
+    }
+
+    private static void CheckThumb(Track track, string name)
+    {
+        var thumb = track.Thumb;
+        var width = (int)thumb.ActualWidth;
+        var height = (int)thumb.ActualHeight;
+        if (width < 8 || height < 8) throw new InvalidOperationException($"{name} should have a usable scrollbar thumb.");
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(thumb);
+        var pixels = new byte[width * height * 4];
+        bitmap.CopyPixels(pixels, width * 4, 0);
+        int AlphaAt(int x, int y) => pixels[(y * width + x) * 4 + 3];
+        var edge = track.Orientation == Orientation.Vertical ? AlphaAt(0, height / 2) : AlphaAt(width / 2, 0);
+        if (edge != 0 || AlphaAt(width / 2, height / 2) == 0)
+            throw new InvalidOperationException($"{name} should paint a visible thumb inset from the gutter edge.");
     }
 
     private static void CheckFileTabs(MainWindow window, string root)
@@ -483,6 +606,16 @@ internal static class DocumentViews
         var viewport = FindVisual<TextViewport>(tabs);
         return viewport is null ? null :
             (UIElementAutomationPeer.CreatePeerForElement(viewport)?.GetPattern(PatternInterface.Value) as IValueProvider)?.Value;
+    }
+
+    private static IEnumerable<DependencyObject> Visuals(DependencyObject root)
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            yield return child;
+            foreach (var descendant in Visuals(child)) yield return descendant;
+        }
     }
 
     private static T? FindVisual<T>(DependencyObject root) where T : DependencyObject

@@ -106,7 +106,9 @@
             <StackPanel Orientation="Horizontal" ToolTip="{Binding Tooltip}">
                 <TextBlock Text="{Binding Icon}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                            Margin="0,0,8,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-                <TextBlock Text="{Binding Label}" VerticalAlignment="Center"/>
+                <local:ExplorerLabel VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis"/>
+                </local:ExplorerLabel>
             </StackPanel>
         </HierarchicalDataTemplate>
         <DataTemplate x:Key="DocumentTabHeader">
