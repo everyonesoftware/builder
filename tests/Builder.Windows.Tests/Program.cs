@@ -227,8 +227,14 @@ static void CheckRecentFlyout(AutomationElement window, string parentId, string 
 {
     var parent = FindMenuItem(window, parentId);
     var bounds = parent.Current.BoundingRectangle;
-    ((ExpandCollapsePattern)parent.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
-    var entry = WaitFor(() => Find(parent, AutomationElement.NameProperty, path), $"recent item for {parentId}");
+    var label = parentId == "OpenFileItem" ? "Recent files" : "Recent folders";
+    AutomationElement FindChevron() => WaitFor(() => parent.FindFirst(TreeScope.Descendants, new AndCondition(
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+        new PropertyCondition(AutomationElement.NameProperty, label))), $"{label} chevron");
+    ((InvokePattern)FindChevron().GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+    WaitFor(() => Find(parent, AutomationElement.NameProperty, path), $"recent item for {parentId}");
+    ((InvokePattern)FindChevron().GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+    var entry = WaitFor(() => Find(parent, AutomationElement.NameProperty, path), $"recent item after invoking the expanded {label} chevron");
     var recent = entry.Current.BoundingRectangle;
     Check(recent.Left >= bounds.Right && Math.Abs(recent.Top - bounds.Top) <= 2 && recent.Height > bounds.Height,
         "First recent entry should begin at the top edge of its normal-height picker and extend downward");

@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -285,6 +286,15 @@ internal static class DocumentViews
         if (peer?.GetPattern(PatternInterface.Invoke) is not IInvokeProvider ||
             peer.GetPattern(PatternInterface.ExpandCollapse) is not IExpandCollapseProvider)
             throw new InvalidOperationException("Open File should expose both the picker action and the recents flyout.");
+        foreach (var (parent, label) in new[] { (files, "Recent files"), (folders, "Recent folders") })
+        {
+            parent.ApplyTemplate();
+            if (parent.Template.FindName("PART_RecentChevron", parent) is not Button button ||
+                new ButtonAutomationPeer(button).GetName() != label)
+                throw new InvalidOperationException("The recents chevron should be a separately clickable and named button.");
+            CheckPickerDivider(parent, button);
+            CheckChevronWhenExpanded(parent, label);
+        }
         ICommand? invoked = null;
         ExecutedRoutedEventHandler interceptPicker = (_, e) =>
         {
@@ -315,7 +325,64 @@ internal static class DocumentViews
         }
         finally { reopened.Close(); }
         window.PathOpened -= Report;
-        Console.WriteLine("PASS recent files and folders, limit, quick reopen, persistence, and split menu automation");
+        Console.WriteLine("PASS recent files and folders, inset divider pixels, split menu automation, quick reopen and persistence");
+    }
+
+    private static void CheckChevronWhenExpanded(MenuItem templateSource, string label)
+    {
+        var row = new RecentPickerMenuItem { Style = templateSource.Style, Header = templateSource.Header, Tag = label };
+        row.Items.Add(new MenuItem { Header = "Fixture" });
+        using var host = new HwndSource(new HwndSourceParameters("Builder menu automation fixture", 240, 34)
+        {
+            WindowStyle = unchecked((int)0x80000000) // Hidden WS_POPUP; never take desktop focus.
+        });
+        host.RootVisual = row;
+        row.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+        row.ApplyTemplate();
+        // Exercise the loaded menu item's expanded peer without showing a popup on the desktop.
+        ((Popup)row.Template.FindName("PART_Popup", row)).IsOpen = false;
+        var peer = UIElementAutomationPeer.CreatePeerForElement(row);
+        AutomationPeer? Chevron() => peer.GetChildren()?.SingleOrDefault(child => child.GetName() == label);
+        if (Chevron()?.GetPattern(PatternInterface.Invoke) is not IInvokeProvider invoke)
+            throw new InvalidOperationException("A closed picker should expose the recents chevron.");
+        invoke.Invoke();
+        row.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+        if (!row.IsSubmenuOpen || Chevron()?.GetPattern(PatternInterface.Invoke) is not IInvokeProvider invokeAgain)
+            throw new InvalidOperationException("An expanded picker should still expose its recents chevron.");
+        invokeAgain.Invoke();
+        row.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+        if (!row.IsSubmenuOpen)
+            throw new InvalidOperationException("Invoking the expanded chevron should keep its submenu open.");
+    }
+
+    private static void CheckPickerDivider(MenuItem picker, Button chevron)
+    {
+        foreach (var width in new[] { 200, 240 })
+        {
+            var size = new Size(width, 34);
+            picker.Measure(size);
+            picker.Arrange(new Rect(size));
+            picker.UpdateLayout();
+            var action = (FrameworkElement)picker.Template.FindName("PART_PickerAction", picker);
+            var edge = chevron.TranslatePoint(new Point(), picker).X;
+            var boundary = (int)edge;
+            var mid = (int)chevron.ActualHeight / 2;
+            var bitmap = new RenderTargetBitmap(width, (int)picker.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(picker);
+            byte AlphaAt(int x, int y)
+            {
+                var pixel = new byte[4];
+                bitmap.CopyPixels(new Int32Rect(x, y, 1, 1), pixel, 4, 0);
+                return pixel[3];
+            }
+            int EdgeAlpha(int y) => AlphaAt(boundary, y) + AlphaAt(boundary + 1, y);
+            if (EdgeAlpha(mid) < 64 || AlphaAt(boundary + 2, mid) != 0 || EdgeAlpha(0) != 0 || EdgeAlpha(bitmap.PixelHeight - 1) != 0)
+                throw new InvalidOperationException("Each recents button should paint a narrow inset divider at its left edge.");
+            var actionEnd = action.TranslatePoint(new Point(action.ActualWidth, 0), picker).X;
+            var hit = VisualTreeHelper.HitTest(chevron, new Point(0.5, mid));
+            if (Math.Abs(actionEnd - edge) > 0.01 || hit is null)
+                throw new InvalidOperationException($"The divider should mark the shared edge without taking space from either click target (picker ends at {actionEnd}, chevron begins at {edge}, hit: {hit is not null}).");
+        }
     }
 
     private static void CheckFileMenuOrder(MainWindow window)

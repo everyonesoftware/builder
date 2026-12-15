@@ -12,12 +12,23 @@ namespace Builder.Windows;
 public sealed class RecentPickerMenuItem : MenuItem
 {
     private FrameworkElement? action;
+    private Button? chevron;
     private bool pressed;
 
     public override void OnApplyTemplate()
     {
+        if (chevron is not null) chevron.Click -= OpenRecent;
         base.OnApplyTemplate();
         action = GetTemplateChild("PART_PickerAction") as FrameworkElement;
+        chevron = GetTemplateChild("PART_RecentChevron") as Button;
+        if (chevron is not null) chevron.Click += OpenRecent;
+    }
+
+    private void OpenRecent(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        // Clicking an already-hovered chevron must keep its flyout open.
+        SetCurrentValue(IsSubmenuOpenProperty, true);
     }
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
@@ -71,6 +82,18 @@ public sealed class RecentPickerMenuItem : MenuItem
 
     private sealed class PickerPeer(RecentPickerMenuItem owner) : MenuItemAutomationPeer(owner), IInvokeProvider
     {
+        protected override List<AutomationPeer>? GetChildrenCore()
+        {
+            var children = base.GetChildrenCore();
+            // An expanded MenuItem exposes its recent entries instead of its template children.
+            if (owner.chevron is not null && CreatePeerForElement(owner.chevron) is { } button)
+            {
+                children ??= [];
+                if (!children.Contains(button)) children.Insert(0, button);
+            }
+            return children;
+        }
+
         public override object? GetPattern(PatternInterface patternInterface) =>
             patternInterface == PatternInterface.Invoke ? this : base.GetPattern(patternInterface);
 
