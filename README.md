@@ -5,13 +5,13 @@ Builder is a Windows-first text editor built around its own document model and t
 - **Open Folder** · `Ctrl+Shift+O`
 - **Open File** · `Ctrl+O`. Select one or more files. Each opens in its own tab; switch between tabs to pick up where you left off, or click a tab’s **×** to close it.
 - **About Builder** · Open from the title-bar **File** menu to see the installed version, repository, and update status. If GitHub can’t provide release metadata without signing in, use the Releases link in About.
-- **Extensions** · Open from the title-bar **View** menu. Like About Builder, it opens in a tab alongside your files. The page is empty for now.
+- **Extensions** · Open from the title-bar **View** menu. The built-in JSON extension highlights syntax and reports the first syntax error with its line and column. It’s on by default; you can turn it off or on for open `.json` files without restarting Builder.
 - **Scroll horizontally** · `Shift` + mouse wheel in the document pane or folder tree.
 - You can pass a file or folder path to `Builder.exe` as its first argument.
 
 The sidebar reads one directory at a time. Directory junctions and other reparse-point directories are displayed but aren't expanded. Folder listing and file decoding run off the UI thread. The viewport formats only the visible lines plus a buffer and supports vertical and horizontal scrolling.
 
-This milestone supports UTF-8 and BOM-marked UTF-16/32 files up to 8 MiB, with at most 32,768 UTF-16 code units per line. Editing, saving, and LSP are not implemented.
+This milestone supports UTF-8 and BOM-marked UTF-16/32 files up to 8 MiB, with at most 32,768 UTF-16 code units per line. Editing and saving are not implemented. The built-in JSON language server starts on demand in a separate `Builder.exe` process. Disabling the extension or exiting Builder stops it. Highlighting is limited to the first 250,000 tokens per file; syntax checks cover the whole file. Schema validation and third-party extensions are not supported yet.
 
 ## Build and test
 

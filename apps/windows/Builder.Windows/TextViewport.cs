@@ -8,6 +8,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Media;
 using Builder.Core;
+using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
 
@@ -21,6 +22,7 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
     private const int FragmentLength = 4096;
     private static readonly Typeface CodeFont = new("Cascadia Mono, Consolas, Segoe UI");
     private TextDocument? document;
+    private HighlightSpan[] highlights = [];
     private readonly List<PaintRow> rows = [];
     private sealed record PaintRow(FormattedText Number, FormattedText[] Fragments, double Width);
     private int firstRow = -1;
@@ -34,6 +36,7 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
     internal void ShowDocument(TextDocument? value)
     {
         document = value;
+        highlights = [];
         HorizontalOffset = VerticalOffset = contentWidth = 0;
         firstRow = -1;
         rows.Clear();
@@ -41,6 +44,15 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
         ScrollOwner?.ScrollToHorizontalOffset(0);
         ScrollOwner?.InvalidateScrollInfo();
         InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    internal void ShowHighlights(HighlightSpan[] value)
+    {
+        if (highlights == value) return;
+        highlights = value;
+        firstRow = -1;
+        rows.Clear();
         InvalidateVisual();
     }
 
@@ -118,11 +130,13 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
     private PaintRow FormatRow(int index)
     {
         var number = Format((index + 1).ToString(CultureInfo.InvariantCulture));
-        var text = document!.GetLine(index).ToString().Replace("\t", "    ");
+        var source = document!.GetLine(index).ToString();
+        var text = source.Replace("\t", "    ");
+        var styles = RowHighlights(document.GetLineStart(index), source, text.Length != source.Length);
         if (text.Length == 0) return new(number, [], 0);
         if (text.Length <= FragmentLength)
         {
-            var fragment = Format(text);
+            var fragment = FormatFragment(0, text.Length);
             return new(number, [fragment], fragment.WidthIncludingTrailingWhitespace);
         }
 
@@ -145,12 +159,70 @@ public sealed class TextViewport : FrameworkElement, IScrollInfo
                 // A pathological single grapheme can exceed the fragment bound.
                 end = char.IsLowSurrogate(text[limit]) ? limit - 1 : limit;
             }
-            var fragment = Format(text[start..end]);
+            var fragment = FormatFragment(start, end);
             fragments.Add(fragment);
             width += fragment.WidthIncludingTrailingWhitespace;
             start = end;
         }
         return new(number, fragments.ToArray(), width);
+
+        FormattedText FormatFragment(int start, int end)
+        {
+            var fragment = Format(text[start..end]);
+            if (styles is null) return fragment;
+            foreach (var style in styles)
+            {
+                if (style.Start >= end) break;
+                var from = Math.Max(start, style.Start);
+                var to = Math.Min(end, style.Start + style.Length);
+                if (to > from) fragment.SetForegroundBrush(TokenBrush(style.Kind), from - start, to - from);
+            }
+            return fragment;
+        }
+    }
+
+    private List<HighlightSpan>? RowHighlights(int start, string source, bool expandTabs)
+    {
+        if (highlights.Length == 0 || source.Length == 0 || SystemParameters.HighContrast) return null;
+        int low = 0, high = highlights.Length;
+        while (low < high)
+        {
+            var mid = low + (high - low) / 2;
+            if (highlights[mid].Start + highlights[mid].Length <= start) low = mid + 1;
+            else high = mid;
+        }
+        var end = start + source.Length;
+        if (low == highlights.Length || highlights[low].Start >= end) return null;
+        var styles = new List<HighlightSpan>();
+        int scanned = 0, extra = 0;
+        for (var index = low; index < highlights.Length && highlights[index].Start < end; index++)
+        {
+            var span = highlights[index];
+            var from = DisplayColumn(Math.Max(start, span.Start) - start);
+            var to = DisplayColumn(Math.Min(end, span.Start + span.Length) - start);
+            styles.Add(new(from, to - from, span.Kind));
+        }
+        return styles;
+
+        int DisplayColumn(int position)
+        {
+            if (!expandTabs) return position;
+            while (scanned < position)
+                if (source[scanned++] == '\t') extra += 3;
+            return position + extra;
+        }
+    }
+
+    private Brush TokenBrush(int kind)
+    {
+        var dark = color is SolidColorBrush brush && (brush.Color.R + brush.Color.G + brush.Color.B) >= 480;
+        return kind switch
+        {
+            0 => dark ? Brushes.LightSkyBlue : Brushes.DarkBlue,
+            1 => dark ? Brushes.LightSalmon : Brushes.Maroon,
+            2 => dark ? Brushes.PaleGreen : Brushes.DarkGreen,
+            _ => dark ? Brushes.Plum : Brushes.DarkMagenta
+        };
     }
 
     private FormattedText Format(string text) => new(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,

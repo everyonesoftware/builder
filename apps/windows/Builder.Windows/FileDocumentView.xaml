@@ -4,6 +4,8 @@
              xmlns:local="clr-namespace:Builder.Windows">
     <DockPanel>
         <TextBlock DockPanel.Dock="Bottom" x:Name="FileStatus" Text="Read only" Margin="14,5,10,2" Opacity="0.72"/>
+        <TextBlock DockPanel.Dock="Bottom" x:Name="LanguageStatus" Margin="14,5,10,2"
+                   TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.AutomationId="LanguageStatus"/>
         <Grid>
             <ScrollViewer AutomationProperties.AutomationId="DocumentScroll"
                           AutomationProperties.Name="Document scroll area" CanContentScroll="True"

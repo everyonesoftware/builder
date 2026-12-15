@@ -27,9 +27,12 @@ public partial class MainWindow : Window
     private string? workspacePath;
     private TreeViewItem? selectedContainer;
 
-    public MainWindow()
+    public MainWindow() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Everyone Software", "Builder")) { }
+
+    internal MainWindow(string settingsDirectory)
     {
         InitializeComponent();
+        InitializeExtensions(settingsDirectory);
         DocumentTabs.Items.Clear();
         DocumentTabs.SelectionChanged += DocumentSelectionChanged;
         AboutVersion.Text = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
@@ -113,6 +116,7 @@ public partial class MainWindow : Window
 
         if (tab.Tag is string path) fileTabs.Remove(path);
         CancelFileOpen(tab);
+        CancelAnalysis(tab);
 
         var restoreFocus = tab.IsSelected || tab.IsKeyboardFocusWithin;
         if (tab.IsSelected && DocumentTabs.Items.Count > 1)
@@ -219,6 +223,8 @@ public partial class MainWindow : Window
             ActivateTab(existing);
             if (existing.Content is FileDocumentView { LoadFailed: true } failedView)
                 await LoadFileAsync(path, existing, failedView);
+            else if (existing.Content is FileDocumentView { LanguageFailed: true } failedLanguage)
+                AnalyzeJson(path, existing, failedLanguage);
             return;
         }
 
@@ -245,7 +251,11 @@ public partial class MainWindow : Window
         try
         {
             var document = await Task.Run(() => TextDocument.Open(path, token), token);
-            if (!token.IsCancellationRequested) view.ShowResult(document, null);
+            if (!token.IsCancellationRequested)
+            {
+                view.ShowResult(document, null);
+                AnalyzeJson(path, tab, view);
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (IsFileError(error))
@@ -286,6 +296,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        StopExtensions();
         StopRequest(ref workspaceRequest);
         foreach (var tab in pendingFiles.Keys.ToArray()) CancelFileOpen(tab);
         StopRequest(ref aboutRequest);

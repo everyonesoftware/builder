@@ -5,7 +5,9 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Builder.Windows;
 
@@ -19,10 +21,12 @@ internal static class DocumentViews
             try
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
-                var window = new MainWindow();
+                var settings = Path.Combine(root, "settings");
+                var window = new MainWindow(settings);
                 try
                 {
                     CheckFileTabs(window, root);
+                    CheckJson(window, root, settings);
                     CheckRetry(window, root);
                 }
                 finally { window.Close(); }
@@ -79,6 +83,62 @@ internal static class DocumentViews
         Console.WriteLine("PASS multiple documents, independent loading, selection, scroll restoration, duplicate prevention, and tab closing");
     }
 
+    private static void CheckJson(MainWindow window, string root, string settings)
+    {
+        var path = Path.Combine(root, "bad.JSON");
+        const string text = "{\r\n\t\"猫😀\": true,\r\n\t\"n\": }";
+        File.WriteAllText(path, text);
+        window.OpenStartupPath(path);
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        var view = (FileDocumentView)tabs.SelectedContent;
+        if (view.FindName("LanguageStatus") is not TextBlock status)
+            throw new InvalidOperationException("JSON should display language diagnostics independently of file loading errors.");
+        var viewport = (TextViewport)view.FindName("Viewport");
+        TextElement.SetForeground(viewport, Brushes.Black);
+        WaitFor(window, () => status.Text.StartsWith("JSON · 3:7 ·", StringComparison.Ordinal));
+        if (VisibleText(tabs) != text || (!SystemParameters.HighContrast && !PaintsColor(viewport)))
+            throw new InvalidOperationException("JSON should paint colored glyphs and preserve the original source text.");
+
+        var file = (TabItem)tabs.SelectedItem;
+        var menu = (MenuItem)window.FindName("ExtensionsItem");
+        menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
+        var toggle = (CheckBox)window.FindName("JsonExtensionEnabled");
+        var toggleProvider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
+        toggleProvider.Toggle();
+        if (status.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Disabling JSON should immediately remove diagnostics from open documents.");
+        var second = new MainWindow(settings);
+        try
+        {
+            if (((CheckBox)second.FindName("JsonExtensionEnabled")).IsChecked != false)
+                throw new InvalidOperationException("The disabled JSON extension setting should survive a new window.");
+        }
+        finally { second.Close(); }
+        file.IsSelected = true;
+        WaitFor(window, () => VisibleText(tabs) == text);
+        if (PaintsColor(viewport)) throw new InvalidOperationException("Disabled JSON should paint plain text.");
+
+        menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
+        toggleProvider.Toggle();
+        file.IsSelected = true;
+        WaitFor(window, () => status.Text.StartsWith("JSON · 3:7 ·", StringComparison.Ordinal) &&
+            (SystemParameters.HighContrast || PaintsColor(viewport)));
+        while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
+        Console.WriteLine("PASS JSON diagnostics, colored glyphs, persistent toggle, and reanalysis of open tabs");
+    }
+
+    private static bool PaintsColor(TextViewport viewport)
+    {
+        const int width = 250, height = 80;
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(viewport);
+        var pixels = new byte[width * height * 4];
+        bitmap.CopyPixels(pixels, width * 4, 0);
+        for (var i = 0; i < pixels.Length; i += 4)
+            if (pixels[i + 3] > 64 && Math.Abs(pixels[i] - pixels[i + 2]) > 20) return true;
+        return false;
+    }
+
     private static void CheckRetry(MainWindow window, string root)
     {
         var path = Path.Combine(root, "not-yet-created.txt");
@@ -107,6 +167,9 @@ internal static class DocumentViews
         if (tabs.SelectedItem is not TabItem { Header: "Extensions" } extensions || tabs.Items.Count != 3 ||
             explorer.Visibility != Visibility.Visible)
             throw new InvalidOperationException("Extensions should open as a tab alongside the files and keep Explorer visible.");
+
+        if (window.FindName("JsonExtensionEnabled") is not CheckBox { IsChecked: true })
+            throw new InvalidOperationException("Extensions should offer an enabled-by-default JSON extension toggle.");
 
         CloseTab(window, extensions);
         if (tabs.Items.Count != 2 || tabs.SelectedItem != secondTab || !tabs.Items.Contains(firstTab))

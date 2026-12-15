@@ -38,6 +38,16 @@ public sealed class TextDocument
 
     public int LineCount => starts.Count;
     public string Text => text;
+    public int GetLineStart(int line) => starts[line];
+
+    public (int Line, int Column) GetPosition(int offset)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(offset, text.Length);
+        var line = starts.BinarySearch(offset);
+        if (line < 0) line = ~line - 1;
+        return (line, Math.Min(offset - starts[line], GetLine(line).Length));
+    }
 
     public ReadOnlySpan<char> GetLine(int line)
     {

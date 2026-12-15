@@ -2,6 +2,12 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows.Automation;
 
+if (args is ["--extension-host", var fixture])
+{
+    ExtensionChecks.HoldWorker(fixture);
+    return;
+}
+
 if (args.Length != 1 && !(args.Length == 2 && args[1] == "--installed-smoke"))
     throw new ArgumentException("Pass the path to Builder.exe [--installed-smoke] or --render-only.");
 var root = Directory.CreateTempSubdirectory("builder-ui-").FullName;
@@ -11,6 +17,7 @@ try
     if (!installedSmoke)
     {
         ReleaseChecks.Run();
+        ExtensionChecks.Run(root);
         DocumentViews.Check(root);
         ViewportRendering.Check(root);
         if (args[0] == "--render-only") return;
