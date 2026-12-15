@@ -21,7 +21,14 @@ public partial class MainWindow : Window
     private static readonly HttpClient ReleaseClient = new() { Timeout = TimeSpan.FromSeconds(6) };
     // Case-sensitive directories can contain different files whose names differ only by case.
     private readonly Dictionary<string, TabItem> fileTabs = new(StringComparer.Ordinal);
-    private readonly Dictionary<TabItem, CancellationTokenSource> pendingFiles = [];
+    private sealed class FileOpenRequest(bool restoring)
+    {
+        public CancellationTokenSource Cancellation { get; } = new();
+        public bool Restoring { get; set; } = restoring;
+    }
+
+    private readonly Dictionary<TabItem, FileOpenRequest> pendingFiles = [];
+    private readonly Func<string, CancellationToken, Task<TextDocument>> readDocumentAsync;
     private CancellationTokenSource? workspaceRequest;
     private CancellationTokenSource? aboutRequest;
     private string? workspacePath;
@@ -29,13 +36,15 @@ public partial class MainWindow : Window
 
     public MainWindow() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Everyone Software", "Builder")) { }
 
-    internal MainWindow(string settingsDirectory)
+    internal MainWindow(string settingsDirectory, Func<string, CancellationToken, Task<TextDocument>>? readDocumentAsync = null)
     {
+        this.readDocumentAsync = readDocumentAsync ?? ((path, token) => Task.Run(() => TextDocument.Open(path, token), token));
         InitializeComponent();
         OpenFileItem.CommandTarget = OpenFolderItem.CommandTarget = this;
         InitializeExtensions(settingsDirectory);
         InitializeMarkdown(settingsDirectory);
         InitializeRecentItems(settingsDirectory);
+        sessionPath = Path.Combine(settingsDirectory, "workspace.json");
         DocumentTabs.Items.Clear();
         DocumentTabs.SelectionChanged += DocumentSelectionChanged;
         AboutVersion.Text = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
@@ -48,7 +57,7 @@ public partial class MainWindow : Window
                 Title = "Open File in Builder", Filter = "All files|*.*", InitialDirectory = workspacePath ?? "", Multiselect = true
             };
             if (picker.ShowDialog(this) == true)
-                await Task.WhenAll(picker.FileNames.Select(OpenFileAsync));
+                await Task.WhenAll(picker.FileNames.Select(path => OpenFileAsync(path)));
         }));
         CommandBindings.Add(new(OpenFolderCommand, async (_, _) =>
         {
@@ -114,7 +123,11 @@ public partial class MainWindow : Window
 
     private void CloseDocumentTab(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: TabItem tab }) return;
+        if (sender is Button { Tag: TabItem tab }) RemoveDocumentTab(tab, restoreFocus: true);
+    }
+
+    private void RemoveDocumentTab(TabItem tab, bool restoreFocus)
+    {
         var index = DocumentTabs.Items.IndexOf(tab);
         if (index < 0) return;
 
@@ -122,7 +135,7 @@ public partial class MainWindow : Window
         CancelFileOpen(tab);
         CancelAnalysis(tab);
 
-        var restoreFocus = tab.IsSelected || tab.IsKeyboardFocusWithin;
+        restoreFocus &= tab.IsSelected || tab.IsKeyboardFocusWithin;
         if (tab.IsSelected && DocumentTabs.Items.Count > 1)
             DocumentTabs.SelectedIndex = index + 1 < DocumentTabs.Items.Count ? index + 1 : index - 1;
         DocumentTabs.Items.RemoveAt(index);
@@ -158,13 +171,13 @@ public partial class MainWindow : Window
         }
     }
 
-    internal async void OpenStartupPath(string path)
+    internal async Task OpenStartupPath(string path)
     {
         if (Directory.Exists(path)) await OpenFolderAsync(path);
         else await OpenFileAsync(path);
     }
 
-    private async Task OpenFolderAsync(string path)
+    private async Task OpenFolderAsync(string path, bool restoring = false)
     {
         try { path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); }
         catch (Exception error) when (IsFileError(error)) { }
@@ -182,10 +195,20 @@ public partial class MainWindow : Window
             if (!token.IsCancellationRequested)
             {
                 Explorer.DataContext = entries.Length == 0 ? new[] { ExplorerNode.Note("Empty folder") } : entries;
-                RememberRecent(path, folder: true);
+                if (!restoring) RememberRecent(path, folder: true);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (DirectoryNotFoundException) when (restoring)
+        {
+            if (!token.IsCancellationRequested)
+            {
+                workspacePath = null;
+                FolderLabel.Text = "No folder open";
+                FolderLabel.ToolTip = null;
+                Explorer.DataContext = null;
+            }
+        }
         catch (Exception error) when (IsFileError(error))
         {
             if (!token.IsCancellationRequested)
@@ -222,19 +245,28 @@ public partial class MainWindow : Window
         if (e.NewValue is ExplorerNode { Entry: { IsFolder: false } entry }) await OpenFileAsync(entry.Path);
     }
 
-    private async Task OpenFileAsync(string path)
+    private static string NormalizeFilePath(string path)
     {
         // Keep invalid startup paths on the normal per-tab error path.
-        try { path = Path.GetFullPath(path); }
-        catch (Exception error) when (IsFileError(error)) { }
+        try { return Path.GetFullPath(path); }
+        catch (Exception error) when (IsFileError(error)) { return path; }
+    }
+
+    private async Task OpenFileAsync(string path, bool restoring = false)
+    {
+        path = NormalizeFilePath(path);
         if (fileTabs.TryGetValue(path, out var existing))
         {
             ActivateTab(existing);
-            if (existing.Content is FileDocumentView { LoadFailed: true } failedView)
-                await LoadFileAsync(path, existing, failedView);
+            if (pendingFiles.TryGetValue(existing, out var pending))
+            {
+                if (!restoring) pending.Restoring = false;
+            }
+            else if (existing.Content is FileDocumentView { LoadFailed: true } failedView)
+                await LoadFileAsync(path, existing, failedView, restoring);
             else if (existing.Content is FileDocumentView { Document: not null } loadedView)
             {
-                RememberRecent(path, folder: false);
+                if (!restoring) RememberRecent(path, folder: false);
                 if (loadedView.LanguageFailed) AnalyzeJson(path, existing, loadedView);
             }
             return;
@@ -251,42 +283,46 @@ public partial class MainWindow : Window
         AutomationProperties.SetName(tab, fileName);
         fileTabs.Add(path, tab);
         ActivateTab(tab);
-        await LoadFileAsync(path, tab, view);
+        await LoadFileAsync(path, tab, view, restoring);
     }
 
-    private async Task LoadFileAsync(string path, TabItem tab, FileDocumentView view)
+    private async Task LoadFileAsync(string path, TabItem tab, FileDocumentView view, bool restoring)
     {
         view.ShowLoading();
-        var request = new CancellationTokenSource();
+        var request = new FileOpenRequest(restoring);
         pendingFiles.Add(tab, request);
-        var token = request.Token;
+        var token = request.Cancellation.Token;
         try
         {
-            var document = await Task.Run(() => TextDocument.Open(path, token), token);
+            var document = await readDocumentAsync(path, token);
             if (!token.IsCancellationRequested)
             {
                 view.ShowResult(document, null);
-                RememberRecent(path, folder: false);
+                if (!request.Restoring) RememberRecent(path, folder: false);
                 AnalyzeJson(path, tab, view);
                 AnalyzeMarkdown(path, tab, view);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) when (request.Restoring && error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            if (!token.IsCancellationRequested) RemoveDocumentTab(tab, restoreFocus: false);
+        }
         catch (Exception error) when (IsFileError(error))
         {
             if (!token.IsCancellationRequested) view.ShowResult(null, error.Message);
         }
         finally
         {
-            if (pendingFiles.Remove(tab)) request.Dispose();
+            if (pendingFiles.Remove(tab)) request.Cancellation.Dispose();
         }
     }
 
     private void CancelFileOpen(TabItem tab)
     {
         if (!pendingFiles.Remove(tab, out var request)) return;
-        request.Cancel();
-        request.Dispose();
+        request.Cancellation.Cancel();
+        request.Cancellation.Dispose();
     }
 
     private static Task<ExplorerNode[]> ReadFolderAsync(string path, CancellationToken token) => Task.Run(() =>
@@ -310,6 +346,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        SaveWorkspace();
         StopExtensions();
         StopRequest(ref workspaceRequest);
         foreach (var tab in pendingFiles.Keys.ToArray()) CancelFileOpen(tab);

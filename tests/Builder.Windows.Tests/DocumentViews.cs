@@ -36,6 +36,8 @@ internal static class DocumentViews
                     CheckMarkdown(window, root, settings);
                     CheckRetry(window, root);
                     CheckRecent(window, root, settings);
+                    CheckWorkspaceRestore(root);
+                    CheckExplicitOpenDuringRestore(root);
                 }
                 finally { window.Close(); }
                 // Load the production theme without running Builder's startup or showing a window.
@@ -68,6 +70,151 @@ internal static class DocumentViews
         thread.Start();
         thread.Join();
         failure?.Throw();
+    }
+
+    private static void CheckWorkspaceRestore(string root)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "workspace folder")).FullName;
+        var settings = Path.Combine(root, "workspace-settings");
+        var first = Path.Combine(folder, "first.txt");
+        var second = Path.Combine(folder, "second.txt");
+        var closed = Path.Combine(root, "closed.txt");
+        var deleted = Path.Combine(folder, "deleted.txt");
+        File.WriteAllText(first, "First restored document");
+        File.WriteAllText(second, "Second restored document");
+        File.WriteAllText(closed, "Not open at exit");
+        File.WriteAllText(deleted, "Deleted between launches");
+
+        var window = new MainWindow(settings);
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        try
+        {
+            window.OpenStartupPath(folder);
+            window.OpenStartupPath(first);
+            window.OpenStartupPath(closed);
+            window.OpenStartupPath(second);
+            window.OpenStartupPath(deleted);
+            var explorer = (TreeView)window.FindName("Explorer");
+            WaitFor(window, () => explorer.Items.Count == 3 && tabs.Items.OfType<TabItem>()
+                .All(tab => tab.Content is FileDocumentView { Document: not null }));
+            CloseTab(window, tabs.Items.OfType<TabItem>().Single(tab => Equals(tab.Tag, closed)));
+            ((MenuItem)window.FindName("ExtensionsItem")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            tabs.SelectedIndex = 0;
+        }
+        finally { window.Close(); }
+        File.Delete(deleted);
+
+        var restored = new MainWindow(settings);
+        try
+        {
+            var recentEvents = 0;
+            restored.PathOpened += (_, _) => recentEvents++;
+            var opened = App.StartWorkspaceAsync(restored, []);
+            WaitFor(restored, () => opened.IsCompleted);
+            opened.GetAwaiter().GetResult();
+            tabs = (TabControl)restored.FindName("DocumentTabs");
+            if (!tabs.Items.OfType<TabItem>().Select(tab => tab.Tag).SequenceEqual(new[] { first, second }) ||
+                ((TabItem?)tabs.SelectedItem)?.Tag as string != first)
+                throw new InvalidOperationException("Restart should restore only open, available files in order and reselect the active file.");
+            if (((TextBlock)restored.FindName("FolderLabel")).ToolTip as string != folder ||
+                ((TreeView)restored.FindName("Explorer")).Items.Count != 2)
+                throw new InvalidOperationException("Restart should reload the open folder in Explorer.");
+            WaitFor(restored, () => VisibleText(tabs) == "First restored document");
+            if (recentEvents != 0) throw new InvalidOperationException("Automatic restore should not change recent items.");
+            tabs.SelectedIndex = 1;
+            WaitFor(restored, () => VisibleText(tabs) == "Second restored document");
+        }
+        finally { restored.Close(); }
+        Console.WriteLine("PASS restart restores the open folder, ordered file tabs and active document");
+
+        var replacement = Directory.CreateDirectory(Path.Combine(root, "replacement workspace")).FullName;
+        var explicitFolder = new MainWindow(settings);
+        try
+        {
+            var opened = App.StartWorkspaceAsync(explicitFolder, [replacement]);
+            WaitFor(explicitFolder, () => opened.IsCompleted);
+            opened.GetAwaiter().GetResult();
+            if (((TextBlock)explicitFolder.FindName("FolderLabel")).ToolTip as string != replacement ||
+                ((TabControl)explicitFolder.FindName("DocumentTabs")).Items.Count != 2)
+                throw new InvalidOperationException("Launching with a folder should replace the Explorer root without discarding file tabs.");
+        }
+        finally { explicitFolder.Close(); }
+
+        var explicitFile = new MainWindow(settings);
+        try
+        {
+            var opened = App.StartWorkspaceAsync(explicitFile, [Path.Combine(folder, ".", "first.txt")]);
+            WaitFor(explicitFile, () => opened.IsCompleted);
+            opened.GetAwaiter().GetResult();
+            tabs = (TabControl)explicitFile.FindName("DocumentTabs");
+            if (tabs.Items.Count != 2 || ((TabItem?)tabs.SelectedItem)?.Tag as string != first)
+                throw new InvalidOperationException("Launching with a file should select its existing tab without duplicating it.");
+            // The next launch should not revive either tab after the user closes them.
+            while (tabs.Items.Count != 0) CloseTab(explicitFile, (TabItem)tabs.Items[0]);
+        }
+        finally { explicitFile.Close(); }
+        Directory.Delete(replacement);
+
+        var empty = new MainWindow(settings);
+        try
+        {
+            var opened = App.StartWorkspaceAsync(empty, []);
+            WaitFor(empty, () => opened.IsCompleted);
+            opened.GetAwaiter().GetResult();
+            if (!((TabControl)empty.FindName("DocumentTabs")).Items.IsEmpty ||
+                !((TreeView)empty.FindName("Explorer")).Items.IsEmpty ||
+                ((TextBlock)empty.FindName("FolderLabel")).ToolTip is not null)
+                throw new InvalidOperationException("Restart should stay empty after closing all files and removing the workspace folder.");
+        }
+        finally { empty.Close(); }
+        Console.WriteLine("PASS explicit file and folder launches, closing all tabs, and missing workspace folder on restart");
+    }
+
+    private static void CheckExplicitOpenDuringRestore(string root)
+    {
+        var settings = Path.Combine(root, "pending-workspace-settings");
+        var existing = Path.Combine(root, "pending-existing.txt");
+        var missing = Path.Combine(root, "pending-missing.txt");
+        File.WriteAllText(existing, "Existing file explicitly opened during restore");
+        File.WriteAllText(missing, "Will be removed before restart");
+        var before = new MainWindow(settings);
+        try
+        {
+            before.OpenStartupPath(existing);
+            before.OpenStartupPath(missing);
+        }
+        finally { before.Close(); }
+        File.Delete(missing);
+
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = new List<string>();
+        var window = new MainWindow(settings, async (path, token) =>
+        {
+            reads.Add(path);
+            await release.Task.WaitAsync(token);
+            return await Task.Run(() => Builder.Core.TextDocument.Open(path, token), token);
+        });
+        try
+        {
+            var recents = new List<string>();
+            window.PathOpened += (path, _) => recents.Add(path);
+            var startup = App.StartWorkspaceAsync(window, []);
+            window.OpenStartupPath(existing);
+            window.OpenStartupPath(missing);
+            release.SetResult();
+            WaitFor(window, () => startup.IsCompleted);
+            startup.GetAwaiter().GetResult();
+            var tabs = (TabControl)window.FindName("DocumentTabs");
+            if (!reads.SequenceEqual(new[] { existing, missing }) || !recents.SequenceEqual(new[] { existing }) ||
+                tabs.Items.Count != 2 || tabs.SelectedContent is not FileDocumentView { LoadFailed: true })
+                throw new InvalidOperationException("Explicit opens during restore should share the pending reads, update recents on success, and show a normal error for a missing file.");
+        }
+        finally
+        {
+            release.TrySetResult();
+            window.Close();
+        }
+        Console.WriteLine("PASS explicit opens promote pending restores without restarting reads");
     }
 
     private static void CheckMarkdownIcon(MainWindow window)

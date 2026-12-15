@@ -31,7 +31,7 @@ public partial class App : Application
         }
     }
 
-    protected override void OnStartup(StartupEventArgs e)
+    protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         TaskbarRecents.Enable(this);
@@ -39,6 +39,9 @@ public partial class App : Application
         window.PathOpened += TaskbarRecents.Add;
         MainWindow = window;
         window.Show();
-        if (e.Args.Length == 1) window.OpenStartupPath(e.Args[0]);
+        await StartWorkspaceAsync(window, e.Args);
     }
+
+    internal static Task StartWorkspaceAsync(MainWindow window, string[] args) =>
+        window.RestoreWorkspaceAsync(args is [var path] ? path : null);
 }
