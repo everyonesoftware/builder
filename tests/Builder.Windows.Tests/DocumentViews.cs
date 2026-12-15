@@ -608,6 +608,49 @@ internal static class DocumentViews
             if (Sample(picker, actionX) != idleAction || Sample(picker, chevronX) != idleChevron)
                 throw new InvalidOperationException($"{picker.Header} should clear its hover background when no longer highlighted.");
         }
+
+        // WPF coerces IsSubmenuOpen to false unless the item is loaded.
+        var rows = new StackPanel();
+        var pickers = menu.Items.OfType<RecentPickerMenuItem>().Select(source =>
+            new RecentPickerMenuItem { Style = source.Style, Header = source.Header, Tag = source.Tag }).ToArray();
+        foreach (var picker in pickers) rows.Children.Add(picker);
+        using var host = new HwndSource(new HwndSourceParameters("Builder menu hover fixture", 240, 68)
+        {
+            WindowStyle = unchecked((int)0x80000000) // Hidden WS_POPUP; never take desktop focus.
+        });
+        host.RootVisual = rows;
+        rows.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+        foreach (var (previous, next) in new[] { (pickers[0], pickers[1]), (pickers[1], pickers[0]) })
+        {
+            const int actionX = 20, chevronX = 220;
+            var previousChevron = (Button)previous.Template.FindName("PART_RecentChevron", previous);
+            var nextChevron = (Button)next.Template.FindName("PART_RecentChevron", next);
+            // Keep the test off the desktop while driving the real submenu-open state.
+            ((Popup)previous.Template.FindName("PART_Popup", previous)).IsOpen = false;
+            var idleAction = Sample(previous, actionX);
+            var idleChevron = Sample(previous, chevronX);
+            var nextIdleAction = Sample(next, actionX);
+            previous.IsSubmenuOpen = true;
+            previous.SetValue(highlighted, true);
+            previousChevron.SetValue(mouseOver, true);
+            if (Sample(previous, actionX) != idleAction || Sample(previous, chevronX) != hover)
+                throw new InvalidOperationException($"{previous.Header} should highlight only its hovered chevron while its flyout is open.");
+
+            // WPF transfers IsHighlighted immediately but keeps the old flyout open during the hover delay.
+            previousChevron.ClearValue(mouseOver);
+            previous.SetValue(highlighted, false);
+            next.SetValue(highlighted, true);
+            nextChevron.SetValue(mouseOver, true);
+            if (!previous.IsSubmenuOpen)
+                throw new InvalidOperationException("The hover fixture must keep the old flyout logically open during the handoff.");
+            if (Sample(previous, actionX) != idleAction || Sample(previous, chevronX) != idleChevron ||
+                Sample(next, actionX) != nextIdleAction || Sample(next, chevronX) != hover)
+                throw new InvalidOperationException($"Moving from {previous.Header} to {next.Header} should highlight only the new chevron while the old flyout awaits dismissal.");
+            previous.IsSubmenuOpen = false;
+            previous.ClearValue(highlighted);
+            nextChevron.ClearValue(mouseOver);
+            next.ClearValue(highlighted);
+        }
         Console.WriteLine("PASS both picker actions and chevrons paint independent Fluent hover backgrounds");
     }
 

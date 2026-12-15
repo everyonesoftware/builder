@@ -90,10 +90,8 @@
                             </Popup>
                         </Grid>
                         <ControlTemplate.Triggers>
+                            <!-- The old flyout can stay open after WPF moves the highlight to another row. -->
                             <Trigger Property="IsHighlighted" Value="True">
-                                <Setter TargetName="PART_PickerAction" Property="Background" Value="{DynamicResource MenuBarItemBackgroundSelected}"/>
-                            </Trigger>
-                            <Trigger Property="IsSubmenuOpen" Value="True">
                                 <Setter TargetName="PART_PickerAction" Property="Background" Value="{DynamicResource MenuBarItemBackgroundSelected}"/>
                             </Trigger>
                             <Trigger SourceName="PART_PickerAction" Property="IsMouseOver" Value="True">
