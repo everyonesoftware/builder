@@ -34,7 +34,9 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        TaskbarRecents.Enable(this);
         var window = new MainWindow();
+        window.PathOpened += TaskbarRecents.Add;
         MainWindow = window;
         window.Show();
         if (e.Args.Length == 1) window.OpenStartupPath(e.Args[0]);

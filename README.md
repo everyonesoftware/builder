@@ -5,6 +5,7 @@ Builder is a Windows-first text editor built around its own document model and t
 - **Open Folder** · `Ctrl+Shift+O`
 - **Open File** · `Ctrl+O`. Select one or more files. Each opens in its own tab; switch between tabs to pick up where you left off, or click a tab’s **×** to close it.
 - **Recent files and folders** · In **File**, hover over **Open File…** or **Open Folder…**, or use the arrow at the right of either command. Each flyout lists up to ten recent items, newest first, with their parent paths. Click the command itself for the picker.
+- **Taskbar Jump List** · Right-click Builder’s taskbar icon to reopen files and folders opened in Builder. Windows controls whether its **Recent** section is shown.
 - **About Builder** · Open from the title-bar **File** menu to see the installed version, repository, and update status. If GitHub can’t provide release metadata without signing in, use the Releases link in About.
 - **Extensions** · Open from the title-bar **View** menu. The built-in JSON extension highlights syntax and reports the first syntax error with its line and column. It’s on by default; you can turn it off or on for open `.json` files without restarting Builder.
 - **Scroll horizontally** · `Shift` + mouse wheel in the document pane or folder tree.

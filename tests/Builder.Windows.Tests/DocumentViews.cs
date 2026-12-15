@@ -160,6 +160,8 @@ internal static class DocumentViews
 
     private static void CheckRecent(MainWindow window, string root, string settings)
     {
+        var reported = new List<string>();
+        window.PathOpened += reported.Add;
         var tabs = (TabControl)window.FindName("DocumentTabs");
         var folder = Directory.CreateDirectory(Path.Combine(root, "recent")).FullName;
         var fileMenu = (MenuItem)window.FindName("FileMenu");
@@ -174,6 +176,8 @@ internal static class DocumentViews
         }
         window.OpenStartupPath(folder);
         WaitFor(window, () => (window.FindName("Explorer") as TreeView)?.DataContext is ExplorerNode[] { Length: 11 });
+        if (!reported.SequenceEqual(Enumerable.Range(0, 11).Select(index => Path.Combine(folder, $"file{index}.txt")).Append(folder)))
+            throw new InvalidOperationException("The shell observer should receive successful file and folder opens in order.");
         var entries = files.Items.OfType<MenuItem>().ToArray();
         if (entries.Length != 10 || !entries.Select(entry => entry.ToolTip).SequenceEqual(
                 Enumerable.Range(1, 10).Reverse().Select(index => Path.Combine(folder, $"file{index}.txt"))) ||
@@ -213,6 +217,7 @@ internal static class DocumentViews
                 throw new InvalidOperationException("Recent items should survive a new window without duplicates.");
         }
         finally { reopened.Close(); }
+        window.PathOpened -= reported.Add;
         Console.WriteLine("PASS recent files and folders, limit, quick reopen, persistence, and split menu automation");
     }
 
