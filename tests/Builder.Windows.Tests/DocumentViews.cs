@@ -160,10 +160,18 @@ internal static class DocumentViews
 
     private static void CheckRecent(MainWindow window, string root, string settings)
     {
-        var reported = new List<string>();
-        window.PathOpened += reported.Add;
+        var reported = new List<(string Path, bool Folder)>();
+        void Report(string path, bool folder) => reported.Add((path, folder));
+        window.PathOpened += Report;
         var tabs = (TabControl)window.FindName("DocumentTabs");
         var folder = Directory.CreateDirectory(Path.Combine(root, "recent")).FullName;
+        var executable = Path.Combine(AppContext.BaseDirectory, "Builder.exe");
+        var fileTask = TaskbarRecents.CreateTask(executable, Path.Combine(folder, "file0.txt"), folder: false);
+        var folderTask = TaskbarRecents.CreateTask(executable, folder, folder: true);
+        if (!File.Exists(fileTask.IconResourcePath) || !File.Exists(folderTask.IconResourcePath) ||
+            (fileTask.IconResourcePath, fileTask.IconResourceIndex) == (folderTask.IconResourcePath, folderTask.IconResourceIndex) ||
+            fileTask.ApplicationPath != executable || folderTask.ApplicationPath != executable)
+            throw new InvalidOperationException("Jump List entries should use distinct Windows file and folder icons while still targeting Builder.");
         var fileMenu = (MenuItem)window.FindName("FileMenu");
         var files = (MenuItem)fileMenu.Items[0];
         var folders = (MenuItem)fileMenu.Items[1];
@@ -176,8 +184,8 @@ internal static class DocumentViews
         }
         window.OpenStartupPath(folder);
         WaitFor(window, () => (window.FindName("Explorer") as TreeView)?.DataContext is ExplorerNode[] { Length: 11 });
-        if (!reported.SequenceEqual(Enumerable.Range(0, 11).Select(index => Path.Combine(folder, $"file{index}.txt")).Append(folder)))
-            throw new InvalidOperationException("The shell observer should receive successful file and folder opens in order.");
+        if (!reported.SequenceEqual(Enumerable.Range(0, 11).Select(index => (Path.Combine(folder, $"file{index}.txt"), false)).Append((folder, true))))
+            throw new InvalidOperationException("The shell observer should receive successful opens in order with their correct types.");
         var entries = files.Items.OfType<MenuItem>().ToArray();
         if (entries.Length != 10 || !entries.Select(entry => entry.ToolTip).SequenceEqual(
                 Enumerable.Range(1, 10).Reverse().Select(index => Path.Combine(folder, $"file{index}.txt"))) ||
@@ -217,7 +225,7 @@ internal static class DocumentViews
                 throw new InvalidOperationException("Recent items should survive a new window without duplicates.");
         }
         finally { reopened.Close(); }
-        window.PathOpened -= reported.Add;
+        window.PathOpened -= Report;
         Console.WriteLine("PASS recent files and folders, limit, quick reopen, persistence, and split menu automation");
     }
 

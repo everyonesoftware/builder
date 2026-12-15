@@ -13,7 +13,7 @@ public partial class MainWindow
     private sealed record RecentPaths(string[] Files, string[] Folders);
     private RecentPaths recent = new([], []);
     private string recentPath = "";
-    internal event Action<string>? PathOpened;
+    internal event Action<string, bool>? PathOpened;
 
     private void InitializeRecentItems(string settingsDirectory)
     {
@@ -37,7 +37,7 @@ public partial class MainWindow
 
     private void RememberRecent(string path, bool folder)
     {
-        PathOpened?.Invoke(path);
+        PathOpened?.Invoke(path, folder);
         var previous = folder ? recent.Folders : recent.Files;
         if (previous.FirstOrDefault() == path) return;
         var updated = CleanRecent([path, .. previous]);
