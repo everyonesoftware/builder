@@ -9,6 +9,7 @@ internal static class ExtensionChecks
     internal static void Run(string root)
     {
         CheckMsBuildAnalysis();
+        CheckMsBuildAttributes();
         var hook = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "Builder.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true
@@ -123,6 +124,28 @@ internal static class ExtensionChecks
             declared.Hovers.Single(span => span.Documentation.Name == "Copy").Documentation.Link.Segments[^1] != "copy-task")
             throw new InvalidOperationException("A local task declaration should suppress only the matching built-in task article regardless of declaration order.");
         Console.WriteLine("PASS MSBuild project detection, contextual documentation, raw UTF-16 ranges, and DTD rejection");
+    }
+
+    private static void CheckMsBuildAttributes()
+    {
+        const string source = "<Project Sdk='Microsoft.NET.Sdk' xmlns:x='urn:other'>\r\n" +
+            "<ItemGroup><PackageReference Include='Example' Version='1.2' x:Include='foreign'/></ItemGroup>\r\n" +
+            "<Target Name='Report' Condition=\"'$(Configuration)' != ''\"><Message Text='Hello' Importance='high' Unknown='x'/>" +
+            "<Copy SourceFiles='@(Files)'/></Target></Project>";
+        var hovers = MsBuildAnalysis.Parse(source, CancellationToken.None).Hovers;
+        ElementDocumentation? At(string token) => hovers.Where(span => span.Start == source.IndexOf(token, StringComparison.Ordinal))
+            .Select(span => span.Documentation).SingleOrDefault();
+        if (At("Sdk=")?.Link.Fragment != "#attributes" || At("Include=")?.Link.Segments[^1] != "item-element-msbuild" ||
+            At("Version=")?.Link.Fragment != "#packagereference" || At("Importance=")?.Link.Fragment != "#parameters" ||
+            At("SourceFiles=")?.Link.Segments[^1] != "copy-task" || At("Name=")?.Description.Contains("target", StringComparison.Ordinal) != true ||
+            At("x:Include=") is not null || At("Unknown=") is not null || At("'Hello'") is not null)
+            throw new InvalidOperationException("MSBuild attribute hovers should return contextual official documentation only on documented attribute names.");
+        var shadow = MsBuildAnalysis.Parse("<Project><Target Name='T'><Message Text='x' Condition='true'/></Target>" +
+            "<UsingTask TaskName='Custom.Message' AssemblyFile='Custom.dll'/></Project>", CancellationToken.None);
+        if (shadow.Hovers.Any(span => span.Documentation.Name.Contains("Text", StringComparison.Ordinal)) ||
+            !shadow.Hovers.Any(span => span.Documentation.Name.Contains("Condition", StringComparison.Ordinal)))
+            throw new InvalidOperationException("A locally declared task should not inherit built-in task parameter documentation.");
+        Console.WriteLine("PASS MSBuild attribute names, contextual documentation links, and custom task isolation");
     }
 
     internal static void HoldWorker(string path)

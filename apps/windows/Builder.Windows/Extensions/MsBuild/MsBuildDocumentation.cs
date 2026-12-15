@@ -4,7 +4,7 @@ internal sealed record ElementDocumentation(string Name, string Description, Uri
 internal readonly record struct DocumentationSpan(int Start, int Length, ElementDocumentation Documentation);
 
 // Summaries paraphrase the linked Microsoft Learn schema and task reference articles.
-internal static class MsBuildDocumentation
+internal static partial class MsBuildDocumentation
 {
     private const string Learn = "https://learn.microsoft.com/en-us/visualstudio/msbuild/";
     private const string SdkReference = "https://learn.microsoft.com/en-us/dotnet/core/project-sdk/msbuild-props#";

@@ -507,15 +507,19 @@ internal static class DocumentViews
             task?.Link.AbsoluteUri != "https://learn.microsoft.com/en-us/visualstudio/msbuild/message-task" ||
             viewport.DocumentationAt(new Point(150, 12)) is not null)
             throw new InvalidOperationException("MSBuild hover should resolve specific articles at the painted element names only.");
+        var attribute = Enumerable.Range(120, 100).Select(x => viewport.DocumentationAt(new Point(x, 56))?.Documentation)
+            .FirstOrDefault(doc => doc?.Name == "Message.Text");
+        if (attribute?.Link.AbsoluteUri != "https://learn.microsoft.com/en-us/visualstudio/msbuild/message-task#parameters")
+            throw new InvalidOperationException("The painted task parameter should link to its owning task's Parameters section.");
         Uri? opened = null;
-        var card = DocumentationHover.CreateContent(task, uri => opened = uri);
+        var card = DocumentationHover.CreateContent(attribute, uri => opened = uri);
         var body = (StackPanel)card.Child;
         var description = ((TextBlock)body.Children[1]).Text;
         var link = (Hyperlink)((TextBlock)body.Children[^1]).Inlines.FirstInline;
-        if (description != task.Description || link.NavigateUri != task.Link || opened is not null)
+        if (description != attribute.Description || link.NavigateUri != attribute.Link || opened is not null)
             throw new InvalidOperationException("The documentation card should show a description followed by its link, without automatically navigating.");
         ((IInvokeProvider)new HyperlinkAutomationPeer(link).GetPattern(PatternInterface.Invoke)).Invoke();
-        WaitFor(window, () => opened == task.Link);
+        WaitFor(window, () => opened == attribute.Link);
         var menu = (MenuItem)window.FindName("ExtensionsItem");
         menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
         ((IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)).Toggle();

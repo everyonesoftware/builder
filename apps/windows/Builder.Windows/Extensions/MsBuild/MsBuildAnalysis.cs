@@ -22,7 +22,7 @@ internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, Documentation
     internal static MsBuildAnalysis Parse(string source, CancellationToken cancellation)
     {
         var highlights = new List<HighlightSpan>();
-        var names = new List<(int Start, int Length, string Role, string Name)>();
+        var names = new List<(int Start, int Length, string Role, string Name, string? Attribute)>();
         var ancestors = new Stack<(string? Role, string Name)>();
         var declaredTasks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rawLine = 1;
@@ -71,6 +71,8 @@ internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, Documentation
                             var attributeStart = Offset();
                             var length = reader.Name.Length;
                             Add(attributeStart, attributeStart + length, Attribute);
+                            if (role is not null && (reader.NamespaceURI.Length == 0 || (role == "Project" && reader.Name == "xmlns")))
+                                names.Add((attributeStart, length, role, name, reader.Name));
                             var quote = source.AsSpan(attributeStart + length).IndexOfAny('\'', '"') + attributeStart + length;
                             var end = source.IndexOf(source[quote], quote + 1);
                             AddValue(quote, end + 1, Value, role is not null && reader.NamespaceURI.Length == 0);
@@ -107,20 +109,21 @@ internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, Documentation
             // Keep highlighting the valid prefix of an incomplete project. Never resolve DTDs or imports.
         }
         if (!sawRoot) return new([], []);
-        var hovers = new DocumentationSpan[names.Count];
-        var descriptions = new Dictionary<(string Role, string Name), ElementDocumentation>();
-        for (var i = 0; i < names.Count; i++)
+        var hovers = new List<DocumentationSpan>();
+        var descriptions = new Dictionary<(string Role, string Name, string? Attribute), ElementDocumentation?>();
+        foreach (var (start, length, role, name, attribute) in names)
         {
             cancellation.ThrowIfCancellationRequested();
-            var (start, length, role, name) = names[i];
-            if (!descriptions.TryGetValue((role, name), out var documentation))
+            if (!descriptions.TryGetValue((role, name, attribute), out var documentation))
             {
-                documentation = MsBuildDocumentation.Find(role, name, role == "Task" && declaredTasks.Contains(name));
-                descriptions.Add((role, name), documentation);
+                var localTask = role == "Task" && declaredTasks.Contains(name);
+                documentation = attribute is null ? MsBuildDocumentation.Find(role, name, localTask) :
+                    MsBuildDocumentation.FindAttribute(role, name, attribute, localTask);
+                descriptions.Add((role, name, attribute), documentation);
             }
-            hovers[i] = new(start, length, documentation);
+            if (documentation is not null) hovers.Add(new(start, length, documentation));
         }
-        return new(highlights.ToArray(), hovers);
+        return new(highlights.ToArray(), hovers.ToArray());
 
         int Offset()
         {
@@ -142,7 +145,7 @@ internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, Documentation
         void AddName(int start, int length, string? role, string name)
         {
             Add(start, start + length, Element);
-            if (role is not null) names.Add((start, length, role, name));
+            if (role is not null) names.Add((start, length, role, name, null));
         }
 
         void AddDelimited(int content, string opening, string closing, int kind)
