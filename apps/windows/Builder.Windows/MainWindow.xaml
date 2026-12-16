@@ -131,6 +131,17 @@
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
+        <DataTemplate x:Key="SearchTabHeader">
+            <DockPanel Background="Transparent" ToolTip="{Binding}">
+                <Button DockPanel.Dock="Right" Content="×" FontSize="16" Width="24" Height="24" MinWidth="0"
+                        Padding="0" Margin="6,0,0,0" Background="Transparent" BorderThickness="0"
+                        AutomationProperties.Name="{Binding StringFormat='Close {0}'}"
+                        Tag="{Binding RelativeSource={RelativeSource AncestorType=TabItem}}" Click="CloseDocumentTab"/>
+                <TextBlock DockPanel.Dock="Left" Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                           Margin="0,0,6,0" VerticalAlignment="Center"/>
+                <TextBlock Text="{Binding}" MaxWidth="180" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+            </DockPanel>
+        </DataTemplate>
         <DrawingImage x:Key="JsonBracePair">
             <DrawingImage.Drawing>
                 <DrawingGroup>
@@ -196,6 +207,7 @@
     <Window.InputBindings>
         <KeyBinding Gesture="Ctrl+O" Command="{x:Static local:MainWindow.OpenFileCommand}"/>
         <KeyBinding Gesture="Ctrl+Shift+O" Command="{x:Static local:MainWindow.OpenFolderCommand}"/>
+        <KeyBinding Gesture="Ctrl+Shift+F" Command="{x:Static local:MainWindow.WorkspaceSearchCommand}"/>
     </Window.InputBindings>
     <Grid>
         <Grid.RowDefinitions>
@@ -240,6 +252,15 @@
                     </MenuItem>
                 </Menu>
             </StackPanel>
+            <Button x:Name="WorkspaceSearchButton" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,146,0"
+                    Padding="8,3" Command="{x:Static local:MainWindow.WorkspaceSearchCommand}"
+                    ToolTip="Workspace Search (Ctrl+Shift+F)" AutomationProperties.Name="Workspace Search"
+                    AutomationProperties.AcceleratorKey="Ctrl+Shift+F" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="Search"/>
+                </StackPanel>
+            </Button>
         </Grid>
         <Grid Grid.Row="1" Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
             <Grid.ColumnDefinitions>
@@ -335,6 +356,10 @@
                                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}" StrokeThickness="1.25"/>
                                         </ToggleButton>
                                     </StackPanel>
+                                    <Button x:Name="NewSearchTabButton" Content="+" DockPanel.Dock="Right" Width="30" Height="28"
+                                            MinWidth="0" Padding="0" FontSize="18" Margin="4,0,2,0" VerticalAlignment="Center"
+                                            Command="{x:Static local:MainWindow.NewSearchTabCommand}"
+                                            AutomationProperties.Name="New Search tab" ToolTip="New Search tab"/>
                                     <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
                                                   Focusable="False" PanningMode="HorizontalOnly">
                                         <StackPanel IsItemsHost="True" Orientation="Horizontal"

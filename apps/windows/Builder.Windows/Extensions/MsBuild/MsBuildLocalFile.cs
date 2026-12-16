@@ -20,7 +20,7 @@ internal static class MsBuildLocalFile
         return TextDocument.Read(stream, cancellation);
     }
 
-    internal static FileStream? TryOpen(string path, out Identity? identity)
+    internal static FileStream? TryOpen(string path, out Identity? identity, bool ignoreCase = true)
     {
         identity = null;
         if (!IsLocalPath(path) || path.Length > 32760) return null;
@@ -41,7 +41,7 @@ internal static class MsBuildLocalFile
             {
                 var length = checked((ushort)(relative.Length * 2));
                 Marshal.StructureToPtr(new UnicodeName(length, characters), name, false);
-                var attributes = new ObjectAttributes(volume.DangerousGetHandle(), name);
+                var attributes = new ObjectAttributes(volume.DangerousGetHandle(), name, ignoreCase);
                 var result = NtOpenFile(out var handle, 0x00100081 /* SYNCHRONIZE | READ_ATTRIBUTES | READ_DATA */,
                     ref attributes, out _, ShareAll, 0x60 /* SYNCHRONOUS_IO_NONALERT | NON_DIRECTORY_FILE */);
                 if (result != 0 || handle.IsInvalid || !Regular(handle, directory: false))
@@ -75,11 +75,11 @@ internal static class MsBuildLocalFile
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct ObjectAttributes(nint root, nint name)
+    private struct ObjectAttributes(nint root, nint name, bool ignoreCase)
     {
         public int Length = Marshal.SizeOf<ObjectAttributes>();
         public nint Root = root, Name = name;
-        public uint Attributes = 0x1040; // OBJ_DONT_REPARSE | OBJ_CASE_INSENSITIVE
+        public uint Attributes = ignoreCase ? 0x1040u : 0x1000u; // OBJ_DONT_REPARSE; opt in to OBJ_CASE_INSENSITIVE.
         public nint SecurityDescriptor = 0, SecurityQualityOfService = 0;
     }
 

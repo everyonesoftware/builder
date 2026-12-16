@@ -44,7 +44,11 @@ internal sealed class ExplorerFolder : IDisposable
         timer.Tick += RefreshOnTick;
     }
 
+    private long searchRevision;
+
     public ObservableCollection<ExplorerNode> Children => root.Children;
+    internal long SearchRevision => Interlocked.Read(ref searchRevision);
+    internal bool CanCacheSearchFiles => WatchersReady;
 
     public Task<Exception?> OpenAsync() => RefreshAsync([root]);
 
@@ -69,7 +73,7 @@ internal sealed class ExplorerFolder : IDisposable
             {
                 IncludeSubdirectories = rootName is null,
                 NotifyFilter = rootName is null
-                    ? NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.Attributes
+                    ? NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.Attributes | NotifyFilters.LastWrite
                     : NotifyFilters.DirectoryName
             };
             if (rootName is null)
@@ -106,6 +110,7 @@ internal sealed class ExplorerFolder : IDisposable
 
     private void QueueRefresh(int change, string? path = null, string? oldPath = null)
     {
+        Interlocked.Increment(ref searchRevision);
         bool schedule;
         lock (batchLock)
         {

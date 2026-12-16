@@ -4,6 +4,7 @@ Builder is a Windows-first text editor built around its own document model and t
 
 - **Open Folder** · `Ctrl+Shift+O`
 - **Open File** · `Ctrl+O`. Select one or more files. Each opens in its own tab; switch between tabs to pick up where you left off, or click a tab’s **×** to close it.
+- **Workspace Search** · `Ctrl+Shift+F` opens or returns to your most recent search. Search filenames and text in the open folder (or open documents if there is no folder). Use **All**, **Filenames**, or **Contents** to narrow the results. Select a hit with the arrow keys and press **Enter** to open it; text hits select the matching text. Use **+** in the tab strip for a separate search, and **F5** in a search tab to run it again. Each search keeps its own query and results while open.
 - **Recent files and folders** · In **File**, hover over **Open File…** or **Open Folder…**, or use the arrow at the right of either command. Each flyout lists up to ten recent items, newest first, with their parent paths. Click the command itself for the picker.
 - **Taskbar Jump List** · Right-click Builder’s taskbar icon to reopen files and folders opened in Builder. Windows controls whether its **Recent** section is shown.
 - **About Builder** · Open from the title-bar **File** menu to see the installed version, repository, and update status. If GitHub can’t provide release metadata without signing in, use the Releases link in About.
@@ -21,6 +22,8 @@ Builder is a Windows-first text editor built around its own document model and t
 If Builder is terminated during a save and the file is incomplete, look for a `.builder-recovery-*.json` record in `%LOCALAPPDATA%`. It contains the destination, the previous file bytes (Base64), and their SHA-256 checksum. Decode to a separate recovery file and verify its checksum before deciding which version to keep. Don't overwrite changes another program may have written in the meantime.
 
 The sidebar reads one directory at a time. Directory junctions and other reparse-point directories are displayed but aren't expanded. Folder listing and file decoding run off the UI thread. The viewport formats only the visible lines plus a buffer and supports vertical and horizontal scrolling.
+
+Workspace Search includes unsaved changes in open documents, checks unopened files on local fixed drives, and skips filesystem redirects, unsupported text, and `.git`, `bin`, `obj`, and `node_modules`. It follows folder-local `.gitignore` patterns, not your global Git configuration. Results are capped at 1,000 per search; Builder reports if more matches were found.
 
 Builder supports UTF-8 and BOM-marked UTF-16/32 files up to 8 MiB, with at most 32,768 UTF-16 code units per line. Saving requires a regular file on a local NTFS drive. The built-in JSON language server starts on demand in a separate `Builder.exe` process. Disabling the extension or exiting Builder stops it. Highlighting is limited to the first 250,000 tokens per file; syntax checks cover the whole file. Schema validation and third-party extensions are not supported yet.
 

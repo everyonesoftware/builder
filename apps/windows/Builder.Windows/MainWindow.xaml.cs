@@ -53,6 +53,7 @@ public partial class MainWindow : Window
         DocumentTabs.SelectionChanged += DocumentSelectionChanged;
         InitializeCSharpProjectCommands();
         InitializeEditing();
+        InitializeSearch();
         AboutVersion.Text = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
         Explorer.AddHandler(TreeViewItem.SelectedEvent, new RoutedEventHandler((_, e) =>
             selectedContainer = e.OriginalSource as TreeViewItem));
@@ -111,6 +112,7 @@ public partial class MainWindow : Window
     {
         if (e.Source != DocumentTabs) return;
         var tab = DocumentTabs.SelectedItem as TabItem;
+        TrackSearchSelection(tab);
         RefreshCSharpProjectCommands();
         RefreshMarkdownModes();
         RefreshSharedMsBuild(tab);
@@ -146,6 +148,12 @@ public partial class MainWindow : Window
         if (index < 0) return;
 
         if (tab.Tag is string path) fileTabs.Remove(path);
+        if (tab.Content is WorkspaceSearchView search)
+        {
+            searchTabs.Remove(tab);
+            search.DisposeSearch();
+        }
+        if (searchReturnDocument == tab) searchReturnDocument = null;
         CancelFileOpen(tab);
         CancelAnalysis(tab);
         CancelEditAnalysis(tab);
@@ -162,6 +170,7 @@ public partial class MainWindow : Window
         if (restoreFocus)
         {
             if (DocumentTabs.SelectedItem is TabItem next) next.Focus();
+            else if (tab.Content is WorkspaceSearchView) WorkspaceSearchButton.Focus();
             else if (tab == ExtensionsTab) ViewMenu.Focus();
             else FileMenu.Focus();
         }
@@ -205,6 +214,7 @@ public partial class MainWindow : Window
         var folder = new ExplorerFolder(path, Dispatcher, UpdateExplorer);
         workspaceFolder = folder;
         Explorer.DataContext = folder.Children;
+        RefreshSearchScope();
 
         var loadError = await folder.OpenAsync();
         if (workspaceFolder != folder) return;
@@ -220,6 +230,7 @@ public partial class MainWindow : Window
             FolderLabel.Text = "No folder open";
             FolderLabel.ToolTip = null;
             Explorer.DataContext = null;
+            RefreshSearchScope();
         }
     }
 
@@ -260,7 +271,7 @@ public partial class MainWindow : Window
     }
 
     private async Task OpenFileAsync(string path, bool restoring = false, MsBuildPropertySource? definition = null,
-        string? msBuildProject = null, int? sourceLine = null, int? sourceColumn = null)
+        string? msBuildProject = null, int? sourceLine = null, int? sourceColumn = null, TextDocument? verifiedSearchDocument = null)
     {
         path = NormalizeFilePath(path);
         var isSourceLink = definition is not null || sourceLine is not null;
@@ -284,10 +295,15 @@ public partial class MainWindow : Window
             ActivateTab(existing);
             if (pendingFiles.TryGetValue(existing, out var pending))
             {
-                if (!restoring && !isSourceLink) pending.Restoring = false;
+                if (verifiedSearchDocument is not null && existing.Content is FileDocumentView loading)
+                {
+                    CancelFileOpen(existing);
+                    await LoadFileAsync(path, existing, loading, restoring, isSourceLink, verifiedSearchDocument);
+                }
+                else if (!restoring && !isSourceLink) pending.Restoring = false;
             }
             else if (existing.Content is FileDocumentView { LoadFailed: true } failedView)
-                await LoadFileAsync(path, existing, failedView, restoring, isSourceLink);
+                await LoadFileAsync(path, existing, failedView, restoring, isSourceLink, verifiedSearchDocument);
             else if (existing.Content is FileDocumentView { Document: not null } loadedView)
             {
                 loadedView.RevealDefinition();
@@ -313,10 +329,11 @@ public partial class MainWindow : Window
         AutomationProperties.SetName(tab, fileName);
         fileTabs.Add(path, tab);
         ActivateTab(tab);
-        await LoadFileAsync(path, tab, view, restoring, isSourceLink);
+        await LoadFileAsync(path, tab, view, restoring, isSourceLink, verifiedSearchDocument);
     }
 
-    private async Task LoadFileAsync(string path, TabItem tab, FileDocumentView view, bool restoring, bool sourceLink)
+    private async Task LoadFileAsync(string path, TabItem tab, FileDocumentView view, bool restoring, bool sourceLink,
+        TextDocument? verifiedSearchDocument = null)
     {
         view.ShowLoading();
         var request = new FileOpenRequest(restoring);
@@ -324,8 +341,8 @@ public partial class MainWindow : Window
         var token = request.Cancellation.Token;
         try
         {
-            var document = sourceLink ? await Task.Run(() => MsBuildLocalFile.ReadDefinition(path, token), token) :
-                await readDocumentAsync(path, token);
+            var document = verifiedSearchDocument ?? (sourceLink ? await Task.Run(() => MsBuildLocalFile.ReadDefinition(path, token), token) :
+                await readDocumentAsync(path, token));
             if (!token.IsCancellationRequested)
             {
                 view.ShowResult(document, null);
@@ -350,7 +367,11 @@ public partial class MainWindow : Window
         }
         finally
         {
-            if (pendingFiles.Remove(tab)) request.Cancellation.Dispose();
+            if (pendingFiles.TryGetValue(tab, out var current) && ReferenceEquals(current, request))
+            {
+                pendingFiles.Remove(tab);
+                request.Cancellation.Dispose();
+            }
         }
     }
 
@@ -381,6 +402,7 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         SaveWorkspace();
+        foreach (var tab in searchTabs) ((WorkspaceSearchView)tab.Content).DisposeSearch();
         StopExtensions();
         foreach (var tab in pendingEditAnalysis.Keys.ToArray()) CancelEditAnalysis(tab);
         ReleaseCSharpProject();

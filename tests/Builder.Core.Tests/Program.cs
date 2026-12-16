@@ -28,6 +28,15 @@ try
 {
     var tests = new (string Name, Action Run)[]
     {
+        ("Search reports filenames first and uses UTF-16 buffer coordinates", WorkspaceSearchTests.FilesAndContents),
+        ("Search caps and batches results only marking actual overflow", WorkspaceSearchTests.Limits),
+        ("Search streams sparse content hits before completing the scan", WorkspaceSearchTests.SparseHitsStreamBeforeCompletion),
+        ("Search crops snippets around the matching source span", WorkspaceSearchTests.Snippets),
+        ("Search skips unsupported and vanished file matches", WorkspaceSearchTests.SkippedContent),
+        ("Search honors cancellation during reporting", WorkspaceSearchTests.Cancellation),
+        ("Search catalogs only in-scope files and builds fresh snapshots", WorkspaceSearchTests.Scope),
+        ("Search does not follow redirected paths", WorkspaceSearchTests.RedirectedPaths),
+        ("Search applies scoped gitignore patterns and negations", WorkspaceSearchTests.IgnoreRules),
         ("Lists direct children, folders first", () =>
         {
             var folder = Path.Combine(root, "Zoo");

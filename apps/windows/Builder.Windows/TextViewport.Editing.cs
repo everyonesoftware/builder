@@ -36,6 +36,11 @@ public sealed partial class TextViewport
     internal Func<IndentationContext, string?>? SuggestIndentation { get; set; }
     internal int CaretOffset => selection.Caret;
     internal void PlaceCaret(int offset) => MoveCaret(offset, extend: false);
+    internal void SelectSearchMatch(int start, int length)
+    {
+        preferredColumn = null;
+        SetSelection(new(NormalizeCaret(start), NormalizeCaret(start + length, forward: true)));
+    }
 
     private void ResetEditing()
     {

@@ -48,6 +48,10 @@ public sealed class TextDocument
 
     public int LineCount => starts.Count;
     public string Text => text;
+
+    // Do not infer identity from spelling, contents, or absent metadata.
+    public bool HasSameFileIdentity(TextDocument other) => fileIdentity is { } identity && other.fileIdentity == identity;
+
     public int GetLineStart(int line) => starts[line];
 
     public (int Line, int Column) GetPosition(int offset)

@@ -60,6 +60,7 @@ internal static class DocumentViews
                 try
                 {
                     CheckLiveExplorer(window, root);
+                    CheckSearchTabs(window, root);
                     CheckExplorerDirectoryReplacement(window, root);
                     CheckExplorerSelectionAfterDelete(window, root);
                     var menu = (MenuItem)window.FindName("FileMenu");
@@ -82,6 +83,161 @@ internal static class DocumentViews
         thread.Join();
         failure?.Throw();
     }
+
+    private static void CheckSearchTabs(MainWindow window, string root)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "search-fixture")).FullName;
+        var nested = Directory.CreateDirectory(Path.Combine(folder, "nested")).FullName;
+        var file = Path.Combine(nested, "workspace.txt");
+        File.WriteAllText(file, "first\r\n🌱 workspace watch\n");
+        var opened = window.OpenStartupPath(folder);
+        WaitFor(window, () => opened.IsCompleted);
+        opened.GetAwaiter().GetResult();
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        if (window.FindName("WorkspaceSearchButton") is not Button { Command: RoutedCommand open })
+            throw new InvalidOperationException("Workspace Search must be discoverable in the window and bound to a command.");
+        if (window.InputBindings.OfType<KeyBinding>().All(binding => binding.Command != open || binding.Key != Key.F ||
+            binding.Modifiers != (ModifierKeys.Control | ModifierKeys.Shift)))
+            throw new InvalidOperationException("Workspace Search must use Ctrl+Shift+F.");
+
+        open.Execute(null, window);
+        var first = (TabItem)tabs.SelectedItem;
+        var query = SearchControl<TextBox>(first, "SearchQuery");
+        var results = SearchControl<ListBox>(first, "SearchResults");
+        query.Text = "workspace";
+        WaitFor(window, () => results.Items.Count == 2);
+        if (!Equals(first.Header, "Search: workspace")) throw new InvalidOperationException("Search tab must show its query.");
+
+        tabs.ApplyTemplate();
+        if (tabs.Template.FindName("NewSearchTabButton", tabs) is not Button { Command: RoutedCommand create })
+            throw new InvalidOperationException("The document tab strip must provide New Search.");
+        create.Execute(null, window);
+        var second = (TabItem)tabs.SelectedItem;
+        var secondQuery = SearchControl<TextBox>(second, "SearchQuery");
+        var secondResults = SearchControl<ListBox>(second, "SearchResults");
+        if (ReferenceEquals(first, second) || secondQuery.Text.Length != 0 || !Equals(second.Header, "New Search"))
+            throw new InvalidOperationException("New Search must leave the old search alone.");
+        secondQuery.Text = "watch";
+        SearchControl<RadioButton>(second, "ContentMatches").IsChecked = true;
+        WaitFor(window, () => secondResults.Items.Count == 1);
+        tabs.SelectedItem = first;
+        if (query.Text != "workspace" || results.Items.Count != 2 || !Equals(second.Header, "Search: watch") ||
+            SearchControl<RadioButton>(first, "AllMatches").IsChecked != true)
+            throw new InvalidOperationException("Each search tab must retain independent results and query.");
+        WaitFor(window, () => query.ActualWidth > 200 && Visuals(first).OfType<TextBlock>().Any(text => text.Text == "Search: workspace") &&
+            Visuals(results).OfType<TextBlock>().Any(text => text.Inlines.OfType<Run>().Any(run => run.Text == "workspace" && run.Background is not null)));
+        if (Environment.GetEnvironmentVariable("BUILDER_SEARCH_CAPTURE") is { Length: > 0 } capture)
+        {
+            var visual = (FrameworkElement)window.Content;
+            var bitmap = new RenderTargetBitmap((int)visual.ActualWidth, (int)visual.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(visual);
+            var png = new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(bitmap));
+            using var stream = File.Create(capture);
+            png.Save(stream);
+        }
+        results.SelectedIndex = 1;
+        SearchControl<Button>(first, "OpenSearchResult").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitFor(window, () => tabs.SelectedContent is FileDocumentView { Document: not null } view &&
+            view.Viewport.CaretOffset == "first\r\n🌱 workspace".Length);
+        var source = (FileDocumentView)tabs.SelectedContent;
+        var end = source.Document!.Text.Length;
+        if (source.Viewport.ReplaceText?.Invoke(end, 0, "draft-only hit\n") != true) throw new InvalidOperationException("Could not edit search fixture.");
+        open.Execute(null, window);
+        if (!ReferenceEquals(tabs.SelectedItem, first) || results.SelectedIndex != 1 || tabs.Items.IndexOf(second) < 0)
+            throw new InvalidOperationException("Find again must return to the last search and its selected hit.");
+        try
+        {
+            query.Text = "draft-only";
+            WaitFor(window, () => results.Items.Count == 1);
+            if (File.ReadAllText(file).Contains("draft-only", StringComparison.Ordinal))
+                throw new InvalidOperationException("Search must not save the edited buffer.");
+        }
+        finally { source.Viewport.ReplaceText?.Invoke(end, "draft-only hit\n".Length, ""); }
+        // Replacing a query and closing another tab cannot publish into the surviving session.
+        query.Text = "workspace";
+        var secondClose = default(Button);
+        WaitFor(window, () => (secondClose = Visuals(second).OfType<Button>()
+            .SingleOrDefault(button => AutomationProperties.GetName(button) == "Close Search: watch")) is not null);
+        secondQuery.Text = "no-such-result";
+        secondClose!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitFor(window, () => results.Items.Count == 2 && !tabs.Items.Contains(second));
+        if (!ReferenceEquals(tabs.SelectedItem, first) || !Equals(first.Header, "Search: workspace"))
+            throw new InvalidOperationException("Closing a search must not reset the other tab.");
+        var stale = Directory.CreateDirectory(Path.Combine(folder, "stale")).FullName;
+        var outside = Directory.CreateDirectory(Path.Combine(root, "search-outside")).FullName;
+        File.WriteAllText(Path.Combine(stale, "moved.txt"), "stale fixture");
+        File.WriteAllText(Path.Combine(outside, "moved.txt"), "outside fixture");
+        SearchControl<RadioButton>(first, "FilenameMatches").IsChecked = true;
+        query.Text = "moved.txt";
+        SearchControl<Button>(first, "RefreshSearch").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitFor(window, () => results.Items.Count == 1);
+        Directory.Delete(stale, recursive: true);
+        using var junction = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/d /c mklink /J \"{stale}\" \"{outside}\"")
+            { UseShellExecute = false, CreateNoWindow = true })!;
+        if (!junction.WaitForExit(5_000) || junction.ExitCode != 0) throw new InvalidOperationException("Could not create search-scope fixture.");
+        try
+        {
+            SearchControl<Button>(first, "OpenSearchResult").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            WaitFor(window, () => !ReferenceEquals(tabs.SelectedItem, first) ||
+                SearchControl<TextBlock>(first, "SearchStatus").Text.StartsWith("Couldn’t open that result", StringComparison.Ordinal));
+            if (!ReferenceEquals(tabs.SelectedItem, first) || tabs.Items.OfType<TabItem>().Any(tab => Equals(tab.Tag, Path.Combine(stale, "moved.txt"))))
+                throw new InvalidOperationException("A stale Search result must not open a directory-redirected file.");
+        }
+        finally { Directory.Delete(stale); }
+
+        SearchControl<RadioButton>(first, "ContentMatches").IsChecked = true;
+        query.Text = " workspace ";
+        WaitFor(window, () => results.Items.Count == 1);
+        SearchControl<Button>(first, "OpenSearchResult").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitFor(window, () => tabs.SelectedContent is FileDocumentView current &&
+            current.Viewport.CaretOffset == "first\r\n🌱 workspace ".Length);
+        open.Execute(null, window);
+
+        var ignore = Path.Combine(folder, ".gitignore");
+        File.WriteAllText(ignore, "unrelated\n");
+        var ignoreTarget = Path.Combine(folder, "ignore-rule.txt");
+        File.WriteAllText(ignoreTarget, "plain fixture");
+        SearchControl<RadioButton>(first, "FilenameMatches").IsChecked = true;
+        query.Text = "ignore-rule";
+        SearchControl<Button>(first, "RefreshSearch").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitFor(window, () => results.Items.Count == 1);
+        var watched = (ExplorerFolder)typeof(MainWindow).GetField("workspaceFolder", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+        var revision = watched.SearchRevision;
+        File.WriteAllText(ignore, "ignore-rule.txt\n");
+        WaitFor(window, () => watched.SearchRevision != revision);
+        query.Text = "ignore-rule.txt";
+        WaitFor(window, () => SearchControl<TextBlock>(first, "SearchStatus").Text == "No matches.");
+        if (results.Items.Count != 0) throw new InvalidOperationException("An edited ignore file must invalidate the filename catalog.");
+        var actualPath = Path.Combine(folder, "alias-case.txt");
+        var aliasPath = Path.Combine(folder, "ALIAS-CASE.txt");
+        File.WriteAllText(actualPath, "alias fixture");
+        var openingAlias = window.OpenStartupPath(aliasPath);
+        WaitFor(window, () => openingAlias.IsCompleted && tabs.SelectedContent is FileDocumentView { Document: not null });
+        var aliasTab = (TabItem)tabs.SelectedItem;
+        var aliasView = (FileDocumentView)aliasTab.Content;
+        const string draft = " unsaved-casing-hit";
+        var originalLength = aliasView.Document!.Text.Length;
+        if (aliasView.Viewport.ReplaceText?.Invoke(originalLength, 0, draft) != true) throw new InvalidOperationException("Could not edit casing fixture.");
+        try
+        {
+            open.Execute(null, window);
+            SearchControl<RadioButton>(first, "ContentMatches").IsChecked = true;
+            query.Text = "unsaved-casing-hit";
+            SearchControl<Button>(first, "RefreshSearch").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            WaitFor(window, () => results.Items.Count == 1);
+            SearchControl<Button>(first, "OpenSearchResult").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            WaitFor(window, () => aliasView.Viewport.CaretOffset == originalLength + draft.Length);
+            if (!ReferenceEquals(tabs.SelectedItem, aliasTab) || tabs.Items.OfType<TabItem>().Any(tab => Equals(tab.Tag, actualPath)))
+                throw new InvalidOperationException("A verified casing alias must reuse the existing edited tab.");
+        }
+        finally { aliasView.Viewport.ReplaceText?.Invoke(originalLength, draft.Length, ""); }
+        Console.WriteLine("PASS Workspace Search tabs: independent query/filter/results, UTF-16 and whitespace navigation, unsaved casing aliases, independent close, stale-path rejection, and ignore refresh");
+    }
+
+    private static T SearchControl<T>(TabItem tab, string name) where T : FrameworkElement =>
+        (tab.Content as FrameworkElement)?.FindName(name) as T ??
+        throw new InvalidOperationException($"Missing search control {name}");
 
     private static void CheckSmartIndentation(MainWindow window, string root)
     {
