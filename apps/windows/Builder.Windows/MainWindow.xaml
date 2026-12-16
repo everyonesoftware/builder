@@ -121,8 +121,15 @@
                         Padding="0" Margin="6,0,0,0" Background="Transparent" BorderThickness="0"
                         AutomationProperties.Name="{Binding StringFormat='Close {0}'}"
                         Tag="{Binding RelativeSource={RelativeSource AncestorType=TabItem}}" Click="CloseDocumentTab"/>
+                <Ellipse x:Name="UnsavedDot" DockPanel.Dock="Right" Width="7" Height="7" Margin="8,0,0,0" VerticalAlignment="Center"
+                         Fill="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" Visibility="Collapsed"/>
                 <TextBlock Text="{Binding}" MaxWidth="180" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
             </DockPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Path=(AutomationProperties.ItemStatus), RelativeSource={RelativeSource AncestorType=TabItem}}" Value="Unsaved changes">
+                    <Setter TargetName="UnsavedDot" Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
         <DrawingImage x:Key="JsonBracePair">
             <DrawingImage.Drawing>
@@ -211,6 +218,8 @@
                         <local:RecentPickerMenuItem x:Name="OpenFolderItem" Header="Open Folder…" Tag="Recent folders"
                                   AutomationProperties.AutomationId="OpenFolderItem" Style="{StaticResource RecentPicker}"
                                   Command="{x:Static local:MainWindow.OpenFolderCommand}" InputGestureText="Ctrl+Shift+O"/>
+                        <MenuItem x:Name="SaveFileItem" Header="_Save" Command="ApplicationCommands.Save" InputGestureText="Ctrl+S"
+                                  AutomationProperties.AutomationId="SaveFileItem"/>
                         <Separator/>
                         <MenuItem Header="About Builder" AutomationProperties.AutomationId="AboutItem" Click="ShowAbout"/>
                         <Separator/>
@@ -219,6 +228,15 @@
                     <MenuItem x:Name="ViewMenu" Header="_View" AutomationProperties.AutomationId="ViewMenu">
                         <MenuItem x:Name="ExtensionsItem" Header="_Extensions" AutomationProperties.AutomationId="ExtensionsItem"
                                   Click="ShowExtensions"/>
+                    </MenuItem>
+                    <MenuItem Header="_Code" AutomationProperties.AutomationId="CodeMenu">
+                        <MenuItem x:Name="LoadCSharpProjectItem" AutomationProperties.AutomationId="LoadCSharpProjectItem" Header="Load C# Project or Solution…" Click="PickCSharpProject"/>
+                        <MenuItem x:Name="UnloadCSharpProjectItem" AutomationProperties.AutomationId="UnloadCSharpProjectItem" Header="Unload C# Project" Click="UnloadCSharpProject" IsEnabled="False"/>
+                        <Separator/>
+                        <MenuItem x:Name="GoToCSharpDefinitionItem" Header="Go to Definition" InputGestureText="F12" Click="GoToCSharpDefinition"/>
+                        <MenuItem x:Name="FindCSharpReferencesItem" Header="Find All References" InputGestureText="Shift+F12" Click="FindCSharpReferences"/>
+                        <MenuItem x:Name="ShowCSharpInfoItem" Header="Symbol Info" Click="ShowCSharpInfo"/>
+                        <MenuItem x:Name="ShowCSharpDiagnosticsItem" Header="C# File Diagnostics" Click="ShowCSharpDiagnostics"/>
                     </MenuItem>
                 </Menu>
             </StackPanel>
@@ -402,9 +420,54 @@
                                     </StackPanel>
                                 </DockPanel>
                             </Border>
+                            <Border BorderThickness="1" CornerRadius="6" Padding="9,12,13,12" Margin="0,7,0,0"
+                                    Background="{DynamicResource ControlFillColorDefaultBrush}"
+                                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                                <DockPanel>
+                                    <CheckBox DockPanel.Dock="Left" x:Name="CSharpExtensionEnabled" IsChecked="True"
+                                              Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
+                                              AutomationProperties.Name="Enable C#/.NET extension" AutomationProperties.AutomationId="CSharpExtensionEnabled"/>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <WrapPanel>
+                                            <TextBlock Text="C#/.NET" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                       AutomationProperties.HeadingLevel="Level2"/>
+                                            <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,2"
+                                                    Margin="6,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="Built in" FontSize="11" FontWeight="SemiBold"/>
+                                            </Border>
+                                        </WrapPanel>
+                                        <TextBlock FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0">Highlights C# and underlines syntax issues without loading or building a project. <Run FontFamily="Cascadia Mono, Consolas">.cs</Run></TextBlock>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
                             <TextBlock x:Name="ExtensionSettingsError" TextWrapping="Wrap" Margin="0,6,0,0"/>
                         </StackPanel>
                     </ScrollViewer>
+                </TabItem>
+                <TabItem x:Name="CSharpResultsTab" Header="C# Project" HeaderTemplate="{StaticResource DocumentTabHeader}"
+                         AutomationProperties.Name="C# Project Results">
+                    <DockPanel Margin="24">
+                        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+                            <TextBlock x:Name="CSharpResultsHeading" FontSize="24" FontWeight="SemiBold"
+                                       AutomationProperties.HeadingLevel="Level1" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="CSharpResultsMessage" AutomationProperties.AutomationId="CSharpResultsMessage" TextWrapping="Wrap" Margin="0,6,0,0"
+                                       AutomationProperties.LiveSetting="Polite"/>
+                            <Button x:Name="OpenCSharpResultItem" Content="Open Location" HorizontalAlignment="Left"
+                                    Margin="0,8,0,0" Click="OpenCSharpResultItemClick" IsEnabled="False"/>
+                        </StackPanel>
+                        <ListBox x:Name="CSharpResultsList" AutomationProperties.Name="C# source locations"
+                                 MouseDoubleClick="CSharpResultDoubleClick" KeyDown="CSharpResultKeyDown"
+                                 SelectionChanged="CSharpResultSelectionChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="2,3">
+                                        <TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{Binding DisplayPath}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </DockPanel>
                 </TabItem>
                 <TabItem x:Name="AboutTab" Header="About Builder" HeaderTemplate="{StaticResource DocumentTabHeader}"
                          AutomationProperties.Name="About Builder">
@@ -413,7 +476,7 @@
                         <TextBlock Text="About Builder" FontSize="28" FontWeight="SemiBold"
                                    AutomationProperties.HeadingLevel="Level1"/>
                         <TextBlock TextWrapping="Wrap" Margin="0,8,0,20" LineHeight="22" FontSize="14"
-                                   Text="Builder is a Windows-first text editor built around its own document model and text viewport. This release is read-only: browse a folder or open a standalone text file."/>
+                                   Text="Builder is a Windows-first text editor built around its own document model and text viewport. Browse a folder or open a standalone file to edit and save it."/>
                         <Grid TextBlock.FontSize="14">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="100"/>

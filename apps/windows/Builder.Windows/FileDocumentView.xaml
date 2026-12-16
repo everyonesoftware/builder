@@ -3,7 +3,13 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:Builder.Windows">
     <DockPanel>
-        <TextBlock DockPanel.Dock="Bottom" x:Name="FileStatus" Text="Read only" Margin="14,5,10,2" Opacity="0.72"/>
+        <TextBlock DockPanel.Dock="Bottom" x:Name="FileStatus" Margin="14,5,10,2" Opacity="0.72"/>
+        <DockPanel DockPanel.Dock="Bottom" x:Name="EditErrorPanel" Visibility="Collapsed" Margin="14,4,10,2">
+            <Button DockPanel.Dock="Right" Content="×" Padding="7,2" Margin="8,0,0,0" Click="DismissEditError"
+                    AutomationProperties.Name="Dismiss edit or save error" VerticalAlignment="Top"/>
+            <TextBlock x:Name="EditError" TextWrapping="Wrap" VerticalAlignment="Center"
+                       AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="EditError"/>
+        </DockPanel>
         <TextBlock DockPanel.Dock="Bottom" x:Name="LanguageStatus" Margin="14,5,10,2"
                    TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.AutomationId="LanguageStatus"/>
         <Grid>

@@ -1,0 +1,314 @@
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Threading;
+
+namespace Builder.Windows;
+
+public sealed partial class TextViewport
+{
+    private const int MaxUndoActions = 256;
+    private const int MaxUndoCharacters = 512 * 1024;
+    private readonly LinkedList<Edit> undo = new();
+    private readonly Stack<Edit> redo = new();
+    private int historyCharacters;
+    private readonly record struct Selection(int Anchor, int Caret)
+    {
+        public int Start => Math.Min(Anchor, Caret);
+        public int End => Math.Max(Anchor, Caret);
+    }
+    private sealed record Edit(int Start, string Removed, string Inserted, Selection Before, Selection After)
+    {
+        public int Cost => Removed.Length + Inserted.Length;
+    }
+
+    private Selection selection;
+    private double? preferredColumn;
+    private int graphemeLine = -1;
+    private int[] graphemes = [];
+    private bool revealAfterMeasure;
+    private DispatcherTimer? selectionDragTimer;
+
+    internal Func<int, int, string, bool>? ReplaceText { get; set; }
+    internal int CaretOffset => selection.Caret;
+    internal void PlaceCaret(int offset) => MoveCaret(offset, extend: false);
+
+    private void ResetEditing()
+    {
+        EndSelectionDrag();
+        undo.Clear();
+        redo.Clear();
+        historyCharacters = 0;
+        selection = default;
+        preferredColumn = null;
+        revealAfterMeasure = false;
+    }
+
+    private int[] Graphemes(int line)
+    {
+        if (graphemeLine != line)
+        {
+            graphemes = StringInfo.ParseCombiningCharacters(document!.GetLine(line).ToString());
+            graphemeLine = line;
+        }
+        return graphemes;
+    }
+
+    private int NormalizeCaret(int offset, bool forward = false)
+    {
+        if (document is null) return 0;
+        offset = Math.Clamp(offset, 0, document.Text.Length);
+        var (line, column) = document.GetPosition(offset);
+        var start = document.GetLineStart(line);
+        var end = start + document.GetLine(line).Length;
+        if (offset > end) return forward ? document.GetLineStart(line + 1) : end; // Inside CRLF.
+        if (offset == end || column == 0) return offset;
+        var elements = Graphemes(line);
+        var index = Array.BinarySearch(elements, column);
+        if (index >= 0) return offset;
+        index = ~index;
+        return forward ? (index == elements.Length ? end : start + elements[index]) : start + elements[index - 1];
+    }
+
+    private int Neighbor(int offset, bool forward)
+    {
+        var (line, column) = document!.GetPosition(offset);
+        var start = document.GetLineStart(line);
+        var length = document.GetLine(line).Length;
+        if (forward && column == length) return line + 1 == document.LineCount ? offset : document.GetLineStart(line + 1);
+        if (!forward && column == 0) return line == 0 ? 0 : document.GetLineStart(line - 1) + document.GetLine(line - 1).Length;
+        var elements = Graphemes(line);
+        var index = Array.BinarySearch(elements, column);
+        if (forward) return start + (index + 1 < elements.Length ? elements[index + 1] : length);
+        return start + (index < 0 ? elements[^1] : elements[index - 1]);
+    }
+
+    private void MoveCaret(int offset, bool extend, bool keepColumn = false, bool reveal = true)
+    {
+        offset = NormalizeCaret(offset);
+        if (!keepColumn) preferredColumn = null;
+        SetSelection(new(extend ? selection.Anchor : offset, offset), reveal);
+    }
+
+    private void SetSelection(Selection value, bool reveal = true)
+    {
+        selection = value;
+        if (reveal) RevealCaret();
+        RefreshEditingLayers();
+    }
+
+    private bool ApplyEdit(int start, int length, string text)
+    {
+        if (document is null || ReplaceText is not { } replace) return false;
+        if (document.Text.AsSpan(start, length).SequenceEqual(text))
+        {
+            MoveCaret(start + text.Length, extend: false);
+            return true;
+        }
+        var before = selection;
+        // Don't allocate a whole-buffer removal just to discard an oversized undo entry.
+        var removed = length + text.Length <= MaxUndoCharacters ? document.Text.Substring(start, length) : null;
+        if (!replace(start, length, text)) return false;
+        preferredColumn = null;
+        var offset = NormalizeCaret(start + text.Length, forward: true);
+        SetSelection(new(offset, offset));
+        if (removed is null)
+        {
+            undo.Clear();
+            redo.Clear();
+            historyCharacters = 0;
+            return true;
+        }
+        while (redo.TryPop(out var abandoned)) historyCharacters -= abandoned.Cost;
+        var edit = new Edit(start, removed, text, before, selection);
+        undo.AddLast(edit);
+        historyCharacters += edit.Cost;
+        while (undo.Count > MaxUndoActions || historyCharacters > MaxUndoCharacters)
+        {
+            historyCharacters -= undo.First!.Value.Cost;
+            undo.RemoveFirst();
+        }
+        return true;
+    }
+
+    private bool ReplaceSelection(string value) => ApplyEdit(selection.Start, selection.End - selection.Start, value);
+
+    private void UndoOrRedo(bool forward)
+    {
+        if (ReplaceText is not { } replace) return;
+        var edit = forward ? (redo.TryPeek(out var next) ? next : null) : undo.Last?.Value;
+        if (edit is null || !replace(edit.Start, forward ? edit.Removed.Length : edit.Inserted.Length,
+                forward ? edit.Inserted : edit.Removed)) return;
+        if (forward) { redo.Pop(); undo.AddLast(edit); }
+        else { undo.RemoveLast(); redo.Push(edit); }
+        preferredColumn = null;
+        SetSelection(forward ? edit.After : edit.Before);
+    }
+
+    private string NewLine() => document!.LineCount < 2 ? "\r\n" :
+        document.Text[document.GetLine(0).Length..document.GetLineStart(1)];
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (!e.Handled) e.Handled = HandleEditingKey(e.Key, Keyboard.Modifiers);
+    }
+
+    internal bool HandleEditingKey(Key key, ModifierKeys modifiers)
+    {
+        if (document is null || (modifiers & ~(ModifierKeys.Shift | ModifierKeys.Control)) != 0) return false;
+        var shift = modifiers.HasFlag(ModifierKeys.Shift);
+        var control = modifiers.HasFlag(ModifierKeys.Control);
+        var writable = ReplaceText is not null;
+        if (control)
+        {
+            switch (key)
+            {
+                case Key.A when !shift:
+                    preferredColumn = null;
+                    SetSelection(new(0, document.Text.Length), reveal: false);
+                    return true;
+                case Key.C when !shift: CopySelection(); return true;
+                case Key.X when !shift:
+                    if (writable && CopySelection()) ReplaceSelection("");
+                    return true;
+                case Key.V when !shift:
+                    if (writable) PasteClipboard();
+                    return true;
+                case Key.Z: UndoOrRedo(shift); return true;
+                case Key.Y when !shift: UndoOrRedo(forward: true); return true;
+                case not (Key.Home or Key.End): return false;
+            }
+        }
+        var (line, _) = document.GetPosition(CaretOffset);
+        switch (key)
+        {
+            case Key.Left:
+            case Key.Right:
+                var forward = key == Key.Right;
+                MoveCaret(!shift && selection.Start != selection.End
+                    ? (forward ? selection.End : selection.Start) : Neighbor(CaretOffset, forward), shift);
+                return true;
+            case Key.Up:
+            case Key.Down:
+                MoveCaretVertically(line, key == Key.Up ? -1 : 1, shift);
+                return true;
+            case Key.Home:
+                MoveCaret(control ? 0 : document.GetLineStart(line), shift);
+                return true;
+            case Key.End:
+                MoveCaret(control ? document.Text.Length : document.GetLineStart(line) + document.GetLine(line).Length, shift);
+                return true;
+            case Key.Back when writable:
+            case Key.Delete when writable:
+                if (selection.Start != selection.End) ReplaceSelection("");
+                else
+                {
+                    var other = Neighbor(CaretOffset, key == Key.Delete);
+                    if (other != CaretOffset) ApplyEdit(Math.Min(other, CaretOffset), Math.Abs(other - CaretOffset), "");
+                }
+                return true;
+            case Key.Enter when writable: ReplaceSelection(NewLine()); return true;
+            case Key.Tab when writable && !shift: ReplaceSelection("\t"); return true;
+            default: return false;
+        }
+    }
+
+    protected override void OnTextInput(TextCompositionEventArgs e)
+    {
+        base.OnTextInput(e);
+        if (e.Handled || document is null || ReplaceText is null || e.Text.Length == 0 ||
+            e.Text.Any(character => char.IsControl(character) && character != '\u0085')) return;
+        // Text composition, including AltGr/IME input, supplies text rather than translated key codes.
+        ReplaceSelection(e.Text);
+        e.Handled = true;
+    }
+
+    private bool CopySelection()
+    {
+        if (document is null || selection.Start == selection.End) return false;
+        try
+        {
+            Clipboard.SetText(document.Text[selection.Start..selection.End], TextDataFormat.UnicodeText);
+            return true;
+        }
+        catch (ExternalException) { return false; } // Another application can hold the clipboard open.
+    }
+
+    private void PasteClipboard()
+    {
+        try
+        {
+            if (Clipboard.ContainsText(TextDataFormat.UnicodeText))
+                ReplaceSelection(Clipboard.GetText(TextDataFormat.UnicodeText));
+        }
+        catch (ExternalException) { }
+    }
+
+    protected override void OnMouseDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseDown(e);
+        ClearHovers();
+    }
+
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonDown(e);
+        if (e.Handled || document is null || !IsEnabled || CaretAt(e.GetPosition(this)) is not { } offset) return;
+        ClearHovers();
+        Focus();
+        MoveCaret(offset, Keyboard.Modifiers.HasFlag(ModifierKeys.Shift), reveal: false);
+        CaptureMouse();
+        e.Handled = true;
+    }
+
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonUp(e);
+        if (!IsMouseCaptured) return;
+        UpdateSelectionDrag(e.GetPosition(this));
+        EndSelectionDrag();
+        e.Handled = true;
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        selectionDragTimer?.Stop();
+    }
+
+    private void EndSelectionDrag()
+    {
+        selectionDragTimer?.Stop();
+        if (IsMouseCaptured) ReleaseMouseCapture();
+    }
+
+    private void UpdateSelectionDrag(Point point)
+    {
+        if (ViewportHeight <= 0 || ViewportWidth <= gutter) return;
+        if (point.Y < 0) LineUp();
+        else if (point.Y >= ViewportHeight) LineDown();
+        if (point.X < gutter) LineLeft();
+        else if (point.X >= ViewportWidth) LineRight();
+        var bounded = new Point(Math.Clamp(point.X, gutter, ViewportWidth - 0.01), Math.Clamp(point.Y, 0, ViewportHeight - 0.01));
+        if (CaretAt(bounded) is { } offset) MoveCaret(offset, extend: true, reveal: false);
+        if (bounded == point) { selectionDragTimer?.Stop(); return; }
+        if (selectionDragTimer is null)
+        {
+            selectionDragTimer = new() { Interval = TimeSpan.FromMilliseconds(45) };
+            selectionDragTimer.Tick += (_, _) =>
+            {
+                if (IsMouseCaptured && Mouse.LeftButton == MouseButtonState.Pressed) UpdateSelectionDrag(Mouse.GetPosition(this));
+                else EndSelectionDrag();
+            };
+        }
+        selectionDragTimer.Start();
+    }
+
+    protected override void OnIsKeyboardFocusedChanged(DependencyPropertyChangedEventArgs e)
+    {
+        base.OnIsKeyboardFocusedChanged(e);
+        RefreshEditingLayers();
+    }
+}

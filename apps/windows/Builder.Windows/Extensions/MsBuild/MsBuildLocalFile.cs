@@ -16,7 +16,7 @@ internal static class MsBuildLocalFile
     internal static TextDocument ReadDefinition(string path, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        using var stream = TryOpen(path, out _) ?? throw new IOException("This MSBuild source is no longer available as a regular local file.");
+        using var stream = TryOpen(path, out _) ?? throw new IOException("This source is no longer available as a regular local file.");
         return TextDocument.Read(stream, cancellation);
     }
 

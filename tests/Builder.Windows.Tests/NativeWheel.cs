@@ -26,6 +26,15 @@ internal static class NativeWheel
             throw new InvalidOperationException("Could not bring the disposable Builder window to the foreground.");
     }
 
+    internal static void SubmitFocusedDialog(nint window)
+    {
+        if (window == 0 || GetForegroundWindow() != window)
+            throw new InvalidOperationException("The disposable picker is not in the foreground.");
+        const byte enter = 0x0D;
+        keybd_event(enter, 0, 0, 0);
+        keybd_event(enter, 0, KeyUp, 0);
+    }
+
     public static void Run(nint window, int x, int y, int delta, bool shift, Action check)
     {
         if (!GetCursorPos(out var original) || !SetCursorPos(x, y))

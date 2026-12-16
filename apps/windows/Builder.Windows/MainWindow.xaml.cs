@@ -46,10 +46,13 @@ public partial class MainWindow : Window
         InitializeExtensions(settingsDirectory);
         InitializeMarkdown(settingsDirectory);
         InitializeMsBuild(settingsDirectory);
+        InitializeCSharp(settingsDirectory);
         InitializeRecentItems(settingsDirectory);
         sessionPath = Path.Combine(settingsDirectory, "workspace.json");
         DocumentTabs.Items.Clear();
         DocumentTabs.SelectionChanged += DocumentSelectionChanged;
+        InitializeCSharpProjectCommands();
+        InitializeEditing();
         AboutVersion.Text = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
         Explorer.AddHandler(TreeViewItem.SelectedEvent, new RoutedEventHandler((_, e) =>
             selectedContainer = e.OriginalSource as TreeViewItem));
@@ -108,6 +111,7 @@ public partial class MainWindow : Window
     {
         if (e.Source != DocumentTabs) return;
         var tab = DocumentTabs.SelectedItem as TabItem;
+        RefreshCSharpProjectCommands();
         RefreshMarkdownModes();
         RefreshSharedMsBuild(tab);
         RefreshMsBuildInlayModes();
@@ -126,9 +130,14 @@ public partial class MainWindow : Window
         }, DispatcherPriority.Loaded);
     }
 
-    private void CloseDocumentTab(object sender, RoutedEventArgs e)
+    private async void CloseDocumentTab(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: TabItem tab }) RemoveDocumentTab(tab, restoreFocus: true);
+        if (sender is not Button { Tag: TabItem tab } || resolvingWindowClose || !closingDocumentTabs.Add(tab)) return;
+        try
+        {
+            if (await ConfirmCloseDocumentAsync(tab)) RemoveDocumentTab(tab, restoreFocus: true);
+        }
+        finally { closingDocumentTabs.Remove(tab); }
     }
 
     private void RemoveDocumentTab(TabItem tab, bool restoreFocus)
@@ -139,6 +148,7 @@ public partial class MainWindow : Window
         if (tab.Tag is string path) fileTabs.Remove(path);
         CancelFileOpen(tab);
         CancelAnalysis(tab);
+        CancelEditAnalysis(tab);
 
         restoreFocus &= tab.IsSelected || tab.IsKeyboardFocusWithin;
         if (tab.IsSelected && DocumentTabs.Items.Count > 1)
@@ -249,9 +259,11 @@ public partial class MainWindow : Window
         catch (Exception error) when (IsFileError(error)) { return path; }
     }
 
-    private async Task OpenFileAsync(string path, bool restoring = false, MsBuildPropertySource? definition = null, string? msBuildProject = null)
+    private async Task OpenFileAsync(string path, bool restoring = false, MsBuildPropertySource? definition = null,
+        string? msBuildProject = null, int? sourceLine = null, int? sourceColumn = null)
     {
         path = NormalizeFilePath(path);
+        var isSourceLink = definition is not null || sourceLine is not null;
         if (fileTabs.TryGetValue(path, out var existing))
         {
             if (existing.Content is FileDocumentView destination)
@@ -262,19 +274,24 @@ public partial class MainWindow : Window
                     destination.MsBuildProject = msBuildProject;
                     if (existing.IsSelected) RefreshSharedMsBuild(existing);
                 }
+                else if (sourceLine is not null)
+                {
+                    destination.DefinitionLine = sourceLine;
+                    destination.CSharpDefinitionColumn = sourceColumn;
+                }
                 else if (!restoring) destination.DefinitionOnly = false;
             }
             ActivateTab(existing);
             if (pendingFiles.TryGetValue(existing, out var pending))
             {
-                if (!restoring && definition is null) pending.Restoring = false;
+                if (!restoring && !isSourceLink) pending.Restoring = false;
             }
             else if (existing.Content is FileDocumentView { LoadFailed: true } failedView)
-                await LoadFileAsync(path, existing, failedView, restoring, definition is not null);
+                await LoadFileAsync(path, existing, failedView, restoring, isSourceLink);
             else if (existing.Content is FileDocumentView { Document: not null } loadedView)
             {
                 loadedView.RevealDefinition();
-                if (!restoring && definition is null) RememberRecent(path, folder: false);
+                if (!restoring && !isSourceLink) RememberRecent(path, folder: false);
                 if (loadedView.LanguageFailed) AnalyzeJson(path, existing, loadedView);
             }
             return;
@@ -282,8 +299,9 @@ public partial class MainWindow : Window
 
         var fileName = Path.GetFileName(path);
         if (string.IsNullOrEmpty(fileName)) fileName = path;
-        var view = new FileDocumentView { DefinitionLine = definition?.Line, MsBuildProject = msBuildProject,
-            DefinitionOnly = definition is not null };
+        var view = new FileDocumentView { DefinitionLine = definition?.Line ?? sourceLine, MsBuildProject = msBuildProject,
+            DefinitionOnly = isSourceLink, CSharpDefinitionColumn = sourceColumn };
+        ConfigureCSharpSource(path, view);
         view.Viewport.DocumentationRequested += uri => OpenInBrowser(uri.AbsoluteUri);
         view.Viewport.DefinitionRequested += async (source, project) =>
             await OpenFileAsync(source.Path, definition: source, msBuildProject: project);
@@ -295,7 +313,7 @@ public partial class MainWindow : Window
         AutomationProperties.SetName(tab, fileName);
         fileTabs.Add(path, tab);
         ActivateTab(tab);
-        await LoadFileAsync(path, tab, view, restoring, definition is not null);
+        await LoadFileAsync(path, tab, view, restoring, isSourceLink);
     }
 
     private async Task LoadFileAsync(string path, TabItem tab, FileDocumentView view, bool restoring, bool sourceLink)
@@ -311,11 +329,14 @@ public partial class MainWindow : Window
             if (!token.IsCancellationRequested)
             {
                 view.ShowResult(document, null);
+                EnableDocumentEditing(path, tab, view);
+                if (tab.IsSelected) RefreshCSharpProjectCommands();
                 view.RevealDefinition();
                 if (!request.Restoring && !view.DefinitionOnly) RememberRecent(path, folder: false);
                 AnalyzeJson(path, tab, view);
                 AnalyzeMarkdown(path, tab, view);
                 AnalyzeMsBuild(path, tab, view);
+                AnalyzeCSharp(path, tab, view);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -361,6 +382,8 @@ public partial class MainWindow : Window
     {
         SaveWorkspace();
         StopExtensions();
+        foreach (var tab in pendingEditAnalysis.Keys.ToArray()) CancelEditAnalysis(tab);
+        ReleaseCSharpProject();
         workspaceFolder?.Dispose();
         workspaceFolder = null;
         foreach (var tab in pendingFiles.Keys.ToArray()) CancelFileOpen(tab);

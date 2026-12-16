@@ -7,9 +7,14 @@ if (args is ["--extension-host", var fixture])
     ExtensionChecks.HoldWorker(fixture);
     return;
 }
+if (args is ["--editing-host", var settings, var source])
+{
+    NativeEditing.Host(settings, source);
+    return;
+}
 
-if (args.Length != 1 && !(args.Length == 2 && args[1] == "--installed-smoke"))
-    throw new ArgumentException("Pass the path to Builder.exe [--installed-smoke] or --render-only.");
+if (args.Length != 1 && !(args.Length == 2 && args[1] is "--installed-smoke" or "--project-smoke"))
+    throw new ArgumentException("Pass the path to Builder.exe [--installed-smoke|--project-smoke] or --render-only.");
 var root = Directory.CreateTempSubdirectory("builder-ui-").FullName;
 try
 {
@@ -18,12 +23,34 @@ try
         DocumentViews.Check(root);
         return;
     }
+    if (args[0] == "--csharp-project")
+    {
+        CheckCSharpProject(root);
+        return;
+    }
+    if (args is [var app, "--project-smoke"])
+    {
+        CheckCSharpProjectConsent(Path.GetFullPath(app), root);
+        return;
+    }
+    if (args[0] == "--editing-smoke")
+    {
+        NativeEditing.Check(root);
+        return;
+    }
+    if (args[0] == "--viewport-editing")
+    {
+        ViewportEditing.Check(root);
+        return;
+    }
     var installedSmoke = args.Length == 2;
     if (!installedSmoke)
     {
         ReleaseChecks.Run();
         ExtensionChecks.Run(root);
+        CheckCSharpProject(root);
         ViewportRendering.Check(root);
+        ViewportEditing.Check(root);
         DocumentViews.Check(root);
         if (args[0] == "--render-only") return;
     }
@@ -263,6 +290,52 @@ static void InvokeListItem(AutomationElement dialog, string name)
         .FirstOrDefault(element => element.Current.Name == name || Path.GetFileNameWithoutExtension(element.Current.Name) == name),
         $"native picker item {name}");
     ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+}
+
+static void CheckCSharpProject(string root)
+{
+    CSharpProjectChecks.Check(root);
+    Console.WriteLine("PASS C# project and solution semantics, exact overload navigation and references, info, and diagnostics");
+}
+
+static void CheckCSharpProjectConsent(string executable, string root)
+{
+    var (entry, _, _) = CSharpProjectChecks.CreateFixture(Path.Combine(root, "native-project"));
+    var source = File.ReadAllText(entry);
+    const string load = "Load C# Project or Solution";
+    const string trust = "Trust C# Project or Solution";
+    CheckApp(executable, entry, window =>
+    {
+        WaitFor(() => ViewerText(window) == source ? window : null, "the C# project open as inert text");
+        Check(!FindMenuItem(window, "UnloadCSharpProjectItem", "CodeMenu").Current.IsEnabled, "Opening a project as text must not load it");
+        Answer(false);
+        Check(!FindMenuItem(window, "UnloadCSharpProjectItem", "CodeMenu").Current.IsEnabled, "Declining trust must not load the project");
+        Answer(true);
+        WaitFor(() => Find(window, AutomationElement.AutomationIdProperty, "CSharpResultsMessage") is { } status &&
+            status.Current.Name.StartsWith("Loaded Consumer.csproj", StringComparison.Ordinal) ? status : null,
+            "the approved project to load through the published BuildHost", TimeSpan.FromSeconds(30));
+
+        void Answer(bool yes)
+        {
+            var launch = Task.Run(() => InvokeMenuItem(window, "LoadCSharpProjectItem", "CodeMenu"));
+            var dialog = WaitFor(() => Find(window, AutomationElement.NameProperty, load), load);
+            var field = WaitFor(() => dialog.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit)).Cast<AutomationElement>()
+                .FirstOrDefault(element => element.Current.Name.StartsWith("File name", StringComparison.Ordinal) &&
+                    element.TryGetCurrentPattern(ValuePattern.Pattern, out _)), "project picker file name");
+            field.SetFocus();
+            ((ValuePattern)field.GetCurrentPattern(ValuePattern.Pattern)).SetValue(entry);
+            NativeWheel.SubmitFocusedDialog(dialog.Current.NativeWindowHandle);
+            var confirmation = WaitFor(() => Find(window, AutomationElement.NameProperty, trust) ??
+                AutomationElement.RootElement.FindFirst(TreeScope.Children, new AndCondition(
+                    new PropertyCondition(AutomationElement.NameProperty, trust),
+                    new PropertyCondition(AutomationElement.ProcessIdProperty, window.Current.ProcessId))), trust);
+            var reply = WaitFor(() => Find(confirmation, AutomationElement.AutomationIdProperty, yes ? "6" : "7"), "trust decision");
+            ((InvokePattern)reply.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+            launch.GetAwaiter().GetResult();
+        }
+    }, requireGracefulExit: true);
+    Console.WriteLine("PASS native C# project picker, inert project viewing, trust rejection and approved loading in the published app");
 }
 
 static void CheckApp(string executable, string? path, Action<AutomationElement> test, bool requireGracefulExit = false, bool expectMenuExit = false)

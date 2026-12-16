@@ -7,16 +7,24 @@ public sealed class TextDocument
     private const int MaxBytes = 8 * 1024 * 1024;
     private const int MaxLineLength = 32_768;
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
-    private static readonly Encoding Utf16Le = new UnicodeEncoding(false, false, true);
-    private static readonly Encoding Utf16Be = new UnicodeEncoding(true, false, true);
-    private static readonly Encoding Utf32Le = new UTF32Encoding(false, false, true);
-    private static readonly Encoding Utf32Be = new UTF32Encoding(true, false, true);
+    private static readonly Encoding Utf8Bom = new UTF8Encoding(true, true);
+    private static readonly Encoding Utf16Le = new UnicodeEncoding(false, true, true);
+    private static readonly Encoding Utf16Be = new UnicodeEncoding(true, true, true);
+    private static readonly Encoding Utf32Le = new UTF32Encoding(false, true, true);
+    private static readonly Encoding Utf32Be = new UTF32Encoding(true, true, true);
     private readonly string text;
+    private readonly Encoding encoding;
+    private readonly int bomLength;
+    private readonly DocumentSave.FileIdentity? fileIdentity;
     private readonly List<int> starts = [0];
 
-    private TextDocument(string text, CancellationToken cancellation)
+    private TextDocument(string text, Encoding encoding, int bomLength, DocumentSave.FileIdentity? fileIdentity,
+        CancellationToken cancellation)
     {
         this.text = text;
+        this.encoding = encoding;
+        this.bomLength = bomLength;
+        this.fileIdentity = fileIdentity;
         for (var index = 0; index < text.Length; index++)
         {
             if ((index & 0x3fff) == 0) cancellation.ThrowIfCancellationRequested();
@@ -70,6 +78,7 @@ public sealed class TextDocument
     public static TextDocument Read(FileStream stream, CancellationToken cancellation = default)
     {
         cancellation.ThrowIfCancellationRequested();
+        var identity = OperatingSystem.IsWindows() ? DocumentSave.Identify(stream.SafeFileHandle) : null;
         var length = stream.Length;
         if (length > MaxBytes) throw new InvalidDataException("This file exceeds the 8 MiB viewing limit.");
         var bytes = new byte[(int)length];
@@ -85,7 +94,7 @@ public sealed class TextDocument
         try
         {
             var (encoding, bomLength) = DetectEncoding(bytes);
-            return new(encoding.GetString(bytes.AsSpan(bomLength)), cancellation);
+            return new(encoding.GetString(bytes.AsSpan(bomLength)), encoding, bomLength, identity, cancellation);
         }
         catch (DecoderFallbackException error)
         {
@@ -93,13 +102,54 @@ public sealed class TextDocument
         }
     }
 
+    public TextDocument WithText(string value)
+    {
+        if (value == text) return this;
+        try
+        {
+            if (value.Length > MaxBytes || encoding.GetByteCount(value) + bomLength > MaxBytes)
+                throw new InvalidDataException("The edit would exceed the 8 MiB text limit.");
+            if (bomLength == 0 && value.Length > 0 && value[0] == '\uFEFF')
+                throw new InvalidDataException("A leading byte-order mark can't be inserted into a file without a BOM.");
+        }
+        catch (EncoderFallbackException error)
+        {
+            throw new InvalidDataException("The edit contains invalid Unicode text.", error);
+        }
+        return new(value, encoding, bomLength, fileIdentity, CancellationToken.None);
+    }
+
+    public void SaveReplacing(string path, TextDocument original)
+        => SaveReplacing(path, original, null);
+
+    internal void SaveReplacing(string path, TextDocument original, Action<SaveStage, string>? observe,
+        string? recoveryDirectory = null)
+    {
+        if (!OperatingSystem.IsWindows()) throw new IOException("Builder only supports saving on Windows.");
+        if (Matches(original)) return;
+        if (original.fileIdentity is not { } identity)
+            throw new IOException("Builder could not verify the identity of the file originally opened. Your edits were not saved.");
+        DocumentSave.Write(path, identity, original.Encode(), Encode(), observe, recoveryDirectory);
+    }
+
+    private byte[] Encode()
+    {
+        var bytes = new byte[bomLength + encoding.GetByteCount(text)];
+        if (bomLength != 0) encoding.Preamble.CopyTo(bytes);
+        encoding.GetBytes(text.AsSpan(), bytes.AsSpan(bomLength));
+        return bytes;
+    }
+
+    private bool Matches(TextDocument other) =>
+        encoding.CodePage == other.encoding.CodePage && bomLength == other.bomLength && text == other.text;
+
     private static (Encoding Encoding, int BomLength) DetectEncoding(ReadOnlySpan<byte> bytes) => bytes switch
     {
         [0xff, 0xfe, 0, 0, ..] => (Utf32Le, 4),
         [0, 0, 0xfe, 0xff, ..] => (Utf32Be, 4),
         [0xff, 0xfe, ..] => (Utf16Le, 2),
         [0xfe, 0xff, ..] => (Utf16Be, 2),
-        [0xef, 0xbb, 0xbf, ..] => (Utf8, 3),
+        [0xef, 0xbb, 0xbf, ..] => (Utf8Bom, 3),
         _ => (Utf8, 0),
     };
 }

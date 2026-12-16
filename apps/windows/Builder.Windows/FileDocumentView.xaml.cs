@@ -14,8 +14,13 @@ public partial class FileDocumentView : UserControl
     internal bool LoadFailed { get; private set; }
     internal bool LanguageFailed { get; private set; }
     internal TextDocument? Document { get; private set; }
+    internal TextDocument? SavedDocument { get; set; }
+    internal Task<bool>? PendingSave { get; set; }
+    internal bool IsDirty => Document is { } current && SavedDocument is { } saved && current.Text != saved.Text;
     internal string? MsBuildProject { get; set; }
     internal int? DefinitionLine { get; set; }
+    internal int? CSharpDefinitionColumn { get; set; }
+    internal int CSharpOffset { get => Viewport.CaretOffset; set => Viewport.PlaceCaret(value); }
     internal bool DefinitionOnly { get; set; }
     private MsBuildInlay[] msBuildInlays = [];
     internal bool HasMsBuildInlays => msBuildInlays.Length != 0;
@@ -33,9 +38,10 @@ public partial class FileDocumentView : UserControl
     internal void ShowResult(TextDocument? document, string? message)
     {
         Document = document;
+        SavedDocument = document;
         LoadFailed = document is null;
         Viewport.ShowDocument(document);
-        FileStatus.Text = document is null ? "Read only" : $"{document.LineCount:N0} lines  ·  Read only";
+        RefreshFileStatus();
         Message.Text = message ?? "";
         Message.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -68,6 +74,14 @@ public partial class FileDocumentView : UserControl
         Viewport.ShowInlays(MsBuildInlaysVisible ? msBuildInlays : []);
     }
 
+    internal void ShowCSharp(CSharpAnalysis? analysis, string? status = null)
+    {
+        Viewport.ShowHighlights(analysis?.Highlights ?? []);
+        Viewport.ShowWarnings(analysis?.Diagnostics ?? []);
+        LanguageStatus.Text = status ?? "";
+        LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     internal void SetMsBuildInlayVisibility(bool visible)
     {
         if (visible == MsBuildInlaysVisible) return;
@@ -79,8 +93,55 @@ public partial class FileDocumentView : UserControl
     {
         if (Document is null || DefinitionLine is not { } line) return;
         DefinitionLine = null;
-        Viewport.RevealLine(SourceScroll, line);
+        if (CSharpDefinitionColumn is { } column)
+        {
+            CSharpDefinitionColumn = null;
+            var offset = line >= 1 && line <= Document.LineCount && column > 0 && column <= Document.GetLine(line - 1).Length
+                ? Document.GetLineStart(line - 1) + column - 1 : (int?)null;
+            if (offset is { } caret) Viewport.PlaceCaret(caret);
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                if (!IsVisible) return;
+                Viewport.RevealLine(SourceScroll, line);
+                if (offset is { } position) Viewport.PlaceCaret(position);
+                Viewport.Focus();
+            }, System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+        else Viewport.RevealLine(SourceScroll, line);
     }
+
+    internal void SetCSharpProjectStatus(string? status)
+    {
+        projectStatus = status;
+        RefreshFileStatus();
+    }
+
+    private string? projectStatus;
+
+    internal void RefreshFileStatus()
+    {
+        var state = PendingSave is not null ? "Saving…" : IsDirty ? "Unsaved changes" : null;
+        FileStatus.Text = Document is not { } document ? "" : string.Join("  ·  ",
+            new[] { $"{document.LineCount:N0} lines", state, projectStatus }.OfType<string>());
+    }
+
+    internal void ShowEditedDocument(TextDocument document)
+    {
+        Document = document;
+        msBuildInlays = [];
+        LanguageFailed = false;
+        LanguageStatus.Text = "";
+        LanguageStatus.Visibility = Visibility.Collapsed;
+        Viewport.ShowEditedDocument(document);
+    }
+
+    internal void ShowEditError(string? error)
+    {
+        EditError.Text = error ?? "";
+        EditErrorPanel.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void DismissEditError(object sender, RoutedEventArgs e) => ShowEditError(null);
 
     internal void SetMarkdownMode(MarkdownViewMode mode)
     {

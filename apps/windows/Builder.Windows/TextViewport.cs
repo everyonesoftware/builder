@@ -26,9 +26,10 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
     private TextDocument? document;
     private HighlightSpan[] highlights = [];
     private HighlightSpan[] warningSpans = [];
-    private MarkdownWarning[] warnings = [];
+    private SourceDiagnostic[] warnings = [];
     private readonly DispatcherTimer warningHoverTimer;
     private readonly ToolTip warningTooltip;
+    private int? hoveredWarning;
     private DocumentationSpan[] documentation = [];
     private HighlightSpan[] documentationSpans = [];
     private DocumentationHover? documentationHover;
@@ -45,7 +46,8 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
     }
     private readonly List<PaintRow> rows = [];
     private sealed record PaintRow(FormattedText? Number, FormattedText[] Fragments, double Width,
-        List<AnnotationRange>? Warnings, List<AnnotationRange>? Documentation, MsBuildInlay? Hint = null);
+        List<AnnotationRange>? Warnings, List<AnnotationRange>? Documentation, MsBuildInlay? Hint = null,
+        int SourceLine = -1, int[]? Tabs = null);
     private readonly record struct AnnotationRange(double Left, double Right, int Index);
     private int firstRow = -1;
     private double dpi;
@@ -56,6 +58,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
     public TextViewport()
     {
         ClipToBounds = true;
+        Focusable = true;
         warningTooltip = new ToolTip { Placement = PlacementMode.MousePoint, PlacementTarget = this, IsHitTestVisible = false };
         warningHoverTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         warningHoverTimer.Tick += (_, _) =>
@@ -63,13 +66,36 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
             warningHoverTimer.Stop();
             if (IsVisible && IsMouseOver && warningTooltip.Content is not null) warningTooltip.IsOpen = true;
         };
-        IsVisibleChanged += (_, _) => { if (!IsVisible) ClearHovers(); };
-        Unloaded += (_, _) => ClearHovers();
+        IsVisibleChanged += (_, _) => { if (!IsVisible) { EndSelectionDrag(); ClearHovers(); } };
+        Unloaded += (_, _) => { EndSelectionDrag(); ClearHovers(); };
     }
 
     internal void ShowDocument(TextDocument? value)
     {
+        ResetEditing();
+        HorizontalOffset = VerticalOffset = contentWidth = 0;
+        SetDisplayedDocument(value);
+        ScrollOwner?.ScrollToTop();
+        ScrollOwner?.ScrollToHorizontalOffset(0);
+    }
+
+    internal void ShowEditedDocument(TextDocument value)
+    {
+        // Keep the current viewport coordinates while dropping geometry for the superseded source.
+        contentWidth = HorizontalOffset == 0 ? 0 : Math.Max(0, HorizontalOffset + ViewportWidth - gutter - 2 * Inset);
+        if (inlays.Length != 0)
+        {
+            var row = (int)(VerticalOffset / RowHeight);
+            VerticalOffset -= inlays.Count(entry => entry.VisualIndex < row) * RowHeight;
+        }
+        VerticalOffset = Math.Min(VerticalOffset, Math.Max(0, value.LineCount * RowHeight - ViewportHeight));
+        SetDisplayedDocument(value);
+    }
+
+    private void SetDisplayedDocument(TextDocument? value)
+    {
         document = value;
+        graphemeLine = -1;
         highlights = [];
         warnings = [];
         warningSpans = [];
@@ -77,11 +103,8 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
         documentationSpans = [];
         inlays = [];
         ClearHovers();
-        HorizontalOffset = VerticalOffset = contentWidth = 0;
         firstRow = -1;
         rows.Clear();
-        ScrollOwner?.ScrollToTop();
-        ScrollOwner?.ScrollToHorizontalOffset(0);
         ScrollOwner?.InvalidateScrollInfo();
         InvalidateMeasure();
         InvalidateVisual();
@@ -96,7 +119,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
         InvalidateVisual();
     }
 
-    internal void ShowWarnings(MarkdownWarning[] value)
+    internal void ShowWarnings(SourceDiagnostic[] value)
     {
         warnings = value;
         warningSpans = value.Select((warning, index) => new HighlightSpan(warning.Start, warning.Length, index)).ToArray();
@@ -130,6 +153,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
         VerticalOffset = Math.Min(VerticalOffset, Math.Max(0, ExtentHeight - ViewportHeight));
         PrepareRows();
         HorizontalOffset = Math.Min(HorizontalOffset, Math.Max(0, ExtentWidth - ViewportWidth));
+        if (revealAfterMeasure && ViewportHeight > 0 && ViewportWidth > 0) RevealCaret();
         ScrollOwner?.InvalidateScrollInfo();
         return new Size(ViewportWidth, ViewportHeight);
     }
@@ -139,6 +163,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
         drawing.DrawRectangle(Brushes.Transparent, null, new Rect(RenderSize));
         PrepareRows();
         if (rows.Count == 0) return;
+        RefreshEditingLayers();
         var top = firstRow * RowHeight - VerticalOffset + 2;
         drawing.PushOpacity(0.55);
         foreach (var row in rows)
@@ -150,6 +175,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
 
         top = firstRow * RowHeight - VerticalOffset + 2;
         drawing.PushClip(new RectangleGeometry(new Rect(gutter, 0, Math.Max(0, ActualWidth - gutter), ActualHeight)));
+        drawing.DrawDrawing(selectionLayer);
         foreach (var row in rows)
         {
             var origin = gutter + Inset - HorizontalOffset;
@@ -171,6 +197,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
             if (row.Warnings is { } marks) DrawWarnings(drawing, marks, origin, top + RowHeight - 5);
             top += RowHeight;
         }
+        drawing.DrawDrawing(caretLayer);
         drawing.Pop();
     }
 
@@ -200,12 +227,23 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
     {
         base.OnMouseMove(e);
         var point = e.GetPosition(this);
+        if (IsMouseCaptured)
+        {
+            UpdateSelectionDrag(point);
+            return;
+        }
         if (documentation.Length != 0 || inlays.Length != 0) documentationHover?.Move(point);
-        var warning = WarningAt(point);
-        if (Equals(warningTooltip.Content, warning)) return;
+        UpdateWarningHover(point);
+    }
+
+    internal void UpdateWarningHover(Point point)
+    {
+        var index = AnnotationAt(point, forDocumentation: false);
+        if (index == hoveredWarning) return;
         ClearWarningHover();
-        if (warning is null) return;
-        warningTooltip.Content = warning;
+        if (index is not { } warning) return;
+        hoveredWarning = warning;
+        warningTooltip.Content = warnings[warning].Message;
         warningHoverTimer.Start();
     }
 
@@ -216,12 +254,6 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
         ClearWarningHover();
     }
 
-    protected override void OnMouseDown(MouseButtonEventArgs e)
-    {
-        base.OnMouseDown(e);
-        documentationHover?.Clear();
-    }
-
     private void ClearHovers()
     {
         ClearWarningHover();
@@ -230,6 +262,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
 
     private void ClearWarningHover()
     {
+        hoveredWarning = null;
         warningHoverTimer.Stop();
         warningTooltip.IsOpen = false;
         warningTooltip.Content = null;
@@ -289,6 +322,10 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
         var number = Format((index + 1).ToString(CultureInfo.InvariantCulture));
         var source = document!.GetLine(index).ToString();
         var text = source.Replace("\t", "    ");
+        List<int>? tabs = null;
+        for (var tab = source.IndexOf('\t'); tab >= 0; tab = source.IndexOf('\t', tab + 1))
+            (tabs ??= []).Add(tab);
+        var tabColumns = tabs?.ToArray();
         var lineStart = document.GetLineStart(index);
         var styles = SystemParameters.HighContrast ? null : RowHighlights(highlights, lineStart, source, text.Length != source.Length);
         var flags = RowHighlights(warningSpans, lineStart, source, text.Length != source.Length);
@@ -296,11 +333,12 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
         List<AnnotationRange>? warningRanges = flags is null ? null : [];
         List<AnnotationRange>? documentationRanges = docs is null ? null : [];
         var width = 0d;
-        if (text.Length == 0) return new(number, [], 0, null, null);
+        if (text.Length == 0) return new(number, [], 0, null, null, SourceLine: index);
         if (text.Length <= FragmentLength)
         {
             var fragment = FormatFragment(0, text.Length);
-            return new(number, [fragment], fragment.WidthIncludingTrailingWhitespace, warningRanges, documentationRanges);
+            return new(number, [fragment], fragment.WidthIncludingTrailingWhitespace, warningRanges, documentationRanges,
+                SourceLine: index, Tabs: tabColumns);
         }
 
         var fragments = new List<FormattedText>();
@@ -326,7 +364,8 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
             width += fragment.WidthIncludingTrailingWhitespace;
             start = end;
         }
-        return new(number, fragments.ToArray(), width, warningRanges, documentationRanges);
+        return new(number, fragments.ToArray(), width, warningRanges, documentationRanges,
+            SourceLine: index, Tabs: tabColumns);
 
         FormattedText FormatFragment(int start, int end)
         {
@@ -463,8 +502,14 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
         protected override string GetClassNameCore() => nameof(TextViewport);
         protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Edit;
         public override object? GetPattern(PatternInterface patternInterface) => patternInterface == PatternInterface.Value ? this : base.GetPattern(patternInterface);
-        public bool IsReadOnly => true;
+        public bool IsReadOnly => owner.document is null || owner.ReplaceText is null;
         public string Value => owner.document?.Text ?? "";
-        public void SetValue(string value) => throw new InvalidOperationException("The document is read-only.");
+        public void SetValue(string value)
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            if (IsReadOnly) throw new InvalidOperationException("The document is read-only.");
+            if (!owner.IsEnabled) throw new ElementNotEnabledException();
+            if (!owner.ApplyEdit(0, Value.Length, value)) throw new InvalidOperationException("The text was rejected.");
+        }
     }
 }

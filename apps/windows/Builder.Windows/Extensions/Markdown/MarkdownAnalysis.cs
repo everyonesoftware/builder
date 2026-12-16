@@ -10,9 +10,7 @@ using Markdig.Syntax.Inlines;
 
 namespace Builder.Windows.Extensions;
 
-internal readonly record struct MarkdownWarning(int Start, int Length, string Message);
-
-internal sealed record MarkdownAnalysis(HighlightSpan[] Highlights, MarkdownWarning[] Warnings, XElement? Preview)
+internal sealed record MarkdownAnalysis(HighlightSpan[] Highlights, SourceDiagnostic[] Warnings, XElement? Preview)
 {
     private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
         .DisableHtml().UsePipeTables(new PipeTableOptions { UseGfmRules = true }).UseTaskLists().UseAutoLinks().UseEmphasisExtras(Markdig.Extensions.EmphasisExtras.EmphasisExtraOptions.Strikethrough)
@@ -26,7 +24,7 @@ internal sealed record MarkdownAnalysis(HighlightSpan[] Highlights, MarkdownWarn
         cancellation.ThrowIfCancellationRequested();
         var document = Markdig.Markdown.Parse(text, Pipeline);
         List<HighlightSpan> tokens = [];
-        List<MarkdownWarning> warnings = [];
+        List<SourceDiagnostic> warnings = [];
         foreach (var item in document.Descendants())
         {
             cancellation.ThrowIfCancellationRequested();

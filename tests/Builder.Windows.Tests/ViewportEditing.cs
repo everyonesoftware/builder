@@ -1,0 +1,156 @@
+using System.IO;
+using System.Runtime.ExceptionServices;
+using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Builder.Core;
+using Builder.Windows;
+using Builder.Windows.Extensions;
+
+internal static class ViewportEditing
+{
+    internal static void Check(string root)
+    {
+        ExceptionDispatchInfo? failure = null;
+        var thread = new Thread(() =>
+        {
+            try { CheckViewport(root); }
+            catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        failure?.Throw();
+    }
+
+    private static void CheckViewport(string root)
+    {
+        const string original = "a\t👩‍💻e\u0301\r\nsecond\nthird";
+        var path = Path.Combine(root, "viewport-editing.txt");
+        File.WriteAllText(path, original);
+        var document = TextDocument.Open(path);
+        var viewport = new TextViewport();
+        viewport.ShowDocument(document);
+        Layout();
+        var peer = UIElementAutomationPeer.CreatePeerForElement(viewport)!;
+        var value = (IValueProvider)peer.GetPattern(PatternInterface.Value);
+        Require(value.IsReadOnly && value.Value == document.Text && viewport.Focusable,
+            "A read-only document must still accept keyboard focus for source selection and copying.");
+        var hits = Enumerable.Range(25, 155).Select(x => viewport.CaretAt(new Point(x, 8))).Distinct().ToArray();
+        Require(hits.SequenceEqual(new int?[] { 0, 1, 2, 7, 9 }),
+            $"The rendered tab and joined clusters must hit only source boundaries, got {string.Join(',', hits)}.");
+
+        viewport.PlaceCaret(2);
+        var before = Render();
+        Press(Key.Right, ModifierKeys.Shift);
+        Require(viewport.CaretOffset == 7, "Selection must advance across a complete joined emoji.");
+        var selected = Render();
+        var rowBytes = 200 * 22 * 4;
+        Require(!selected.AsSpan(25 * 4, rowBytes - 25 * 4).SequenceEqual(before.AsSpan(25 * 4, rowBytes - 25 * 4)) &&
+            selected.AsSpan(rowBytes).SequenceEqual(before.AsSpan(rowBytes)),
+            "A read-only selection must paint on its source row without affecting unrelated rows.");
+        Press(Key.Right);
+        Press(Key.Right);
+        Require(viewport.CaretOffset == 9, "A combining mark must stay attached during navigation.");
+        Press(Key.Right);
+        Require(viewport.CaretOffset == 11, "A CRLF must be traversed as one unit.");
+
+        var allowChange = true;
+        viewport.ReplaceText = (start, length, text) =>
+        {
+            if (!allowChange) return false;
+            document = document.WithText(document.Text.Remove(start, length).Insert(start, text));
+            viewport.ShowEditedDocument(document);
+            return true;
+        };
+        Require(!value.IsReadOnly, "The established accessible Value pattern must reflect writeability.");
+        Press(Key.Back);
+        Require(value.Value == original.Remove(9, 2) && viewport.CaretOffset == 9, "Backspace must remove a complete CRLF.");
+        allowChange = false;
+        Press(Key.Z, ModifierKeys.Control);
+        Require(value.Value == original.Remove(9, 2) && viewport.CaretOffset == 9, "Rejected undo must not change text or caret.");
+        allowChange = true;
+        Press(Key.Z, ModifierKeys.Control);
+        Require(value.Value == original && viewport.CaretOffset == 11, "Undo must restore the source and caret.");
+        Press(Key.Y, ModifierKeys.Control);
+        Require(value.Value == original.Remove(9, 2), "Redo must reapply only the undone edit.");
+        Press(Key.Z, ModifierKeys.Control);
+        Press(Key.Enter);
+        Require(value.Value == original.Insert(11, "\r\n"), "Enter must use the first original line ending.");
+        viewport.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+            new TextComposition(InputManager.Current, viewport, "λ")) { RoutedEvent = TextCompositionManager.TextInputEvent });
+        Require(value.Value == original.Insert(11, "\r\nλ"), "A routed text composition must insert at the caret.");
+        Press(Key.Home, ModifierKeys.Control);
+        Press(Key.Tab);
+        Require(value.Value.StartsWith("\ta\t", StringComparison.Ordinal), "Tab must insert one raw tab.");
+        value.SetValue(original);
+        Require(value.Value == original, "Accessible replacement must use the same writable source path.");
+
+        viewport.ShowDocument(document);
+        Press(Key.Z, ModifierKeys.Control);
+        Require(value.Value == original && viewport.CaretOffset == 0, "Opening a document must discard the old caret and edit history.");
+        viewport.ShowInlays([new(0, false, "<Import />", new("Inlay", "Synthetic row", new Uri("https://example.com/")))]);
+        Layout();
+        Require(viewport.CaretAt(new Point(50, 28)) is null && viewport.CaretAt(new Point(42, 50)) == 11,
+            "The inlay row must not supply a caret; the next visual row must map to the next source line.");
+        Require(viewport.DocumentationAt(new Point(58, 28)) is not null, "Synthetic row documentation must still work.");
+        Press(Key.Down);
+        Require(viewport.CaretOffset == 11, "Vertical movement must skip an inlay row.");
+        Press(Key.Delete);
+        Layout();
+        Require(viewport.CaretAt(new Point(42, 28)) == 11 && viewport.DocumentationAt(new Point(58, 28)) is null,
+            "An accepted edit must clear stale inlay paint and hit geometry.");
+
+        document = document.WithText(new string('x', 32_768) + string.Concat(Enumerable.Repeat("\na", 20)));
+        viewport.ShowDocument(document);
+        Layout();
+        Press(Key.End);
+        Require(viewport.CaretOffset == 32_768 && viewport.HorizontalOffset > 100_000 &&
+            viewport.CaretAt(new Point(190, 9)) == 32_768, "Reveal and hit-test must reach the tail of the longest supported line.");
+        Press(Key.End, ModifierKeys.Control);
+        Require(viewport.CaretOffset == document.Text.Length && viewport.VerticalOffset > 0 && viewport.HorizontalOffset == 0,
+            "Document End must scroll the caret into view on both axes.");
+
+        var scroll = viewport.VerticalOffset;
+        Press(Key.Tab);
+        Require(viewport.VerticalOffset == scroll, "An edit whose caret remains visible must not reset scrolling.");
+        Press(Key.A, ModifierKeys.Control);
+        Press(Key.Delete);
+        Require(value.Value.Length == 0, "Select All must include the whole source, not only visible fragments.");
+        Press(Key.Enter);
+        Require(value.Value == "\r\n", "A document without any line ending must use CRLF on Enter.");
+        Press(Key.Z, ModifierKeys.Control);
+        Press(Key.Z, ModifierKeys.Control);
+        Require(value.Value.EndsWith("\na\t", StringComparison.Ordinal) && viewport.CaretOffset == value.Value.Length,
+            "Undo must restore the selected source and its active end.");
+        Console.WriteLine("PASS Windows viewport selection pixels, Unicode navigation, inlay hit mapping and editing history");
+
+        void Press(Key key, ModifierKeys modifiers = ModifierKeys.None) =>
+            Require(viewport.HandleEditingKey(key, modifiers), $"{key} was not handled.");
+
+        byte[] Render()
+        {
+            Layout();
+            var image = new RenderTargetBitmap(200, 75, 96, 96, PixelFormats.Pbgra32);
+            image.Render(viewport);
+            var pixels = new byte[200 * 75 * 4];
+            image.CopyPixels(pixels, 200 * 4, 0);
+            return pixels;
+        }
+
+        void Layout()
+        {
+            viewport.Measure(new Size(200, 75));
+            viewport.Arrange(new Rect(0, 0, 200, 75));
+            viewport.UpdateLayout();
+        }
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}

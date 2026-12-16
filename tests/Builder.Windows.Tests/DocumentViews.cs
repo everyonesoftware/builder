@@ -37,11 +37,14 @@ internal static class DocumentViews
                     CheckMarkdown(window, root, settings);
                     CheckMsBuild(window, root, settings);
                     CheckMsBuildInlays(window, root);
+                    CheckCSharp(window, root, settings);
+                    CheckCSharpProjectCommands(window, root);
                     CheckRetry(window, root);
                     CheckRecent(window, root, settings);
                     CheckWorkspaceRestore(root);
                     CheckDefinitionTabsDoNotRestore(root);
                     CheckExplicitOpenDuringRestore(root);
+                    CheckSaveEditing(window, root);
                 }
                 finally { window.Close(); }
                 // Load the production theme without running Builder's startup or showing a window.
@@ -77,6 +80,47 @@ internal static class DocumentViews
         thread.Start();
         thread.Join();
         failure?.Throw();
+    }
+
+    private static void CheckSaveEditing(MainWindow window, string root)
+    {
+        var fixture = Directory.CreateDirectory(Path.Combine(root, "editing")).FullName;
+        var path = Path.Combine(fixture, "editable.txt");
+        const string before = "one\r\nsecond 🌱\n";
+        const string after = "new\r\nsecond 🌱\n";
+        var encoding = System.Text.Encoding.BigEndianUnicode;
+        File.WriteAllText(path, before, encoding);
+        _ = window.OpenStartupPath(path);
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        WaitFor(window, () => VisibleText(tabs) == before);
+        if (window.FindName("SaveFileItem") is not MenuItem { InputGestureText: "Ctrl+S" } save)
+            throw new InvalidOperationException("Opened documents should provide File → Save (Ctrl+S).");
+        var tab = (TabItem)tabs.SelectedItem;
+        var view = (FileDocumentView)tab.Content;
+        var edit = typeof(TextViewport).GetProperty("ReplaceText", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(view.Viewport)
+            as Func<int, int, string, bool>;
+        if (edit?.Invoke(0, 3, "new") != true || VisibleText(tabs) != after || File.ReadAllText(path) != before ||
+            AutomationProperties.GetItemStatus(tab) != "Unsaved changes")
+            throw new InvalidOperationException("Edits should update the visible buffer and dirty indicator but not touch disk.");
+        WaitFor(window, () => Visuals(tab).OfType<System.Windows.Shapes.Ellipse>()
+            .Any(dot => dot.Name == "UnsavedDot" && dot.Visibility == Visibility.Visible && dot.ActualWidth > 0));
+        ((RoutedCommand)save.Command).Execute(null, window);
+        WaitFor(window, () => AutomationProperties.GetItemStatus(tab) != "Unsaved changes");
+        if (!File.ReadAllBytes(path).SequenceEqual(encoding.GetPreamble().Concat(encoding.GetBytes(after))))
+            throw new InvalidOperationException("The real Save command should preserve BOM, line endings and Unicode.");
+
+        if (!edit(0, 3, "draft")) throw new InvalidOperationException("A second edit should remain possible after saving.");
+        File.WriteAllText(path, "external update", encoding);
+        ((RoutedCommand)save.Command).Execute(null, window);
+        var error = (TextBlock)view.FindName("EditError");
+        WaitFor(window, () => error.Text.Contains("changed on disk", StringComparison.Ordinal));
+        if (VisibleText(tabs) != "draft\r\nsecond 🌱\n" || File.ReadAllText(path) != "external update" ||
+            AutomationProperties.GetItemStatus(tab) != "Unsaved changes")
+            throw new InvalidOperationException("A save conflict must keep the unsaved buffer and external changes intact.");
+        // Return to the saved text before closing the fixture tab.
+        _ = edit(0, 5, "new");
+        CloseTab(window, tab);
+        Console.WriteLine("PASS edited file saves with its original bytes, and an external change keeps the buffer dirty");
     }
 
     private static void CheckLiveExplorer(MainWindow window, string root)
@@ -675,6 +719,159 @@ internal static class DocumentViews
         Console.WriteLine("PASS Markdown source colors, inline diagnostic pixels, safe GFM preview, tab modes and persistent toggle");
     }
 
+    private static void CheckCSharp(MainWindow window, string root, string settings)
+    {
+        var path = Path.Combine(root, "Hike.CS");
+        const string source = "namespace Trails;\r\npublic record Hike(string Name)\r{\n    public string Label => $\"🏔 {Name}\";\r\n\tint Km => ;\n\tint Mi => ;\n}";
+        CheckCSharpRanges(source);
+        File.WriteAllText(path, source);
+        _ = window.OpenStartupPath(path);
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        WaitFor(window, () => VisibleText(tabs) == source);
+        if (window.FindName("CSharpExtensionEnabled") is not CheckBox { IsChecked: true } toggle ||
+            AutomationProperties.GetName(toggle) != "Enable C#/.NET extension")
+            throw new InvalidOperationException("Extensions should include an accessible, enabled-by-default C#/.NET toggle.");
+
+        var file = (TabItem)tabs.SelectedItem;
+        var viewport = ((FileDocumentView)file.Content).Viewport;
+        TextElement.SetForeground(viewport, Brushes.Black);
+        Point? DiagnosticPoint(int row) => Enumerable.Range(45, 400).Select(x => (Point?)new Point(x, row * 22 + 12))
+            .FirstOrDefault(point => viewport.WarningAt(point!.Value) is not null);
+        string? Diagnostic() => DiagnosticPoint(4) is { } point ? viewport.WarningAt(point) : null;
+        WaitFor(window, () => Diagnostic() is not null && (SystemParameters.HighContrast || PaintsColor(viewport)));
+        if (!(Diagnostic() ?? "").StartsWith("CS1525:", StringComparison.Ordinal) || viewport.WarningAt(new Point(60, 12)) is not null ||
+            (!SystemParameters.HighContrast && !PaintsWarning(viewport, 4)))
+            throw new InvalidOperationException($"C# should paint an inline squiggle and show the parser diagnostic at the affected range only: {Diagnostic()}");
+
+        var firstPoint = DiagnosticPoint(4)!.Value;
+        var secondPoint = DiagnosticPoint(5)!.Value;
+        if (viewport.WarningAt(firstPoint) != viewport.WarningAt(secondPoint))
+            throw new InvalidOperationException("The C# hover fixture needs two identical messages on separate ranges.");
+        var hoverTimer = (DispatcherTimer)typeof(TextViewport).GetField("warningHoverTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(viewport)!;
+        viewport.UpdateWarningHover(firstPoint);
+        if (!hoverTimer.IsEnabled) throw new InvalidOperationException("Entering a diagnostic should start the hover timer.");
+        hoverTimer.Stop(); // Model an elapsed timer without showing a tooltip on the desktop.
+        viewport.UpdateWarningHover(firstPoint);
+        if (hoverTimer.IsEnabled) throw new InvalidOperationException("Staying on one diagnostic should not restart the hover timer.");
+        viewport.UpdateWarningHover(secondPoint);
+        if (!hoverTimer.IsEnabled) throw new InvalidOperationException("Moving to a diagnostic with the same text should restart the hover timer.");
+
+        var menu = (MenuItem)window.FindName("ExtensionsItem");
+        menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
+        var provider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
+        provider.Toggle();
+        var second = new MainWindow(settings);
+        try
+        {
+            if (second.FindName("CSharpExtensionEnabled") is not CheckBox { IsChecked: false })
+                throw new InvalidOperationException("The C# extension toggle should persist across windows.");
+        }
+        finally { second.Close(); }
+        file.IsSelected = true;
+        WaitFor(window, () => VisibleText(tabs) == source);
+        if (PaintsColor(viewport) || Diagnostic() is not null || PaintsWarning(viewport, 4))
+            throw new InvalidOperationException("Disabling C# should clear syntax colors and diagnostics without changing the open source.");
+        provider.Toggle();
+        WaitFor(window, () => Diagnostic() is not null && (SystemParameters.HighContrast || PaintsColor(viewport)));
+        while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
+        Console.WriteLine("PASS C# source colors, inline diagnostic pixels and persistent toggle");
+    }
+
+    private static void CheckCSharpProjectCommands(MainWindow window, string root)
+    {
+        var path = Path.Combine(root, "ProjectCommand.cs");
+        const string source = "\tclass Trail { }";
+        File.WriteAllText(path, source);
+        _ = window.OpenStartupPath(path);
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        WaitFor(window, () => VisibleText(tabs) == source);
+        if (window.FindName("LoadCSharpProjectItem") is not MenuItem ||
+            window.FindName("GoToCSharpDefinitionItem") is not MenuItem { InputGestureText: "F12" })
+            throw new InvalidOperationException("Builder should surface explicit project loading and the F12 definition command.");
+        var viewport = ((FileDocumentView)tabs.SelectedContent).Viewport;
+        var offsetAt = typeof(TextViewport).GetMethod("CSharpSourceOffsetAt", BindingFlags.Instance | BindingFlags.NonPublic);
+        var hits = Enumerable.Range(30, 240).Select(x => (int?)offsetAt?.Invoke(viewport, [new Point(x, 12)])).ToArray();
+        if (!hits.Contains(source.IndexOf("Trail", StringComparison.Ordinal)) || hits[^1] is not null)
+            throw new InvalidOperationException("C# pointer hit testing must map past expanded tabs and reject trailing space.");
+        var fixtureRoot = Directory.CreateDirectory(Path.Combine(root, "csharp-command-fixture")).FullName;
+        // Other view checks author convention files in the same scratch root.
+        File.WriteAllText(Path.Combine(fixtureRoot, "Directory.Build.props"), "<Project />");
+        File.WriteAllText(Path.Combine(fixtureRoot, "Directory.Build.targets"), "<Project />");
+        var (projectPath, appPath, targetPath) = CSharpProjectChecks.CreateFixture(fixtureRoot);
+        var query = window.LoadTrustedCSharpProjectAsync(projectPath);
+        WaitFor(window, () => query.IsCompleted, timeoutMs: 60_000);
+        query.GetAwaiter().GetResult();
+        var heading = (TextBlock)window.FindName("CSharpResultsHeading");
+        var message = (TextBlock)window.FindName("CSharpResultsMessage");
+        if (heading.Text != "C# Project" || !message.Text.StartsWith("Loaded Consumer.csproj", StringComparison.Ordinal))
+            throw new InvalidOperationException($"The trusted project should finish loading: {heading.Text} {message.Text}");
+        _ = window.OpenStartupPath(appPath);
+        var appText = File.ReadAllText(appPath);
+        WaitFor(window, () => VisibleText(tabs) == appText);
+        var appTab = (TabItem)tabs.SelectedItem;
+        var appView = (FileDocumentView)appTab.Content;
+        appView.CSharpOffset = appText.IndexOf("Value()", StringComparison.Ordinal);
+        var go = (MenuItem)window.FindName("GoToCSharpDefinitionItem");
+        go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
+        var targetText = File.ReadAllText(targetPath);
+        WaitFor(window, () => VisibleText(tabs) == targetText, timeoutMs: 30_000);
+        if (tabs.SelectedItem is not TabItem { Tag: string selectedPath, Content: FileDocumentView { CSharpOffset: int targetOffset } } ||
+            selectedPath != targetPath || targetOffset != targetText.IndexOf("Value()", StringComparison.Ordinal))
+            throw new InvalidOperationException("Go to Definition should open the exact declaration in the referenced project.");
+
+        appTab.IsSelected = true;
+        var references = (MenuItem)window.FindName("FindCSharpReferencesItem");
+        references.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, references));
+        var locations = (ListBox)window.FindName("CSharpResultsList");
+        WaitFor(window, () => heading.Text == "Find All References" && tabs.SelectedItem == window.FindName("CSharpResultsTab"), timeoutMs: 30_000);
+        if (locations.Items.Count != 2)
+            throw new InvalidOperationException($"Find All References should list both exact references: {message.Text}");
+        foreach (var hit in locations.Items)
+        {
+            if (hit!.GetType().GetProperty("DisplayPath")?.GetValue(hit) is not string hitPath ||
+                !hitPath.StartsWith(targetPath + ":", StringComparison.Ordinal)) continue;
+            locations.SelectedItem = hit;
+            var open = (Button)window.FindName("OpenCSharpResultItem");
+            ((IInvokeProvider)new ButtonAutomationPeer(open).GetPattern(PatternInterface.Invoke)).Invoke();
+            break;
+        }
+        WaitFor(window, () => VisibleText(tabs) == targetText);
+        var unload = (MenuItem)window.FindName("UnloadCSharpProjectItem");
+        unload.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, unload));
+        if (unload.IsEnabled || locations.Items.Count != 0)
+            throw new InvalidOperationException("Unloading must clear results and retire their locations.");
+        while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
+        Console.WriteLine("PASS C# project commands: raw hit tests, cross-project definition, reference activation and unload");
+    }
+
+    private static void CheckCSharpRanges(string source)
+    {
+        var parsed = CSharpAnalysis.Parse(source, default);
+        if (parsed.Diagnostics is not [{ Length: 1 } first, { Length: 1 } second] ||
+            first.Start != source.IndexOf("=> ;", StringComparison.Ordinal) + 3 || second.Start != source.LastIndexOf(';'))
+            throw new InvalidOperationException("C# diagnostics must preserve offsets through tabs, Unicode and mixed line endings.");
+
+        const string valid = "// Headline\r\n#if DEBUG\r\ninvalid )\r\n#endif\r\npublic record Hike(string Name) { public MissingType Map => Unknown(); public string Notes => \"\"\"Trail\"\"\"; }";
+        var analyzed = CSharpAnalysis.Parse(valid, default);
+        var tokens = analyzed.Highlights.Select(span => (valid.Substring(span.Start, span.Length).TrimEnd(), span.Kind)).ToArray();
+        if (analyzed.Diagnostics.Length != 0 || !tokens.Contains(("record", 0)) || !tokens.Contains(("Hike", 3)) ||
+            !tokens.Contains(("\"\"\"Trail\"\"\"", 1)) || !tokens.Contains(("// Headline", 2)) ||
+            !tokens.Contains(("#if DEBUG", 3)) || !tokens.Contains(("invalid )", 4)))
+            throw new InvalidOperationException("C# should color parsed tokens and inactive text without reporting unresolved symbols.");
+        foreach (var pair in analyzed.Highlights.Zip(analyzed.Highlights.Skip(1)))
+            if (pair.First.Start + pair.First.Length > pair.Second.Start)
+                throw new InvalidOperationException("C# highlights must be ordered and non-overlapping.");
+        const string missing = "class Hike {\r\n";
+        if (CSharpAnalysis.Parse(missing, default).Diagnostics is not [{ Length: 1 } endError] || missing[endError.Start] != '{')
+            throw new InvalidOperationException("A missing token at end of file should have a visible diagnostic anchor.");
+
+        const string overlapping = "class Hike { int \\u000; }";
+        var escapedName = CSharpAnalysis.Parse(overlapping, default).Diagnostics.Single(d => d.Start == overlapping.IndexOf('\\'));
+        if (escapedName.Length != 5 || !escapedName.Message.Contains("CS1009:", StringComparison.Ordinal) ||
+            !escapedName.Message.Contains("CS1056:", StringComparison.Ordinal))
+            throw new InvalidOperationException("Overlapping diagnostics should underline the full range and retain both messages.");
+    }
+
     private static void CheckMsBuild(MainWindow window, string root, string settings)
     {
         var path = Path.Combine(root, "Directory.Build.PROPS");
@@ -1248,11 +1445,11 @@ internal static class DocumentViews
         return null;
     }
 
-    private static void WaitFor(MainWindow window, Func<bool> condition, double width = 1000)
+    private static void WaitFor(MainWindow window, Func<bool> condition, double width = 1000, int timeoutMs = 5000)
     {
         var layout = (FrameworkElement)window.Content;
         var size = new Size(width, 650);
-        var end = Environment.TickCount64 + 5000;
+        var end = Environment.TickCount64 + timeoutMs;
         do
         {
             window.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
