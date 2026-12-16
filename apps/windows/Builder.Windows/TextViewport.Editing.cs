@@ -234,7 +234,15 @@ public sealed partial class TextViewport
                 MoveCaretVertically(line, key == Key.Up ? -1 : 1, shift);
                 return true;
             case Key.Home:
-                MoveCaret(control ? 0 : document.GetLineStart(line), shift);
+                if (control) MoveCaret(0, shift);
+                else
+                {
+                    var text = document.GetLine(line);
+                    var content = text.TrimStart();
+                    var lineStart = document.GetLineStart(line);
+                    var firstContent = content.IsEmpty ? lineStart : NormalizeCaret(lineStart + text.Length - content.Length);
+                    MoveCaret(CaretOffset == firstContent ? lineStart : firstContent, shift);
+                }
                 return true;
             case Key.End:
                 MoveCaret(control ? document.Text.Length : document.GetLineStart(line) + document.GetLine(line).Length, shift);

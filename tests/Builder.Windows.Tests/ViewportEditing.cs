@@ -32,6 +32,7 @@ internal static class ViewportEditing
         var path = Path.Combine(root, "viewport-editing.txt");
         File.WriteAllText(path, original);
         var document = TextDocument.Open(path);
+        CheckHomeNavigation(document);
         var viewport = new TextViewport();
         viewport.ShowDocument(document);
         Layout();
@@ -231,6 +232,45 @@ internal static class ViewportEditing
             viewport.Measure(new Size(200, 75));
             viewport.Arrange(new Rect(0, 0, 200, 75));
             viewport.UpdateLayout();
+        }
+    }
+
+    private static void CheckHomeNavigation(TextDocument document)
+    {
+        var viewport = new TextViewport();
+        document = document.WithText("plain\r\n \t\u2003indented\r\n \t\r\n");
+        viewport.ShowDocument(document);
+        var lineStart = document.GetLineStart(1);
+        var firstContent = lineStart + 3;
+        viewport.PlaceCaret(firstContent + 4);
+        ExpectHome(firstContent, "Home from within the text must skip leading whitespace.");
+        ExpectHome(lineStart, "Home at the first non-whitespace character must move to column 0.");
+        ExpectHome(firstContent, "Home at column 0 must return to the first non-whitespace character.");
+        viewport.PlaceCaret(lineStart + 1);
+        ExpectHome(firstContent, "Home from within the indentation must move to the first non-whitespace character.");
+        ExpectHome(0, "Ctrl+Home must still move to the start of the document.", ModifierKeys.Control);
+
+        viewport.PlaceCaret(3);
+        ExpectHome(0, "Home on an unindented line must move to column 0.");
+        ExpectHome(0, "Repeated Home on an unindented line must stay at column 0.");
+        var whitespaceLine = document.GetLineStart(2);
+        viewport.PlaceCaret(whitespaceLine + 2);
+        ExpectHome(whitespaceLine, "Home on a whitespace-only line must move to column 0.");
+        ExpectHome(whitespaceLine, "Repeated Home on a whitespace-only line must stay at column 0.");
+        viewport.PlaceCaret(document.Text.Length);
+        ExpectHome(document.Text.Length, "Home on an empty final line must stay on that line.");
+
+        viewport.ShowDocument(document.WithText("  \u0301x"));
+        viewport.PlaceCaret(4);
+        ExpectHome(1, "Home must land before the grapheme containing the first non-whitespace character.");
+        ExpectHome(0, "Home must toggle from the normalized grapheme boundary to column 0.");
+        ExpectHome(1, "Home must toggle back to the normalized grapheme boundary.");
+        Console.WriteLine("PASS Windows viewport Home navigation");
+
+        void ExpectHome(int expected, string message, ModifierKeys modifiers = ModifierKeys.None)
+        {
+            Require(viewport.HandleEditingKey(Key.Home, modifiers), "Home must be handled by the viewport.");
+            Require(viewport.CaretOffset == expected, message);
         }
     }
 
