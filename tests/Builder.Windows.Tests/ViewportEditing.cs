@@ -126,6 +126,74 @@ internal static class ViewportEditing
         Press(Key.Z, ModifierKeys.Control);
         Require(value.Value.EndsWith("\na\t", StringComparison.Ordinal) && viewport.CaretOffset == value.Value.Length,
             "Undo must restore the selected source and its active end.");
+
+        foreach (var (source, position, inserted) in new (string, Index, string)[]
+        {
+            ("heading\n \t  alpha beta", 17, "\n \t  "),
+            ("  alpha", 1, "\r\n "),
+            ("  alpha", 0, "\r\n"),
+            (" \theading\r\n\t  ", ^0, "\r\n \t"),
+            (" \talpha\nplain", 13, "\n"),
+            (" \talpha\r\n\r\n\r\n", ^0, "\r\n \t"),
+            (" \talpha\nplain\n\n\n", ^0, "\n"),
+            (" \talpha\n  \n\n\n", ^0, "\n \t"),
+            ("\n\t\n\n", ^0, "\n"),
+        })
+        {
+            var offset = position.GetOffset(source.Length);
+            document = document.WithText(source);
+            viewport.ShowDocument(document);
+            viewport.PlaceCaret(offset);
+            Press(Key.Enter);
+            Require(value.Value == source.Insert(offset, inserted) && viewport.CaretOffset == offset + inserted.Length,
+                $"Enter at offset {offset} must preserve indentation, skipping empty and whitespace-only lines when needed.");
+            Press(Key.Z, ModifierKeys.Control);
+            Require(value.Value == source && viewport.CaretOffset == offset, "One undo must remove the newline and its indentation.");
+            Press(Key.Y, ModifierKeys.Control);
+            Require(value.Value == source.Insert(offset, inserted) && viewport.CaretOffset == offset + inserted.Length,
+                "One redo must restore the newline and its indentation.");
+        }
+
+        document = document.WithText(" \talpha\n    beta");
+        viewport.ShowDocument(document);
+        viewport.PlaceCaret(6);
+        Press(Key.End, ModifierKeys.Control | ModifierKeys.Shift);
+        Press(Key.Enter);
+        Require(value.Value == " \talph\n \t" && viewport.CaretOffset == value.Value.Length,
+            "Enter over a multi-line selection must inherit indentation from the start of the replaced range.");
+
+        var fullLine = new string(' ', 32_768);
+        document = document.WithText(" \talpha\n" + fullLine);
+        viewport.ShowDocument(document);
+        viewport.PlaceCaret(document.GetLineStart(1));
+        Press(Key.Enter);
+        Require(value.Value == " \talpha\n\n" + fullLine && viewport.CaretOffset == document.GetLineStart(2),
+            "Enter must still split a full-length line when no inherited indentation can fit.");
+
+        const string nearLimitStart = "  x\n";
+        var nearLimit = nearLimitStart + string.Concat(Enumerable.Repeat(new string('x', 8191) + '\n', 1024))[4..^2];
+        document = document.WithText(nearLimit);
+        viewport.ShowDocument(document);
+        viewport.PlaceCaret(3);
+        Press(Key.Enter);
+        Require(value.Value == nearLimit.Insert(3, "\n ") && viewport.CaretOffset == 5,
+            "Enter must still insert a newline and any indentation that fits within the encoded file limit.");
+        Press(Key.Z, ModifierKeys.Control);
+        Press(Key.Left, ModifierKeys.Shift);
+        Press(Key.Enter);
+        Require(value.Value == nearLimit.Remove(2, 1).Insert(2, "\n  "),
+            "Space freed by replacing a selection must count toward the indentation budget.");
+
+        var utf16Path = Path.Combine(root, "viewport-indent-limit-utf16.txt");
+        var utf16NearLimit = nearLimit[..(nearLimit.Length / 2 - 1)];
+        File.WriteAllText(utf16Path, utf16NearLimit, System.Text.Encoding.Unicode);
+        document = TextDocument.Open(utf16Path);
+        viewport.ShowDocument(document);
+        viewport.PlaceCaret(3);
+        Press(Key.Enter);
+        Require(value.Value == utf16NearLimit.Insert(3, "\n") && viewport.CaretOffset == 4,
+            "The indentation budget must include the original encoding and BOM.");
+
         document = document.WithText("class\r\nmid\t👩‍💻\nreturn");
         viewport.ShowDocument(document);
         var lastLine = document.GetLineStart(2);
@@ -143,7 +211,7 @@ internal static class ViewportEditing
             !plain.AsSpan(2 * rowBytes).SequenceEqual(edited.AsSpan(2 * rowBytes)) &&
             plain.AsSpan(rowBytes, rowBytes).SequenceEqual(edited.AsSpan(rowBytes, rowBytes)),
             "Only the intersecting span should be dropped; disabling highlighting must still clear everything.");
-        Console.WriteLine("PASS Windows viewport selection pixels, Unicode navigation, inlay hit mapping and editing history");
+        Console.WriteLine("PASS Windows viewport selection pixels, Unicode navigation, inlay hit mapping, auto-indent and editing history");
 
         void Press(Key key, ModifierKeys modifiers = ModifierKeys.None) =>
             Require(viewport.HandleEditingKey(key, modifiers), $"{key} was not handled.");

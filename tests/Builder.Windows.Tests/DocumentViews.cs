@@ -38,6 +38,7 @@ internal static class DocumentViews
                     CheckMsBuild(window, root, settings);
                     CheckMsBuildInlays(window, root);
                     CheckCSharp(window, root, settings);
+                    CheckSmartIndentation(window, root);
                     CheckCSharpProjectCommands(window, root);
                     CheckRetry(window, root);
                     CheckRecent(window, root, settings);
@@ -80,6 +81,79 @@ internal static class DocumentViews
         thread.Start();
         thread.Join();
         failure?.Throw();
+    }
+
+    private static void CheckSmartIndentation(MainWindow window, string root)
+    {
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        foreach (var (extension, toggleName, source, typed, expected) in new[]
+        {
+            ("json", "JsonExtensionEnabled", "{\n  \"items\": ", "[", "\n    "),
+            ("json", "JsonExtensionEnabled", "{\n\t\"items\": ", "[", "\n\t\t"),
+            ("json", "JsonExtensionEnabled", "{\n  \"items\": ", "{", "\n    "),
+            ("json", "JsonExtensionEnabled", "{\n  \"value\": \"", "[", "\n  "),
+            ("csproj", "MsBuildExtensionEnabled", "<Project>\n  <ItemGroup", " Condition='x > y'>", "\n    "),
+            ("csproj", "MsBuildExtensionEnabled", "<Project>\n  <ItemGroup", " />", "\n  "),
+            ("csproj", "MsBuildExtensionEnabled", "<Project>\n  <!-- ", "<ItemGroup>", "\n  "),
+            ("csproj", "MsBuildExtensionEnabled", "<Project>\n  <ItemGroup>", "</ItemGroup>", "\n  "),
+            ("cs", "CSharpExtensionEnabled", "class C\n{\n    void M() ", "{", "\n        "),
+            ("cs", "CSharpExtensionEnabled", "class C\n{\n    // ", "{", "\n    "),
+            ("cs", "CSharpExtensionEnabled", "class C\n{\n    string s = @\"x\n", "{", "\n"),
+        })
+        {
+            var path = Path.Combine(root, $"indent-{Guid.NewGuid():N}.{extension}");
+            File.WriteAllText(path, source);
+            _ = window.OpenStartupPath(path);
+            WaitFor(window, () => VisibleText(tabs) == source);
+            var view = (FileDocumentView)((TabItem)tabs.SelectedItem).Content;
+            var viewport = view.Viewport;
+            viewport.PlaceCaret(source.Length);
+            viewport.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+                new TextComposition(InputManager.Current, viewport, typed)) { RoutedEvent = TextCompositionManager.TextInputEvent });
+            var beforeEnter = source + typed;
+            if (view.Document?.Text != beforeEnter || !viewport.HandleEditingKey(Key.Enter, ModifierKeys.None) ||
+                view.Document?.Text != beforeEnter + expected || viewport.CaretOffset != beforeEnter.Length + expected.Length)
+                throw new InvalidOperationException($"{extension} Enter must use syntax from the current buffer after typing {typed} ({source}).");
+            viewport.HandleEditingKey(Key.Enter, ModifierKeys.None);
+            if (view.Document?.Text != beforeEnter + expected + expected)
+                throw new InvalidOperationException($"{extension} must keep the same indentation when pressing Enter again on a blank line.");
+            viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
+            if (view.Document?.Text != beforeEnter + expected)
+                throw new InvalidOperationException("One Undo must remove only the last smart newline and its indentation.");
+            viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
+            if (view.Document?.Text != beforeEnter)
+                throw new InvalidOperationException("One Undo must remove the smart newline and indentation together.");
+
+            var toggle = (CheckBox)window.FindName(toggleName);
+            toggle.IsChecked = false;
+            viewport.HandleEditingKey(Key.Enter, ModifierKeys.None);
+            var baseline = "\n" + string.Concat(beforeEnter.Split('\n')[^1].TakeWhile(c => c is ' ' or '\t'));
+            if (view.Document?.Text != beforeEnter + baseline)
+                throw new InvalidOperationException($"Disabling {extension} must immediately fall back to plain auto-indent in an open tab.");
+            viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
+            toggle.IsChecked = true;
+            viewport.HandleEditingKey(Key.Enter, ModifierKeys.None);
+            if (view.Document?.Text != beforeEnter + expected)
+                throw new InvalidOperationException($"Re-enabling {extension} must immediately restore smart indentation.");
+            viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
+            viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
+        }
+
+        var boundaryPath = Path.Combine(root, "indent-style-boundary.json");
+        var boundarySource = "{" + new string('\n', 32) + "    \"value\": true\n}";
+        File.WriteAllText(boundaryPath, boundarySource);
+        _ = window.OpenStartupPath(boundaryPath);
+        WaitFor(window, () => VisibleText(tabs) == boundarySource);
+        var boundaryView = (FileDocumentView)((TabItem)tabs.SelectedItem).Content;
+        boundaryView.Viewport.PlaceCaret(1);
+        boundaryView.Viewport.HandleEditingKey(Key.Enter, ModifierKeys.None);
+        var firstIndent = boundaryView.Document!.GetLine(1).ToString();
+        boundaryView.Viewport.HandleEditingKey(Key.Enter, ModifierKeys.None);
+        if (firstIndent.Length == 0 || !boundaryView.Document!.GetLine(2).SequenceEqual(firstIndent))
+            throw new InvalidOperationException("Pressing Enter repeatedly must not change indentation as later lines move.");
+        boundaryView.Viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
+        boundaryView.Viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
+        Console.WriteLine("PASS JSON, MSBuild and C# smart Enter uses current syntax, respects toggles and undoes in one step");
     }
 
     private static void CheckSaveEditing(MainWindow window, string root)

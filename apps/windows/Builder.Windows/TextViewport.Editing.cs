@@ -3,6 +3,8 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Builder.Core;
+using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
 
@@ -31,6 +33,7 @@ public sealed partial class TextViewport
     private DispatcherTimer? selectionDragTimer;
 
     internal Func<int, int, string, bool>? ReplaceText { get; set; }
+    internal Func<IndentationContext, string?>? SuggestIndentation { get; set; }
     internal int CaretOffset => selection.Caret;
     internal void PlaceCaret(int offset) => MoveCaret(offset, extend: false);
 
@@ -146,8 +149,44 @@ public sealed partial class TextViewport
         SetSelection(forward ? edit.After : edit.Before);
     }
 
-    private string NewLine() => document!.LineCount < 2 ? "\r\n" :
-        document.Text[document.GetLine(0).Length..document.GetLineStart(1)];
+    private string IndentedNewLine()
+    {
+        var source = document!;
+        var newline = source.LineCount < 2 ? "\r\n" :
+            source.Text[source.GetLine(0).Length..source.GetLineStart(1)];
+        var indent = InheritedIndentation(source, selection.Start, out var referenceOffset);
+        if (SuggestIndentation?.Invoke(new(source, selection.Start, selection.End, referenceOffset, indent.ToString())) is { } suggested &&
+            suggested.AsSpan().IndexOfAnyExcept(' ', '\t') < 0)
+            indent = suggested;
+        if (indent.IsEmpty) return newline;
+        var (endLine, endColumn) = source.GetPosition(selection.End);
+        var trailingLength = source.GetLine(endLine).Length - endColumn;
+        var indentLength = Math.Min(indent.Length, TextDocument.MaxLineLength - trailingLength);
+        indentLength = source.GetFittingIndentLength(selection.Start, selection.End - selection.Start, newline, indentLength);
+        return string.Concat(newline, indent[..indentLength]);
+    }
+
+    private static ReadOnlySpan<char> InheritedIndentation(TextDocument source, int start, out int referenceOffset)
+    {
+        // With a selection, the new line starts where the replacement begins, not at the active caret.
+        var (line, column) = source.GetPosition(start);
+        var text = source.GetLine(line);
+        referenceOffset = start;
+        if (text.IsWhiteSpace())
+        {
+            do
+            {
+                if (line == 0) { referenceOffset = 0; return []; }
+                text = source.GetLine(--line);
+            } while (text.IsWhiteSpace());
+            column = text.Length;
+            referenceOffset = source.GetLineStart(line) + column;
+        }
+        var prefix = text[..column];
+        var length = 0;
+        while (length < prefix.Length && prefix[length] is ' ' or '\t') length++;
+        return prefix[..length];
+    }
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
@@ -209,7 +248,7 @@ public sealed partial class TextViewport
                     if (other != CaretOffset) ApplyEdit(Math.Min(other, CaretOffset), Math.Abs(other - CaretOffset), "");
                 }
                 return true;
-            case Key.Enter when writable: ReplaceSelection(NewLine()); return true;
+            case Key.Enter when writable: ReplaceSelection(IndentedNewLine()); return true;
             case Key.Tab when writable && !shift: ReplaceSelection("\t"); return true;
             default: return false;
         }

@@ -4,8 +4,8 @@ namespace Builder.Core;
 
 public sealed class TextDocument
 {
+    public const int MaxLineLength = 32_768;
     private const int MaxBytes = 8 * 1024 * 1024;
-    private const int MaxLineLength = 32_768;
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly Encoding Utf8Bom = new UTF8Encoding(true, true);
     private static readonly Encoding Utf16Le = new UnicodeEncoding(false, true, true);
@@ -15,15 +15,17 @@ public sealed class TextDocument
     private readonly string text;
     private readonly Encoding encoding;
     private readonly int bomLength;
+    private readonly int byteLength;
     private readonly DocumentSave.FileIdentity? fileIdentity;
     private readonly List<int> starts = [0];
 
-    private TextDocument(string text, Encoding encoding, int bomLength, DocumentSave.FileIdentity? fileIdentity,
+    private TextDocument(string text, Encoding encoding, int bomLength, int byteLength, DocumentSave.FileIdentity? fileIdentity,
         CancellationToken cancellation)
     {
         this.text = text;
         this.encoding = encoding;
         this.bomLength = bomLength;
+        this.byteLength = byteLength;
         this.fileIdentity = fileIdentity;
         for (var index = 0; index < text.Length; index++)
         {
@@ -94,7 +96,7 @@ public sealed class TextDocument
         try
         {
             var (encoding, bomLength) = DetectEncoding(bytes);
-            return new(encoding.GetString(bytes.AsSpan(bomLength)), encoding, bomLength, identity, cancellation);
+            return new(encoding.GetString(bytes.AsSpan(bomLength)), encoding, bomLength, bytes.Length, identity, cancellation);
         }
         catch (DecoderFallbackException error)
         {
@@ -105,9 +107,12 @@ public sealed class TextDocument
     public TextDocument WithText(string value)
     {
         if (value == text) return this;
+        if (value.Length > MaxBytes) throw new InvalidDataException("The edit would exceed the 8 MiB text limit.");
+        int updatedByteLength;
         try
         {
-            if (value.Length > MaxBytes || encoding.GetByteCount(value) + bomLength > MaxBytes)
+            updatedByteLength = encoding.GetByteCount(value) + bomLength;
+            if (updatedByteLength > MaxBytes)
                 throw new InvalidDataException("The edit would exceed the 8 MiB text limit.");
             if (bomLength == 0 && value.Length > 0 && value[0] == '\uFEFF')
                 throw new InvalidDataException("A leading byte-order mark can't be inserted into a file without a BOM.");
@@ -116,7 +121,18 @@ public sealed class TextDocument
         {
             throw new InvalidDataException("The edit contains invalid Unicode text.", error);
         }
-        return new(value, encoding, bomLength, fileIdentity, CancellationToken.None);
+        return new(value, encoding, bomLength, updatedByteLength, fileIdentity, CancellationToken.None);
+    }
+
+    // Spaces and tabs have the same encoded length in every encoding supported here.
+    public int GetFittingIndentLength(int start, int replacedLength, ReadOnlySpan<char> lineEnding, int indentLength)
+    {
+        var replaced = text.AsSpan(start, replacedLength);
+        var bytesPerIndentChar = encoding.GetByteCount(" ");
+        var remaining = MaxBytes - byteLength - encoding.GetByteCount(lineEnding);
+        if (remaining / bytesPerIndentChar >= indentLength) return indentLength;
+        remaining += encoding.GetByteCount(replaced);
+        return Math.Clamp(remaining / bytesPerIndentChar, 0, indentLength);
     }
 
     public void SaveReplacing(string path, TextDocument original)
