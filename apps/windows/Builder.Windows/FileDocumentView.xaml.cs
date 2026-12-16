@@ -50,9 +50,9 @@ public partial class FileDocumentView : UserControl
     {
         LanguageFailed = error is not null;
         Viewport.ShowHighlights(analysis?.Highlights ?? []);
-        var status = analysis?.Diagnostic ?? error;
-        LanguageStatus.Text = status ?? "";
-        LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
+        Viewport.ShowWarnings(analysis?.Diagnostics ?? []);
+        LanguageStatus.Text = error ?? "";
+        LanguageStatus.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     internal void ShowMarkdown(MarkdownAnalysis? analysis, string? error = null)

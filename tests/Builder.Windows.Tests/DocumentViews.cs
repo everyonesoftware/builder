@@ -1119,7 +1119,12 @@ internal static class DocumentViews
             throw new InvalidOperationException("JSON should display language diagnostics independently of file loading errors.");
         var viewport = (TextViewport)view.FindName("Viewport");
         TextElement.SetForeground(viewport, Brushes.Black);
-        WaitFor(window, () => status.Text.StartsWith("JSON · 3:7 ·", StringComparison.Ordinal));
+        string? Diagnostic(int row) => Enumerable.Range(45, 200)
+            .Select(x => viewport.WarningAt(new Point(x, row * 22 + 12))).FirstOrDefault(message => message is not null);
+        WaitFor(window, () => status.Visibility == Visibility.Visible || Diagnostic(2) is not null);
+        if (status.Visibility != Visibility.Collapsed || status.Text.Length != 0 || Diagnostic(2) is null || Diagnostic(1) is not null ||
+            (!SystemParameters.HighContrast && !PaintsWarning(viewport, 2, error: true)))
+            throw new InvalidOperationException("JSON syntax errors should paint a red inline squiggle with hover text on the affected row, without a footer.");
         if (VisibleText(tabs) != text || (!SystemParameters.HighContrast && !PaintsColor(viewport)))
             throw new InvalidOperationException("JSON should paint colored glyphs and preserve the original source text.");
 
@@ -1140,15 +1145,36 @@ internal static class DocumentViews
         finally { second.Close(); }
         file.IsSelected = true;
         WaitFor(window, () => VisibleText(tabs) == text);
-        if (PaintsColor(viewport)) throw new InvalidOperationException("Disabled JSON should paint plain text.");
+        if (PaintsColor(viewport) || Diagnostic(2) is not null)
+            throw new InvalidOperationException("Disabled JSON should paint plain text without diagnostics.");
 
         menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
         toggleProvider.Toggle();
         file.IsSelected = true;
-        WaitFor(window, () => status.Text.StartsWith("JSON · 3:7 ·", StringComparison.Ordinal) &&
-            (SystemParameters.HighContrast || PaintsColor(viewport)));
+        WaitFor(window, () => Diagnostic(2) is not null &&
+            (SystemParameters.HighContrast || PaintsWarning(viewport, 2, error: true)));
+        var missing = Path.Combine(root, "missing-brace.json");
+        File.WriteAllText(missing, "{\n  \"n\": 3\n");
+        window.OpenStartupPath(missing);
+        var missingView = (FileDocumentView)tabs.SelectedContent;
+        viewport = missingView.Viewport;
+        WaitFor(window, () => Diagnostic(2) is not null);
+        if (missingView.LanguageStatus.Visibility != Visibility.Collapsed ||
+            (!SystemParameters.HighContrast && !PaintsWarning(viewport, 2, error: true)))
+            throw new InvalidOperationException("An end-of-file diagnostic should paint at its insertion point, even on an empty line.");
+
+        file.IsSelected = true;
+        viewport = view.Viewport;
+        viewport.PlaceCaret(text.Length - 1);
+        viewport.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+            new TextComposition(InputManager.Current, viewport, "0")) { RoutedEvent = TextCompositionManager.TextInputEvent });
+        WaitFor(window, () => VisibleText(tabs) == text.Insert(text.Length - 1, "0") && Diagnostic(2) is null);
+        if (status.Visibility != Visibility.Collapsed || PaintsWarning(viewport, 2, error: true))
+            throw new InvalidOperationException("Fixing the syntax should remove the JSON diagnostic.");
+        viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
+        WaitFor(window, () => VisibleText(tabs) == text && Diagnostic(2) is not null);
         while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
-        Console.WriteLine("PASS JSON diagnostics, colored glyphs, persistent toggle, and reanalysis of open tabs");
+        Console.WriteLine("PASS JSON inline squiggles and hover ranges, including EOF, edit/undo, colored glyphs, and persistent toggle");
     }
 
     private static bool PaintsColor(TextViewport viewport)
@@ -1163,7 +1189,7 @@ internal static class DocumentViews
         return false;
     }
 
-    private static bool PaintsWarning(TextViewport viewport, int row)
+    private static bool PaintsWarning(TextViewport viewport, int row, bool error = false)
     {
         const int width = 250;
         var height = (row + 1) * 22;
@@ -1172,7 +1198,8 @@ internal static class DocumentViews
         var pixels = new byte[width * height * 4];
         bitmap.CopyPixels(pixels, width * 4, 0);
         for (var i = (row * 22 + 18) * width * 4; i < pixels.Length; i += 4)
-            if (pixels[i + 3] > 50 && pixels[i + 2] > pixels[i + 1] + 20 && pixels[i + 1] > pixels[i] + 20) return true;
+            if (pixels[i + 3] > 50 && pixels[i + 2] > pixels[i + 1] + 20 &&
+                (error ? Math.Abs(pixels[i + 1] - pixels[i]) <= 20 : pixels[i + 1] > pixels[i] + 20)) return true;
         return false;
     }
 

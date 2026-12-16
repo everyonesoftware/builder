@@ -5,7 +5,7 @@ using Builder.Core;
 namespace Builder.Windows.Extensions;
 
 internal readonly record struct HighlightSpan(int Start, int Length, int Kind);
-internal sealed record JsonAnalysis(HighlightSpan[] Highlights, string? Diagnostic);
+internal sealed record JsonAnalysis(HighlightSpan[] Highlights, SourceDiagnostic[] Diagnostics);
 
 internal sealed class JsonExtensionClient : IDisposable
 {
@@ -113,17 +113,27 @@ internal sealed class JsonExtensionClient : IDisposable
             highlights.Add(new(start, length, kind));
         }
 
-        string? diagnostic = null;
+        SourceDiagnostic[] annotations = [];
         if (diagnostics.GetArrayLength() != 0)
         {
             var error = diagnostics[0];
-            var start = error.GetProperty("range").GetProperty("start");
-            var (row, character) = document.GetPosition(Offset(start.GetProperty("line").GetInt32(), start.GetProperty("character").GetInt32()));
-            diagnostic = $"JSON · {row + 1}:{character + 1} · {error.GetProperty("message").GetString()}";
+            var range = error.GetProperty("range");
+            var start = Position(range.GetProperty("start"));
+            var end = Position(range.GetProperty("end"));
+            if (end < start) throw new InvalidDataException("Invalid JSON extension diagnostic range.");
+
+            // The worker can point at a separator the viewport doesn't draw. Like EOF,
+            // an error there is an insertion-point squiggle at the end of the source row.
+            var (row, columnAtStart) = document.GetPosition(start);
+            var lineEnd = document.GetLineStart(row) + document.GetLine(row).Length;
+            var anchor = document.GetLineStart(row) + columnAtStart;
+            annotations = [new(anchor, Math.Min(end, lineEnd) - anchor,
+                error.GetProperty("message").GetString() ?? "Invalid JSON.", IsError: true)];
         }
-        return new(highlights.ToArray(), diagnostic);
+        return new(highlights.ToArray(), annotations);
 
         int Next() => values.MoveNext() ? values.Current.GetInt32() : throw new InvalidDataException("Incomplete JSON extension highlight.");
+        int Position(JsonElement position) => Offset(position.GetProperty("line").GetInt32(), position.GetProperty("character").GetInt32());
         int Offset(int row, int character) => (uint)row < (uint)lineStarts.Count && (uint)character <= (uint)(text.Length - lineStarts[row])
             ? lineStarts[row] + character : throw new InvalidDataException("Invalid JSON extension position.");
     }

@@ -38,16 +38,18 @@ internal static class ExtensionChecks
         using (var worker = Process.GetProcessById(client.ProcessId))
         {
             var analysis = client.AnalyzeAsync(path, TextDocument.Open(path), CancellationToken.None).GetAwaiter().GetResult();
-            if (analysis.Diagnostic is not null || worker.Id == Environment.ProcessId || worker.HasExited ||
+            if (analysis.Diagnostics.Length != 0 || worker.Id == Environment.ProcessId || worker.HasExited ||
                 !analysis.Highlights.Select(token => source.Substring(token.Start, token.Length)).SequenceEqual(
                     ["\"name\"", "\"猫\u2028😀\"", "\"value\"", "-1e2", "\"flag\"", "null"]))
                 throw new InvalidOperationException("The packaged worker should parse valid JSON and report UTF-16 token ranges.");
 
             var invalidPath = Path.Combine(root, "invalid.json");
-            File.WriteAllText(invalidPath, "{\r\"猫😀\": /* comment */ 1}");
+            const string invalidSource = "{\r\n\"猫\u2028😀\": /* comment */ 1}";
+            File.WriteAllText(invalidPath, invalidSource);
             var invalid = client.AnalyzeAsync(invalidPath, TextDocument.Open(invalidPath), CancellationToken.None).GetAwaiter().GetResult();
-            if (invalid.Diagnostic?.StartsWith("JSON · 2:8 ·", StringComparison.Ordinal) != true)
-                throw new InvalidOperationException($"JSON should reject comments at the UTF-16 column after non-ASCII text; got {invalid.Diagnostic}.");
+            if (invalid.Diagnostics is not [{ Length: 1, IsError: true } diagnostic] || diagnostic.Message.Length == 0 ||
+                diagnostic.Start != invalidSource.IndexOf('/', StringComparison.Ordinal))
+                throw new InvalidOperationException("JSON should mark the exact UTF-16 range of the comment opener after non-ASCII text.");
 
             client.Dispose();
             if (!worker.WaitForExit(5000)) throw new InvalidOperationException("Stopping the extension did not stop its worker.");

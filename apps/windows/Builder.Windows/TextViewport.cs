@@ -27,6 +27,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
     private HighlightSpan[] highlights = [];
     private HighlightSpan[] warningSpans = [];
     private SourceDiagnostic[] warnings = [];
+    private readonly Dictionary<int, int> lineEndWarnings = [];
     private readonly DispatcherTimer warningHoverTimer;
     private readonly ToolTip warningTooltip;
     private int? hoveredWarning;
@@ -134,6 +135,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
         highlights = retainedHighlights ?? [];
         warnings = [];
         warningSpans = [];
+        lineEndWarnings.Clear();
         documentation = [];
         documentationSpans = [];
         inlays = [];
@@ -157,7 +159,15 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
     internal void ShowWarnings(SourceDiagnostic[] value)
     {
         warnings = value;
-        warningSpans = value.Select((warning, index) => new HighlightSpan(warning.Start, warning.Length, index)).ToArray();
+        lineEndWarnings.Clear();
+        var spans = new List<HighlightSpan>(value.Length);
+        for (var index = 0; index < value.Length; index++)
+        {
+            var warning = value[index];
+            if (warning.Length == 0) lineEndWarnings.TryAdd(warning.Start, index);
+            else spans.Add(new(warning.Start, warning.Length, index));
+        }
+        warningSpans = spans.ToArray();
         ClearWarningHover();
         firstRow = -1;
         rows.Clear();
@@ -238,7 +248,9 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
 
     private void DrawWarnings(DrawingContext drawing, List<AnnotationRange> ranges, double origin, double y)
     {
-        var pen = new Pen(SystemParameters.HighContrast ? SystemColors.WindowTextBrush : Brushes.DarkOrange, 1);
+        var highContrast = SystemParameters.HighContrast;
+        var warningPen = new Pen(highContrast ? SystemColors.WindowTextBrush : Brushes.DarkOrange, 1);
+        var errorPen = new Pen(highContrast ? SystemColors.WindowTextBrush : Brushes.Red, 1);
         foreach (var range in ranges)
         {
             var left = Math.Max(gutter, origin + range.Left);
@@ -254,7 +266,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
                     path.LineTo(new Point(Math.Min(right, x + 2), y), true, false);
                 }
             }
-            drawing.DrawGeometry(null, pen, wave);
+            drawing.DrawGeometry(null, warnings[range.Index].IsError ? errorPen : warningPen, wave);
         }
     }
 
@@ -368,11 +380,17 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
         List<AnnotationRange>? warningRanges = flags is null ? null : [];
         List<AnnotationRange>? documentationRanges = docs is null ? null : [];
         var width = 0d;
-        if (text.Length == 0) return new(number, [], 0, null, null, SourceLine: index);
+        if (text.Length == 0)
+        {
+            AddLineEndWarning(0);
+            return new(number, [], 0, warningRanges, null, SourceLine: index);
+        }
         if (text.Length <= FragmentLength)
         {
             var fragment = FormatFragment(0, text.Length);
-            return new(number, [fragment], fragment.WidthIncludingTrailingWhitespace, warningRanges, documentationRanges,
+            width = fragment.WidthIncludingTrailingWhitespace;
+            AddLineEndWarning(width);
+            return new(number, [fragment], width, warningRanges, documentationRanges,
                 SourceLine: index, Tabs: tabColumns);
         }
 
@@ -399,8 +417,15 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
             width += fragment.WidthIncludingTrailingWhitespace;
             start = end;
         }
+        AddLineEndWarning(width);
         return new(number, fragments.ToArray(), width, warningRanges, documentationRanges,
             SourceLine: index, Tabs: tabColumns);
+
+        void AddLineEndWarning(double x)
+        {
+            if (lineEndWarnings.TryGetValue(lineStart + source.Length, out var warning))
+                (warningRanges ??= []).Add(new(x, x + 8, warning));
+        }
 
         FormattedText FormatFragment(int start, int end)
         {
