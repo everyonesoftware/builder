@@ -773,8 +773,20 @@ internal static class DocumentViews
             throw new InvalidOperationException("Disabling C# should clear syntax colors and diagnostics without changing the open source.");
         provider.Toggle();
         WaitFor(window, () => Diagnostic() is not null && (SystemParameters.HighContrast || PaintsColor(viewport)));
+        var insertion = source.IndexOf("=> ;", StringComparison.Ordinal) + 3;
+        viewport.PlaceCaret(insertion);
+        viewport.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+            new TextComposition(InputManager.Current, viewport, "42")) { RoutedEvent = TextCompositionManager.TextInputEvent });
+        if (((FileDocumentView)file.Content).Document?.Text != source.Insert(insertion, "42") ||
+            (!SystemParameters.HighContrast && !PaintsColor(viewport)) || Diagnostic() is not null)
+            throw new InvalidOperationException("A C# edit must retain existing colors but invalidate stale diagnostics before reanalysis.");
+        WaitFor(window, () => DiagnosticPoint(5) is not null);
+        if (Diagnostic() is not null)
+            throw new InvalidOperationException("Updated analysis must replace the diagnostics for the previous buffer.");
+        viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
+        WaitFor(window, () => VisibleText(tabs) == source && Diagnostic() is not null);
         while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
-        Console.WriteLine("PASS C# source colors, inline diagnostic pixels and persistent toggle");
+        Console.WriteLine("PASS C# source colors during edits, refreshed inline diagnostics and persistent toggle");
     }
 
     private static void CheckCSharpProjectCommands(MainWindow window, string root)

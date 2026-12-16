@@ -49,7 +49,7 @@ public partial class MainWindow
             return false;
         }
         CancelAnalysis(tab);
-        view.ShowEditedDocument(updated);
+        view.ShowEditedDocument(updated, start, length, text.Length);
         RefreshDirtyState(tab, view);
         _ = ReanalyzeAfterEditAsync(path, tab, view);
         return true;

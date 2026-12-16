@@ -79,7 +79,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
         ScrollOwner?.ScrollToHorizontalOffset(0);
     }
 
-    internal void ShowEditedDocument(TextDocument value)
+    internal void ShowEditedDocument(TextDocument value, int start, int removed, int inserted)
     {
         // Keep the current viewport coordinates while dropping geometry for the superseded source.
         contentWidth = HorizontalOffset == 0 ? 0 : Math.Max(0, HorizontalOffset + ViewportWidth - gutter - 2 * Inset);
@@ -89,14 +89,49 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
             VerticalOffset -= inlays.Count(entry => entry.VisualIndex < row) * RowHeight;
         }
         VerticalOffset = Math.Min(VerticalOffset, Math.Max(0, value.LineCount * RowHeight - ViewportHeight));
-        SetDisplayedDocument(value);
+        SetDisplayedDocument(value, ShiftHighlights(start, removed, inserted));
     }
 
-    private void SetDisplayedDocument(TextDocument? value)
+    // Retain color only for source that survived the edit. The analysis response will
+    // replace these provisional spans; diagnostic and hover geometry must not survive.
+    private HighlightSpan[] ShiftHighlights(int start, int removed, int inserted)
+    {
+        if (highlights.Length == 0) return highlights;
+        var end = start + removed;
+        var delta = inserted - removed;
+        var prefix = FirstSpanStartingAfter(start, useEnd: true);
+        var suffix = FirstSpanStartingAfter(end - 1, useEnd: false);
+        if (prefix == highlights.Length || (prefix == suffix && delta == 0)) return highlights;
+
+        var result = new HighlightSpan[prefix + (highlights.Length - suffix)];
+        Array.Copy(highlights, result, prefix);
+        if (delta == 0) Array.Copy(highlights, suffix, result, prefix, highlights.Length - suffix);
+        else for (int source = suffix, destination = prefix; source < highlights.Length; source++, destination++)
+        {
+            var span = highlights[source];
+            result[destination] = span with { Start = span.Start + delta };
+        }
+        return result;
+
+        int FirstSpanStartingAfter(int offset, bool useEnd)
+        {
+            int low = 0, high = highlights.Length;
+            while (low < high)
+            {
+                var middle = low + (high - low) / 2;
+                var span = highlights[middle];
+                if (span.Start + (useEnd ? span.Length : 0) <= offset) low = middle + 1;
+                else high = middle;
+            }
+            return low;
+        }
+    }
+
+    private void SetDisplayedDocument(TextDocument? value, HighlightSpan[]? retainedHighlights = null)
     {
         document = value;
         graphemeLine = -1;
-        highlights = [];
+        highlights = retainedHighlights ?? [];
         warnings = [];
         warningSpans = [];
         documentation = [];

@@ -63,7 +63,7 @@ internal static class ViewportEditing
         {
             if (!allowChange) return false;
             document = document.WithText(document.Text.Remove(start, length).Insert(start, text));
-            viewport.ShowEditedDocument(document);
+            viewport.ShowEditedDocument(document, start, length, text.Length);
             return true;
         };
         Require(!value.IsReadOnly, "The established accessible Value pattern must reflect writeability.");
@@ -126,6 +126,23 @@ internal static class ViewportEditing
         Press(Key.Z, ModifierKeys.Control);
         Require(value.Value.EndsWith("\na\t", StringComparison.Ordinal) && viewport.CaretOffset == value.Value.Length,
             "Undo must restore the selected source and its active end.");
+        document = document.WithText("class\r\nmid\t👩‍💻\nreturn");
+        viewport.ShowDocument(document);
+        var lastLine = document.GetLineStart(2);
+        viewport.ShowHighlights([new(0, 5, 0), new(7, 3, 1), new(lastLine, 6, 2)]);
+        var highlighted = Render();
+        viewport.PlaceCaret(8); // Inside the middle span, before an expanded tab and supplementary characters.
+        Press(Key.Delete);
+        var edited = Render();
+        Require(edited.AsSpan(0, rowBytes).SequenceEqual(highlighted.AsSpan(0, rowBytes)) &&
+            edited.AsSpan(2 * rowBytes).SequenceEqual(highlighted.AsSpan(2 * rowBytes)),
+            "Unchanged rows above and below an edit must keep their exact highlighted pixels without a parser response.");
+        viewport.ShowHighlights([]);
+        var plain = Render();
+        Require(!plain.AsSpan(0, rowBytes).SequenceEqual(edited.AsSpan(0, rowBytes)) &&
+            !plain.AsSpan(2 * rowBytes).SequenceEqual(edited.AsSpan(2 * rowBytes)) &&
+            plain.AsSpan(rowBytes, rowBytes).SequenceEqual(edited.AsSpan(rowBytes, rowBytes)),
+            "Only the intersecting span should be dropped; disabling highlighting must still clear everything.");
         Console.WriteLine("PASS Windows viewport selection pixels, Unicode navigation, inlay hit mapping and editing history");
 
         void Press(Key key, ModifierKeys modifiers = ModifierKeys.None) =>

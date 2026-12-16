@@ -125,14 +125,14 @@ public partial class FileDocumentView : UserControl
             new[] { $"{document.LineCount:N0} lines", state, projectStatus }.OfType<string>());
     }
 
-    internal void ShowEditedDocument(TextDocument document)
+    internal void ShowEditedDocument(TextDocument document, int start, int removed, int inserted)
     {
         Document = document;
         msBuildInlays = [];
         LanguageFailed = false;
         LanguageStatus.Text = "";
         LanguageStatus.Visibility = Visibility.Collapsed;
-        Viewport.ShowEditedDocument(document);
+        Viewport.ShowEditedDocument(document, start, removed, inserted);
     }
 
     internal void ShowEditError(string? error)
