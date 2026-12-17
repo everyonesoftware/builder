@@ -1,0 +1,25 @@
+--- a/src/VirtualTerminal.WPF/Rendering/TerminalRenderer.cs
++++ b/src/VirtualTerminal.WPF/Rendering/TerminalRenderer.cs
+@@ -127,7 +127,8 @@
+             if (!style.BackgroundIsDefault || style.Inverse || selected)
+                 drawingContext.DrawRectangle(Brush(bg), null, new Rect(x, yOffset, width, cellH));
+ 
+-            if (style.Continuation)
++            // Keep the background, but do not paint concealed glyphs or decorations.
++            if (style.Continuation || style.Conceal)
+                 continue;
+ 
+             // Trailing blanks carry the default style and background, so they contribute no
+@@ -436,10 +437,8 @@
+         if (style.Inverse)
+             (fg, bg) = (bg, fg);
+ 
+-        if (style.Conceal)
+-            fg = bg;
+-
+-        if (selected && style.ForegroundIsDefault && style.BackgroundIsDefault && !style.Inverse)
++        // Use one selection palette regardless of the cell's ANSI or inverse colors.
++        if (selected)
+             (fg, bg) = (_options.DefaultBackground, _options.DefaultForeground);
+ 
+         return new ResolvedColors(fg, bg);

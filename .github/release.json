@@ -12,7 +12,7 @@
       "prepare": "scripts/prepare-windows-release.mjs",
       "path": "artifacts/release-windows",
       "evidencePath": "artifacts/windows-installer-evidence",
-      "inputs": ["apps/windows/", ".config/dotnet-tools.json", "scripts/test-windows-installer.ps1"]
+      "inputs": ["apps/windows/", "third-party/virtualterminal/", ".config/dotnet-tools.json", "scripts/test-windows-installer.ps1"]
     }
   }
 }

@@ -75,6 +75,7 @@ internal static class DocumentViews
                     CheckScrollbarGutters(window, root);
                     CheckMarkdownIcon(window);
                     TerminalSessionTests.Run(root);
+                    TerminalSelectionTests.Run();
                 }
                 finally { window.Close(); }
             }
