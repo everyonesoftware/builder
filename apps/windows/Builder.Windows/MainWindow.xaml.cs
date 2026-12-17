@@ -54,6 +54,7 @@ public partial class MainWindow : Window
         InitializeCSharpProjectCommands();
         InitializeEditing();
         InitializeSearch();
+        InitializeTerminal();
         AboutVersion.Text = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
         Explorer.AddHandler(TreeViewItem.SelectedEvent, new RoutedEventHandler((_, e) =>
             selectedContainer = e.OriginalSource as TreeViewItem));
@@ -113,6 +114,7 @@ public partial class MainWindow : Window
         if (e.Source != DocumentTabs) return;
         var tab = DocumentTabs.SelectedItem as TabItem;
         TrackSearchSelection(tab);
+        TrackTerminalSelection(tab);
         RefreshCSharpProjectCommands();
         RefreshMarkdownModes();
         RefreshSharedMsBuild(tab);
@@ -148,6 +150,7 @@ public partial class MainWindow : Window
         if (index < 0) return;
 
         if (tab.Tag is string path) fileTabs.Remove(path);
+        ForgetTerminal(tab);
         if (tab.Content is WorkspaceSearchView search)
         {
             searchTabs.Remove(tab);
@@ -401,6 +404,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        StopTerminals();
         SaveWorkspace();
         foreach (var tab in searchTabs) ((WorkspaceSearchView)tab.Content).DisposeSearch();
         StopExtensions();

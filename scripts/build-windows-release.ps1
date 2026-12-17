@@ -34,6 +34,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $payload "Assets/Shell/$($icon.Hash)
 }
 
 $download = "Builder-$version-win-x64.zip"
+if (-not (Test-Path -LiteralPath (Join-Path $payload 'ThirdPartyLicenses/VirtualTerminal.txt') -PathType Leaf)) {
+    throw 'The published terminal dependency license is missing.'
+}
 $zip = Join-Path $staging $download
 [IO.Compression.ZipFile]::CreateFromDirectory($payload, $zip)
 $packages = Join-Path $staging 'velopack'

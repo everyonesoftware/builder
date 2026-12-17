@@ -3,6 +3,7 @@
 Builder is a Windows-first text editor built around its own document model and text viewport. Open a folder in the sidebar or open a standalone file to edit it.
 
 - **Open Folder** · `Ctrl+Shift+O`
+- **Terminal** · **View → Terminal** or `` Ctrl+` ``. Open a PowerShell session in a document tab, starting in the workspace folder (or the active file’s folder if there is no workspace). Toggle back to your previous tab without ending the session. Use **+** for another session; closing its tab ends it.
 - **Open File** · `Ctrl+O`. Select one or more files. Each opens in its own tab; switch between tabs to pick up where you left off, or click a tab’s **×** to close it.
 - **Workspace Search** · `Ctrl+Shift+F` opens or returns to your most recent search. Search filenames and text in the open folder (or open documents if there is no folder). Use **All**, **Filenames**, or **Contents** to narrow the results. Select a hit with the arrow keys and press **Enter** to open it; text hits select the matching text. Use **+** in the tab strip for a separate search, and **F5** in a search tab to run it again. Each search keeps its own query and results while open.
 - **Recent files and folders** · In **File**, hover over **Open File…** or **Open Folder…**, or use the arrow at the right of either command. Each flyout lists up to ten recent items, newest first, with their parent paths. Click the command itself for the picker.

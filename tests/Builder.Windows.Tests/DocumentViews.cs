@@ -61,6 +61,7 @@ internal static class DocumentViews
                 {
                     CheckLiveExplorer(window, root);
                     CheckSearchTabs(window, root);
+                    CheckTerminalTab(window);
                     CheckExplorerDirectoryReplacement(window, root);
                     CheckExplorerSelectionAfterDelete(window, root);
                     var menu = (MenuItem)window.FindName("FileMenu");
@@ -73,6 +74,7 @@ internal static class DocumentViews
                     CheckPickerHover(menu);
                     CheckScrollbarGutters(window, root);
                     CheckMarkdownIcon(window);
+                    TerminalSessionTests.Run(root);
                 }
                 finally { window.Close(); }
             }
@@ -82,6 +84,36 @@ internal static class DocumentViews
         thread.Start();
         thread.Join();
         failure?.Throw();
+    }
+
+    private static void CheckTerminalTab(MainWindow window)
+    {
+        if (window.FindName("TerminalItem") is not MenuItem { Command: RoutedCommand toggle, InputGestureText: "Ctrl+`" })
+            throw new InvalidOperationException("View must expose the Terminal command and its shortcut.");
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        var previous = tabs.SelectedItem;
+        toggle.Execute(null, window);
+        if (tabs.SelectedItem is not TabItem { Header: "Terminal · PowerShell" } terminal)
+            throw new InvalidOperationException("Opening the terminal must select a dedicated document tab.");
+        var session = ((DockPanel)terminal.Content).Children.OfType<TerminalSessionView>().Single();
+        toggle.Execute(null, window);
+        if (!ReferenceEquals(tabs.SelectedItem, previous)) throw new InvalidOperationException("Toggling Terminal must return to the previous tab.");
+        session.SendInput("Write-Output ('Hidden_' + 'session_ok')\r");
+        toggle.Execute(null, window);
+        if (!ReferenceEquals(tabs.SelectedItem, terminal)) throw new InvalidOperationException("Terminal must reuse the existing session on reopen.");
+        WaitFor(window, () => session.ScreenText.Contains("Hidden_session_ok", StringComparison.Ordinal), timeoutMs: 20_000);
+        WaitFor(window, () => Visuals(terminal.Content as DockPanel ?? throw new InvalidOperationException()).OfType<Button>().Count() >= 3);
+        Button Action(TabItem tab, string name) => Visuals((DockPanel)tab.Content).OfType<Button>().Single(b => AutomationProperties.GetName(b) == name);
+        Action(terminal, "New terminal session").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (tabs.SelectedItem is not TabItem { Header: "Terminal · PowerShell 2" } second || !tabs.Items.Contains(terminal))
+            throw new InvalidOperationException("New terminal session must leave the first one open.");
+        Action(second, "End terminal session").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (tabs.Items.Contains(second) || !tabs.Items.Contains(terminal))
+            throw new InvalidOperationException("End session must close only the chosen terminal.");
+        tabs.SelectedItem = terminal;
+        toggle.Execute(null, window);
+        if (!ReferenceEquals(tabs.SelectedItem, previous)) throw new InvalidOperationException("Terminal actions must preserve the previous document.");
+        Console.WriteLine("PASS Terminal tab: View command, previous document, session reuse, independent new and end actions");
     }
 
     private static void CheckSearchTabs(MainWindow window, string root)
