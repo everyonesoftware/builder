@@ -88,32 +88,37 @@ internal static class DocumentViews
 
     private static void CheckTerminalTab(MainWindow window)
     {
-        if (window.FindName("TerminalItem") is not MenuItem { Command: RoutedCommand toggle, InputGestureText: "Ctrl+`" })
+        if (window.FindName("TerminalItem") is not MenuItem { Header: "New _Terminal", Command: RoutedCommand create, InputGestureText: "Ctrl+`" } ||
+            window.InputBindings.OfType<KeyBinding>().All(binding => binding.Command != create || binding.Key != Key.Oem3 || binding.Modifiers != ModifierKeys.Control))
             throw new InvalidOperationException("View must expose the Terminal command and its shortcut.");
         var tabs = (TabControl)window.FindName("DocumentTabs");
-        var previous = tabs.SelectedItem;
-        toggle.Execute(null, window);
-        if (tabs.SelectedItem is not TabItem { Header: "Terminal · PowerShell" } terminal)
-            throw new InvalidOperationException("Opening the terminal must select a dedicated document tab.");
-        var session = ((DockPanel)terminal.Content).Children.OfType<TerminalSessionView>().Single();
-        toggle.Execute(null, window);
-        if (!ReferenceEquals(tabs.SelectedItem, previous)) throw new InvalidOperationException("Toggling Terminal must return to the previous tab.");
+        if (window.FindName("TerminalButton") is not null || window.FindName("WorkspaceSearchButton") is not null)
+            throw new InvalidOperationException("Search and Terminal must not appear in the title bar.");
+        var search = tabs.Items.OfType<TabItem>().First(tab => tab.Content is WorkspaceSearchView);
+        var file = tabs.Items.OfType<TabItem>().First(tab => tab.Content is FileDocumentView);
+        tabs.ApplyTemplate();
+        var plus = (Button?)tabs.Template.FindName("NewTerminalTabButton", tabs) ?? throw new InvalidOperationException("Missing tab-strip plus.");
+        tabs.SelectedItem = search;
+        if (plus.Visibility != Visibility.Visible || !ReferenceEquals(plus.Command, create))
+            throw new InvalidOperationException("Plus must create a terminal from Search.");
+        tabs.SelectedItem = file;
+        if (plus.Visibility != Visibility.Collapsed) throw new InvalidOperationException("Plus must be hidden on a file tab.");
+        create.Execute(null, window);
+        if (tabs.SelectedItem is not TabItem { Header: "Terminal · PowerShell", Content: TerminalSessionView session } terminal || plus.Visibility != Visibility.Visible)
+            throw new InvalidOperationException("Terminal must fill the tab directly with the strip plus visible.");
+        create.Execute(null, window);
+        if (tabs.SelectedItem is not TabItem { Header: "Terminal · PowerShell 2", Content: TerminalSessionView } second || !tabs.Items.Contains(terminal))
+            throw new InvalidOperationException("New Terminal must create an independent session even from a Terminal tab.");
         session.SendInput("Write-Output ('Hidden_' + 'session_ok')\r");
-        toggle.Execute(null, window);
-        if (!ReferenceEquals(tabs.SelectedItem, terminal)) throw new InvalidOperationException("Terminal must reuse the existing session on reopen.");
+        tabs.SelectedItem = terminal;
         WaitFor(window, () => session.ScreenText.Contains("Hidden_session_ok", StringComparison.Ordinal), timeoutMs: 20_000);
-        WaitFor(window, () => Visuals(terminal.Content as DockPanel ?? throw new InvalidOperationException()).OfType<Button>().Count() >= 3);
-        Button Action(TabItem tab, string name) => Visuals((DockPanel)tab.Content).OfType<Button>().Single(b => AutomationProperties.GetName(b) == name);
-        Action(terminal, "New terminal session").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if (tabs.SelectedItem is not TabItem { Header: "Terminal · PowerShell 2" } second || !tabs.Items.Contains(terminal))
-            throw new InvalidOperationException("New terminal session must leave the first one open.");
-        Action(second, "End terminal session").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitFor(window, () => Visuals(second).OfType<Button>().Any(button => ReferenceEquals(button.Tag, second)));
+        Visuals(second).OfType<Button>().Single(button => ReferenceEquals(button.Tag, second)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (tabs.Items.Contains(second) || !tabs.Items.Contains(terminal))
             throw new InvalidOperationException("End session must close only the chosen terminal.");
-        tabs.SelectedItem = terminal;
-        toggle.Execute(null, window);
-        if (!ReferenceEquals(tabs.SelectedItem, previous)) throw new InvalidOperationException("Terminal actions must preserve the previous document.");
-        Console.WriteLine("PASS Terminal tab: View command, previous document, session reuse, independent new and end actions");
+        tabs.SelectedItem = file;
+        if (plus.Visibility != Visibility.Collapsed) throw new InvalidOperationException("Switching back to a document must hide plus.");
+        Console.WriteLine("PASS Terminal tabs: no title-bar buttons or toolbar, contextual plus, new sessions, and independent close");
     }
 
     private static void CheckSearchTabs(MainWindow window, string root)
@@ -126,8 +131,8 @@ internal static class DocumentViews
         WaitFor(window, () => opened.IsCompleted);
         opened.GetAwaiter().GetResult();
         var tabs = (TabControl)window.FindName("DocumentTabs");
-        if (window.FindName("WorkspaceSearchButton") is not Button { Command: RoutedCommand open })
-            throw new InvalidOperationException("Workspace Search must be discoverable in the window and bound to a command.");
+        if (window.FindName("NewSearchItem") is not MenuItem { Command: RoutedCommand open, InputGestureText: "Ctrl+Shift+F" })
+            throw new InvalidOperationException("New Search must be discoverable under View.");
         if (window.InputBindings.OfType<KeyBinding>().All(binding => binding.Command != open || binding.Key != Key.F ||
             binding.Modifiers != (ModifierKeys.Control | ModifierKeys.Shift)))
             throw new InvalidOperationException("Workspace Search must use Ctrl+Shift+F.");
@@ -176,10 +181,7 @@ internal static class DocumentViews
         disclosure.IsExpanded = true;
         WaitFor(window, () => Visuals(disclosure).OfType<ListBoxItem>().Any(Shown));
 
-        tabs.ApplyTemplate();
-        if (tabs.Template.FindName("NewSearchTabButton", tabs) is not Button { Command: RoutedCommand create })
-            throw new InvalidOperationException("The document tab strip must provide New Search.");
-        create.Execute(null, window);
+        open.Execute(null, window);
         var second = (TabItem)tabs.SelectedItem;
         var secondQuery = SearchControl<TextBox>(second, "SearchQuery");
         var secondResults = SearchControl<ListBox>(second, "SearchResults");
@@ -214,9 +216,9 @@ internal static class DocumentViews
         var source = (FileDocumentView)tabs.SelectedContent;
         var end = source.Document!.Text.Length;
         if (source.Viewport.ReplaceText?.Invoke(end, 0, "draft-only hit\n") != true) throw new InvalidOperationException("Could not edit search fixture.");
-        open.Execute(null, window);
+        tabs.SelectedItem = first;
         if (!ReferenceEquals(tabs.SelectedItem, first) || results.SelectedIndex != 1 || tabs.Items.IndexOf(second) < 0)
-            throw new InvalidOperationException("Find again must return to the last search and its selected hit.");
+            throw new InvalidOperationException("Returning to the search tab must retain its selected hit.");
         try
         {
             query.Text = "draft-only";
@@ -263,7 +265,7 @@ internal static class DocumentViews
         SearchControl<Button>(first, "OpenSearchResult").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         WaitFor(window, () => tabs.SelectedContent is FileDocumentView current &&
             current.Viewport.CaretOffset == "first\r\n🌱 workspace ".Length);
-        open.Execute(null, window);
+        tabs.SelectedItem = first;
 
         var ignore = Path.Combine(folder, ".gitignore");
         File.WriteAllText(ignore, "unrelated\n");
@@ -292,7 +294,7 @@ internal static class DocumentViews
         if (aliasView.Viewport.ReplaceText?.Invoke(originalLength, 0, draft) != true) throw new InvalidOperationException("Could not edit casing fixture.");
         try
         {
-            open.Execute(null, window);
+            tabs.SelectedItem = first;
             SearchControl<RadioButton>(first, "ContentMatches").IsChecked = true;
             query.Text = "unsaved-casing-hit";
             SearchControl<Button>(first, "RefreshSearch").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -305,7 +307,7 @@ internal static class DocumentViews
         finally { aliasView.Viewport.ReplaceText?.Invoke(originalLength, draft.Length, ""); }
         File.WriteAllText(Path.Combine(folder, "a-many.txt"), "group-check\ngroup-check\ngroup-check");
         File.WriteAllText(Path.Combine(folder, "b-few.txt"), "group-check");
-        open.Execute(null, window);
+        tabs.SelectedItem = first;
         query.Text = "group-check";
         var refresh = SearchControl<Button>(first, "RefreshSearch");
         refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

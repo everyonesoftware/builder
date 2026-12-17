@@ -217,7 +217,8 @@
     <Window.InputBindings>
         <KeyBinding Gesture="Ctrl+O" Command="{x:Static local:MainWindow.OpenFileCommand}"/>
         <KeyBinding Gesture="Ctrl+Shift+O" Command="{x:Static local:MainWindow.OpenFolderCommand}"/>
-        <KeyBinding Gesture="Ctrl+Shift+F" Command="{x:Static local:MainWindow.WorkspaceSearchCommand}"/>
+        <KeyBinding Gesture="Ctrl+Shift+F" Command="{x:Static local:MainWindow.NewSearchTabCommand}"/>
+        <KeyBinding Key="Oem3" Modifiers="Control" Command="{x:Static local:MainWindow.NewTerminalCommand}"/>
     </Window.InputBindings>
     <Grid>
         <Grid.RowDefinitions>
@@ -250,9 +251,10 @@
                     <MenuItem x:Name="ViewMenu" Header="_View" AutomationProperties.AutomationId="ViewMenu">
                         <MenuItem x:Name="ExtensionsItem" Header="_Extensions" AutomationProperties.AutomationId="ExtensionsItem"
                                   Click="ShowExtensions"/>
-                        <MenuItem x:Name="TerminalItem" Header="_Terminal" InputGestureText="Ctrl+`"
-                                  Command="{x:Static local:MainWindow.ToggleTerminalCommand}"/>
-                        <MenuItem Header="New Terminal" Command="{x:Static local:MainWindow.NewTerminalCommand}"/>
+                        <MenuItem x:Name="NewSearchItem" Header="New _Search" InputGestureText="Ctrl+Shift+F"
+                                  Command="{x:Static local:MainWindow.NewSearchTabCommand}"/>
+                        <MenuItem x:Name="TerminalItem" Header="New _Terminal" InputGestureText="Ctrl+`"
+                                  Command="{x:Static local:MainWindow.NewTerminalCommand}"/>
                     </MenuItem>
                     <MenuItem Header="_Code" AutomationProperties.AutomationId="CodeMenu">
                         <MenuItem x:Name="LoadCSharpProjectItem" AutomationProperties.AutomationId="LoadCSharpProjectItem" Header="Load C# Project or Solution…" Click="PickCSharpProject"/>
@@ -264,25 +266,6 @@
                         <MenuItem x:Name="ShowCSharpDiagnosticsItem" Header="C# File Diagnostics" Click="ShowCSharpDiagnostics"/>
                     </MenuItem>
                 </Menu>
-            </StackPanel>
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,146,0">
-                <Button x:Name="WorkspaceSearchButton" Padding="8,3" Command="{x:Static local:MainWindow.WorkspaceSearchCommand}"
-                        ToolTip="Workspace Search (Ctrl+Shift+F)" AutomationProperties.Name="Workspace Search"
-                        AutomationProperties.AcceleratorKey="Ctrl+Shift+F" shell:WindowChrome.IsHitTestVisibleInChrome="True">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Margin="0,0,7,0" VerticalAlignment="Center"/>
-                        <TextBlock Text="Search"/>
-                    </StackPanel>
-                </Button>
-                <Button x:Name="TerminalButton" Margin="5,0,0,0" Padding="8,3"
-                        Command="{x:Static local:MainWindow.ToggleTerminalCommand}" ToolTip="Terminal (Ctrl+`)"
-                        AutomationProperties.Name="Terminal" AutomationProperties.AcceleratorKey="Ctrl+`"
-                        shell:WindowChrome.IsHitTestVisibleInChrome="True">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="&gt;_" FontFamily="Consolas" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                        <TextBlock Text="Terminal"/>
-                    </StackPanel>
-                </Button>
             </StackPanel>
         </Grid>
         <Grid Grid.Row="1" Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
@@ -379,10 +362,21 @@
                                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}" StrokeThickness="1.25"/>
                                         </ToggleButton>
                                     </StackPanel>
-                                    <Button x:Name="NewSearchTabButton" Content="+" DockPanel.Dock="Right" Width="30" Height="28"
+                                    <Button x:Name="NewTerminalTabButton" Content="+" DockPanel.Dock="Right" Width="30" Height="28"
                                             MinWidth="0" Padding="0" FontSize="18" Margin="4,0,2,0" VerticalAlignment="Center"
-                                            Command="{x:Static local:MainWindow.NewSearchTabCommand}"
-                                            AutomationProperties.Name="New Search tab" ToolTip="New Search tab"/>
+                                            Command="{x:Static local:MainWindow.NewTerminalCommand}"
+                                            AutomationProperties.Name="New Terminal tab" ToolTip="New Terminal tab">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding ShowNewTerminalButton, RelativeSource={RelativeSource AncestorType=local:MainWindow}}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                    </Button>
                                     <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
                                                   Focusable="False" PanningMode="HorizontalOnly">
                                         <StackPanel IsItemsHost="True" Orientation="Horizontal"

@@ -113,8 +113,8 @@ public partial class MainWindow : Window
     {
         if (e.Source != DocumentTabs) return;
         var tab = DocumentTabs.SelectedItem as TabItem;
-        TrackSearchSelection(tab);
-        TrackTerminalSelection(tab);
+        if (tab?.Content is FileDocumentView) lastFileTab = tab;
+        SetValue(ShowNewTerminalButtonPropertyKey, tab?.Content is WorkspaceSearchView or TerminalSessionView);
         RefreshCSharpProjectCommands();
         RefreshMarkdownModes();
         RefreshSharedMsBuild(tab);
@@ -150,13 +150,9 @@ public partial class MainWindow : Window
         if (index < 0) return;
 
         if (tab.Tag is string path) fileTabs.Remove(path);
-        ForgetTerminal(tab);
-        if (tab.Content is WorkspaceSearchView search)
-        {
-            searchTabs.Remove(tab);
-            search.DisposeSearch();
-        }
-        if (searchReturnDocument == tab) searchReturnDocument = null;
+        if (tab.Content is TerminalSessionView terminal) terminal.Stop();
+        if (tab.Content is WorkspaceSearchView search) search.DisposeSearch();
+        if (lastFileTab == tab) lastFileTab = null;
         CancelFileOpen(tab);
         CancelAnalysis(tab);
         CancelEditAnalysis(tab);
@@ -173,7 +169,7 @@ public partial class MainWindow : Window
         if (restoreFocus)
         {
             if (DocumentTabs.SelectedItem is TabItem next) next.Focus();
-            else if (tab.Content is WorkspaceSearchView) WorkspaceSearchButton.Focus();
+            else if (tab.Content is WorkspaceSearchView or TerminalSessionView) ViewMenu.Focus();
             else if (tab == ExtensionsTab) ViewMenu.Focus();
             else FileMenu.Focus();
         }
@@ -406,7 +402,8 @@ public partial class MainWindow : Window
     {
         StopTerminals();
         SaveWorkspace();
-        foreach (var tab in searchTabs) ((WorkspaceSearchView)tab.Content).DisposeSearch();
+        foreach (var tab in DocumentTabs.Items.OfType<TabItem>())
+            if (tab.Content is WorkspaceSearchView search) search.DisposeSearch();
         StopExtensions();
         foreach (var tab in pendingEditAnalysis.Keys.ToArray()) CancelEditAnalysis(tab);
         ReleaseCSharpProject();

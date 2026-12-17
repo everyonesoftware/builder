@@ -12,13 +12,10 @@ namespace Builder.Windows;
 
 public partial class MainWindow
 {
-    public static RoutedCommand WorkspaceSearchCommand { get; } = new();
     public static RoutedCommand NewSearchTabCommand { get; } = new();
 
-    // Last-used order is independent of the visual order in the document strip.
-    private readonly List<TabItem> searchTabs = [];
     private readonly SemaphoreSlim searchWorkers = new(2);
-    private TabItem? searchReturnDocument;
+    private TabItem? lastFileTab;
     private long searchNavigation;
     private SearchCatalogCache searchCatalog = new();
 
@@ -29,12 +26,7 @@ public partial class MainWindow
 
     private void InitializeSearch()
     {
-        WorkspaceSearchButton.CommandTarget = this;
-        CommandBindings.Add(new(WorkspaceSearchCommand, (_, _) =>
-        {
-            if (searchTabs.LastOrDefault() is { } tab) ActivateSearch(tab, selectQuery: true);
-            else CreateSearch();
-        }));
+        NewSearchItem.CommandTarget = this;
         CommandBindings.Add(new(NewSearchTabCommand, (_, _) => CreateSearch()));
     }
 
@@ -55,33 +47,18 @@ public partial class MainWindow
         view.BackRequested += ReturnFromSearch;
         view.RefreshRequested += () => searchCatalog = new();
         view.ResultRequested += (hit, query) => OpenSearchResultAsync(tab, view, hit, query);
-        ActivateSearch(tab, selectQuery: false);
-    }
-
-    private void ActivateSearch(TabItem tab, bool selectQuery)
-    {
         ActivateTab(tab);
         _ = Dispatcher.InvokeAsync(() =>
         {
-            if (tab.IsSelected && tab.Content is WorkspaceSearchView view) view.FocusQuery(selectQuery);
+            if (tab.IsSelected) view.FocusQuery();
         }, DispatcherPriority.Input);
-    }
-
-    private void TrackSearchSelection(TabItem? tab)
-    {
-        if (tab?.Content is WorkspaceSearchView)
-        {
-            searchTabs.Remove(tab);
-            searchTabs.Add(tab);
-        }
-        else if (tab?.Content is FileDocumentView) searchReturnDocument = tab;
     }
 
     private void ReturnFromSearch()
     {
-        var destination = searchReturnDocument is { } previous && DocumentTabs.Items.Contains(previous) ? previous
+        var destination = lastFileTab is { } previous && DocumentTabs.Items.Contains(previous) ? previous
             : DocumentTabs.Items.OfType<TabItem>().LastOrDefault(tab => tab.Content is not WorkspaceSearchView);
-        if (destination is null) { WorkspaceSearchButton.Focus(); return; }
+        if (destination is null) { ViewMenu.Focus(); return; }
         ActivateTab(destination);
         _ = Dispatcher.InvokeAsync(() =>
         {
@@ -94,7 +71,8 @@ public partial class MainWindow
     private void RefreshSearchScope()
     {
         searchCatalog = new();
-        foreach (var tab in searchTabs) ((WorkspaceSearchView)tab.Content).SetScope(workspacePath, refresh: true);
+        foreach (var tab in DocumentTabs.Items.OfType<TabItem>())
+            if (tab.Content is WorkspaceSearchView search) search.SetScope(workspacePath, refresh: true);
     }
 
     private async Task<SearchSummary> SearchWorkspaceAsync(string query, SearchMode mode, Action<IReadOnlyList<SearchHit>> report,

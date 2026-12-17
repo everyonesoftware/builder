@@ -55,11 +55,7 @@ public partial class WorkspaceSearchView : UserControl
         if (refresh) Refresh();
     }
 
-    internal void FocusQuery(bool select)
-    {
-        SearchQuery.Focus();
-        if (select) SearchQuery.SelectAll();
-    }
+    internal void FocusQuery() => SearchQuery.Focus();
 
     internal void DisposeSearch()
     {
