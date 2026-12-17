@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Automation;
@@ -97,7 +98,7 @@ public partial class MainWindow
     }
 
     private async Task<SearchSummary> SearchWorkspaceAsync(string query, SearchMode mode, Action<IReadOnlyList<SearchHit>> report,
-        CancellationToken cancellation)
+        SearchDiagnostics trace, CancellationToken cancellation)
     {
         var folder = workspaceFolder;
         var root = workspacePath;
@@ -106,6 +107,7 @@ public partial class MainWindow
         var buffers = new Dictionary<string, TextDocument>(StringComparer.Ordinal);
         foreach (var (path, tab) in fileTabs)
             if (tab.Content is FileDocumentView { Document: { } document }) buffers.Add(path, document);
+        trace.Begin(root is null ? "open-documents" : "folder", buffers.Count);
 
         await searchWorkers.WaitAsync(cancellation);
         try
@@ -118,6 +120,7 @@ public partial class MainWindow
                 if (canCache)
                     lock (cache)
                         if (cache.Entry is { } entry && entry.Revision == revision) files = entry.Catalog;
+                trace.CatalogStarted(files is not null ? "hit" : canCache ? "miss" : "unavailable");
                 if (files is null)
                 {
                     files = WorkspaceSearch.FindFiles(root, buffers.Keys, cancellation, ReadSearchDocument);
@@ -125,11 +128,29 @@ public partial class MainWindow
                         lock (cache)
                             if (stable == folder.SearchRevision) cache.Entry = (stable, files);
                 }
+                trace.ScanStarted(files);
                 return WorkspaceSearch.Search(files, buffers, query, mode, batch =>
                 {
                     // Wait for one UI batch before producing the next rather than flooding the dispatcher.
-                    Dispatcher.InvokeAsync(() => report(batch), DispatcherPriority.Background, cancellation).Task.GetAwaiter().GetResult();
-                }, cancellation, ReadSearchDocument);
+                    var queuedAt = Stopwatch.GetTimestamp();
+                    Dispatcher.InvokeAsync(() =>
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        report(batch);
+                        trace.BatchShown(batch, queuedAt);
+                    }, DispatcherPriority.Background, cancellation).Task.GetAwaiter().GetResult();
+                }, cancellation, (path, token) =>
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    int? characters = null;
+                    try
+                    {
+                        var document = ReadSearchDocument(path, token);
+                        characters = document.Text.Length;
+                        return document;
+                    }
+                    finally { if (!token.IsCancellationRequested) trace.ReadFinished(SearchDiagnostics.Elapsed(started), characters); }
+                });
             }, cancellation);
         }
         finally { searchWorkers.Release(); }

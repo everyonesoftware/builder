@@ -14,7 +14,10 @@
                 <Button x:Name="RefreshSearch" DockPanel.Dock="Right" Content="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                         MinWidth="28" Padding="4,2" Click="RefreshQuery" ToolTip="Run search again (F5)"
                         AutomationProperties.Name="Run search again" AutomationProperties.AcceleratorKey="F5"/>
-                <TextBlock Text="Workspace Search" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
+                <Button x:Name="CopySearchDiagnostics" DockPanel.Dock="Right" Content="Copy diagnostics" Margin="0,0,6,0"
+                        IsEnabled="False" Click="CopyDiagnostics" ToolTip="Copy timings and counts for this search. No query text, paths, or file contents."/>
+                <TextBlock Text="Workspace Search" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis"/>
             </DockPanel>
             <TextBlock x:Name="SearchScope" Margin="0,4,0,8" Opacity="0.8" TextTrimming="CharacterEllipsis"/>
             <DockPanel HorizontalAlignment="Left" Width="{Binding ActualWidth, ElementName=SearchEntry}" MaxWidth="610" LastChildFill="True">

@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -15,7 +16,9 @@ namespace Builder.Windows;
 public partial class WorkspaceSearchView : UserControl
 {
     private readonly ObservableCollection<ResultRow> matches = [];
-    private readonly Func<string, SearchMode, Action<IReadOnlyList<SearchHit>>, CancellationToken, Task<SearchSummary>> search;
+    private readonly Func<string, SearchMode, Action<IReadOnlyList<SearchHit>>, SearchDiagnostics, CancellationToken, Task<SearchSummary>> search;
+    private SearchDiagnostics? diagnostics;
+    internal Action<string> WriteDiagnosticsClipboard { get; set; } = text => Clipboard.SetText(text);
     private CancellationTokenSource? running;
     private double scrollOffset;
     private int filenames, lines;
@@ -28,7 +31,7 @@ public partial class WorkspaceSearchView : UserControl
     internal event Action? RefreshRequested;
     internal event Func<SearchHit, string, Task>? ResultRequested;
 
-    internal WorkspaceSearchView(Func<string, SearchMode, Action<IReadOnlyList<SearchHit>>, CancellationToken, Task<SearchSummary>> search)
+    internal WorkspaceSearchView(Func<string, SearchMode, Action<IReadOnlyList<SearchHit>>, SearchDiagnostics, CancellationToken, Task<SearchSummary>> search)
     {
         this.search = search;
         InitializeComponent();
@@ -85,12 +88,16 @@ public partial class WorkspaceSearchView : UserControl
         var query = SearchQuery.Text;
         if (query.Length == 0)
         {
+            diagnostics = null;
+            CopySearchDiagnostics.IsEnabled = false;
             SetStatus("Type to search filenames or text.");
             return;
         }
 
         var mode = FilenameMatches.IsChecked == true ? SearchMode.Filenames
             : ContentMatches.IsChecked == true ? SearchMode.Contents : SearchMode.All;
+        var trace = diagnostics = new(mode, query.Length);
+        CopySearchDiagnostics.IsEnabled = true;
         using var request = new CancellationTokenSource();
         running = request;
         var token = request.Token;
@@ -108,7 +115,8 @@ public partial class WorkspaceSearchView : UserControl
                 }
                 if (SearchResults.SelectedIndex < 0 && matches.Count > 0) SearchResults.SelectedIndex = 0;
                 SetStatus(Counts(mode) + " · Searching…", announce: false);
-            }, token);
+            }, trace, token);
+            trace.Finish("completed", summary);
             if (running != request || token.IsCancellationRequested) return;
             var status = matches.Count == 0 ? (summary.Skipped > 0 ? "No matches in files that could be searched." : "No matches.")
                 : Counts(mode);
@@ -116,9 +124,10 @@ public partial class WorkspaceSearchView : UserControl
             if (summary.Truncated) status += " · Result limit reached. Narrow your search.";
             SetStatus(status);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { trace.Finish("canceled"); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
+            trace.Finish("failed");
             if (running == request && !token.IsCancellationRequested) SetStatus($"Couldn’t complete search. {error.Message}");
         }
         finally { if (running == request) running = null; }
@@ -139,6 +148,12 @@ public partial class WorkspaceSearchView : UserControl
     }
 
     private void ClearQuery(object sender, RoutedEventArgs e) { SearchQuery.Clear(); SearchQuery.Focus(); }
+    private void CopyDiagnostics(object sender, RoutedEventArgs e)
+    {
+        if (diagnostics is null) return;
+        try { WriteDiagnosticsClipboard(diagnostics.Export()); }
+        catch (ExternalException) { SetStatus("Clipboard unavailable. Try copying diagnostics again."); }
+    }
     private void RefreshQuery(object sender, RoutedEventArgs e) => RefreshFromDisk();
 
     private void RefreshFromDisk()

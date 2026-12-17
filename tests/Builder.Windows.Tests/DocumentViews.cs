@@ -104,8 +104,27 @@ internal static class DocumentViews
         var first = (TabItem)tabs.SelectedItem;
         var query = SearchControl<TextBox>(first, "SearchQuery");
         var results = SearchControl<ListBox>(first, "SearchResults");
+        var copy = SearchControl<Button>(first, "CopySearchDiagnostics");
+        string diagnostics = "";
+        ((WorkspaceSearchView)first.Content).WriteDiagnosticsClipboard = value => diagnostics = value;
+        if (copy.IsEnabled) throw new InvalidOperationException("An empty query must not export an older search.");
         query.Text = "workspace";
+        copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (!diagnostics.Contains("state=running; stage=debounce", StringComparison.Ordinal))
+            throw new InvalidOperationException("Diagnostics must be copyable before a slow search returns.");
         WaitFor(window, () => results.Items.Count == 2);
+        WaitFor(window, () =>
+        {
+            copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            return diagnostics.Contains("state=completed", StringComparison.Ordinal);
+        });
+        if (!diagnostics.Contains("catalog_files=1; discovery_skipped=0; read_attempts=1; read_failures=0", StringComparison.Ordinal) ||
+            !diagnostics.Contains("filename_hits=1; content_line_hits=1; skipped_total=0; truncated=false", StringComparison.Ordinal) ||
+            diagnostics.Contains("first_content_ms=n/a", StringComparison.Ordinal) || diagnostics.Contains("first_filename_ms=n/a", StringComparison.Ordinal) ||
+            diagnostics.Contains("workspace", StringComparison.OrdinalIgnoreCase) || diagnostics.Contains(folder, StringComparison.OrdinalIgnoreCase) ||
+            diagnostics.Contains("watch", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Copy diagnostics must include measured work without query, path, or source text.");
+        Console.WriteLine("PASS Workspace Search diagnostics: in-flight and completed reports, exact counters, and redaction");
         if (!Equals(first.Header, "Search: workspace")) throw new InvalidOperationException("Search tab must show its query.");
 
         tabs.ApplyTemplate();
@@ -121,6 +140,9 @@ internal static class DocumentViews
         SearchControl<RadioButton>(second, "ContentMatches").IsChecked = true;
         WaitFor(window, () => secondResults.Items.Count == 1);
         tabs.SelectedItem = first;
+        var previousDiagnostics = diagnostics;
+        copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (!Equals(previousDiagnostics, diagnostics)) throw new InvalidOperationException("Another tab overwrote finished search diagnostics.");
         if (query.Text != "workspace" || results.Items.Count != 2 || !Equals(second.Header, "Search: watch") ||
             SearchControl<RadioButton>(first, "AllMatches").IsChecked != true)
             throw new InvalidOperationException("Each search tab must retain independent results and query.");

@@ -25,6 +25,8 @@ The sidebar reads one directory at a time. Directory junctions and other reparse
 
 Workspace Search includes unsaved changes in open documents, checks unopened files on local fixed drives, and skips filesystem redirects, unsupported text, and `.git`, `bin`, `obj`, and `node_modules`. It follows folder-local `.gitignore` patterns, not your global Git configuration. Results are capped at 1,000 per search; Builder reports if more matches were found.
 
+For a slow search, click **Copy diagnostics** in the search tab while it is running or after it finishes. The clipboard snapshot includes timings, cache status, and counts, not search text, paths, or file contents. Builder does not save or upload it.
+
 Builder supports UTF-8 and BOM-marked UTF-16/32 files up to 8 MiB, with at most 32,768 UTF-16 code units per line. Saving requires a regular file on a local NTFS drive. The built-in JSON language server starts on demand in a separate `Builder.exe` process. Disabling the extension or exiting Builder stops it. Highlighting is limited to the first 250,000 tokens per file; syntax checks cover the whole file. Schema validation and third-party extensions are not supported yet.
 
 Markdown preview is rendered locally. It supports GitHub-style tables, task lists, fenced code blocks and strikethrough. It does not execute raw HTML or fetch images; images display their alt text and external link destinations are shown on hover. Files over 512 Ki UTF-16 code units or the preview complexity limit remain readable in Source. The [Markdown Mark](https://github.com/dcurtis/markdown-mark) by Dustin Curtis is bundled with Builder.
