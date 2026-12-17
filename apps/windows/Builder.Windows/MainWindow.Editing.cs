@@ -61,7 +61,8 @@ public partial class MainWindow
 
     private async Task ReanalyzeAfterEditAsync(string path, TabItem tab, FileDocumentView view)
     {
-        if (!IsJson(path) && !IsMarkdown(path) && !CSharpAnalysis.Supports(path) && !MsBuildAnalysis.Supports(path)) return;
+        if (!IsJson(path) && !IsMarkdown(path) && !CSharpAnalysis.Supports(path) && !MsBuildAnalysis.Supports(path) &&
+            !PowerShellAnalysis.Supports(path)) return;
         CancelEditAnalysis(tab);
         var request = new CancellationTokenSource();
         pendingEditAnalysis.Add(tab, request);
@@ -74,6 +75,7 @@ public partial class MainWindow
             AnalyzeMarkdown(path, tab, view);
             AnalyzeMsBuild(path, tab, view);
             AnalyzeCSharp(path, tab, view);
+            AnalyzePowerShell(path, tab, view);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         finally

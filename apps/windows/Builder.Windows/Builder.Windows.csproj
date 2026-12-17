@@ -13,6 +13,12 @@
   <ItemGroup><PackageReference Include="Velopack" Version="[1.2.161]" /></ItemGroup>
   <ItemGroup><PackageReference Include="Markdig" Version="[1.6.0]" /></ItemGroup>
   <ItemGroup>
+    <None Update="Extensions/PowerShell/native/Builder.PowerShell.Native.dll" TargetPath="Builder.PowerShell.Native.dll"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Extensions/PowerShell/native/*.LICENSE.txt" TargetPath="ThirdPartyLicenses/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="VirtualTerminal.WPF" Version="[1.14.0-builder.selection.1]" GeneratePathProperty="true" />
     <!-- VirtualTerminal and VirtualTerminal.WPF ship the same license text. Include it in both release formats. -->
     <None Include="$(PkgVirtualTerminal_WPF)/LICENSE.txt" Condition="'$(PkgVirtualTerminal_WPF)' != ''"

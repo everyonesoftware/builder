@@ -21,6 +21,7 @@ public partial class FileDocumentView : UserControl
     internal int? DefinitionLine { get; set; }
     internal int? CSharpDefinitionColumn { get; set; }
     internal int CSharpOffset { get => Viewport.CaretOffset; set => Viewport.PlaceCaret(value); }
+    internal PowerShellDefinition[]? PowerShellDefinitions { get; private set; }
     internal bool DefinitionOnly { get; set; }
     private MsBuildInlay[] msBuildInlays = [];
     internal bool HasMsBuildInlays => msBuildInlays.Length != 0;
@@ -82,6 +83,15 @@ public partial class FileDocumentView : UserControl
         LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    internal void ShowPowerShell(PowerShellAnalysis? analysis, string? status = null)
+    {
+        PowerShellDefinitions = analysis?.Definitions;
+        Viewport.ShowHighlights(analysis?.Highlights ?? []);
+        Viewport.ShowWarnings(analysis?.Diagnostics ?? []);
+        LanguageStatus.Text = status ?? "";
+        LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     internal void SetMsBuildInlayVisibility(bool visible)
     {
         if (visible == MsBuildInlaysVisible) return;
@@ -127,6 +137,7 @@ public partial class FileDocumentView : UserControl
 
     internal void ShowEditedDocument(TextDocument document, int start, int removed, int inserted)
     {
+        PowerShellDefinitions = null;
         Document = document;
         msBuildInlays = [];
         LanguageFailed = false;

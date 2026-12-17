@@ -47,6 +47,7 @@ public partial class MainWindow : Window
         InitializeMarkdown(settingsDirectory);
         InitializeMsBuild(settingsDirectory);
         InitializeCSharp(settingsDirectory);
+        InitializePowerShell(settingsDirectory);
         InitializeRecentItems(settingsDirectory);
         sessionPath = Path.Combine(settingsDirectory, "workspace.json");
         DocumentTabs.Items.Clear();
@@ -116,6 +117,7 @@ public partial class MainWindow : Window
         if (tab?.Content is FileDocumentView) lastFileTab = tab;
         SetValue(ShowNewTerminalButtonPropertyKey, tab?.Content is WorkspaceSearchView or TerminalSessionView);
         RefreshCSharpProjectCommands();
+        RefreshPowerShellCommands();
         RefreshMarkdownModes();
         RefreshSharedMsBuild(tab);
         RefreshMsBuildInlayModes();
@@ -346,13 +348,18 @@ public partial class MainWindow : Window
             {
                 view.ShowResult(document, null);
                 EnableDocumentEditing(path, tab, view);
-                if (tab.IsSelected) RefreshCSharpProjectCommands();
+                if (tab.IsSelected)
+                {
+                    RefreshCSharpProjectCommands();
+                    RefreshPowerShellCommands();
+                }
                 view.RevealDefinition();
                 if (!request.Restoring && !view.DefinitionOnly) RememberRecent(path, folder: false);
                 AnalyzeJson(path, tab, view);
                 AnalyzeMarkdown(path, tab, view);
                 AnalyzeMsBuild(path, tab, view);
                 AnalyzeCSharp(path, tab, view);
+                AnalyzePowerShell(path, tab, view);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

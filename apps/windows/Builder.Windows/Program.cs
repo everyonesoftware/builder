@@ -11,6 +11,8 @@ internal static class Program
     {
         if (args is [JsonLanguageServer.Argument])
             return JsonLanguageServer.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
+        if (args is [PowerShellWorker.Argument])
+            return PowerShellWorker.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
 
         // Run installer hooks before creating WPF UI. No update feed is configured yet.
         var locator = new WindowsVelopackLocator(null, null);
