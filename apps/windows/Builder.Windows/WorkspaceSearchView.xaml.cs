@@ -243,8 +243,8 @@ public partial class WorkspaceSearchView : UserControl
             e.Handled = true;
             await OpenResultAsync(SearchResults.SelectedItem as ResultRow);
         }
-        else if ((SearchQuery.IsKeyboardFocusWithin || e.OriginalSource is ListBoxItem || e.OriginalSource == SearchResults) &&
-                 e.Key is Key.Up or Key.Down && SearchResults.Items.Count > 0)
+        // With focus in the list, let the native ListBox move focus and selection together.
+        else if (SearchQuery.IsKeyboardFocusWithin && e.Key is Key.Up or Key.Down && SearchResults.Items.Count > 0)
         {
             e.Handled = true;
             var delta = e.Key == Key.Down ? 1 : -1;

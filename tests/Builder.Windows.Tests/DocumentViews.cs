@@ -280,6 +280,16 @@ internal static class DocumentViews
         Expander? many = null, few = null;
         Expander? Group(string name) => Visuals(results).OfType<Expander>().SingleOrDefault(item => AutomationProperties.GetName(item) == name);
         WaitFor(window, () => results.Items.Count == 4 && (many = Group("a-many.txt")) is not null && (few = Group("b-few.txt")) is not null);
+        WaitFor(window, () => Visuals(many!).OfType<ListBoxItem>().Count(Shown) == 3);
+        var firstLine = Visuals(many!).OfType<ListBoxItem>().First(Shown);
+        using (var keySource = new HwndSource(new HwndSourceParameters("Builder search key fixture", 1, 1)))
+        {
+            results.SelectedIndex = 0;
+            var key = new KeyEventArgs(Keyboard.PrimaryDevice, keySource, 0, Key.Down) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            firstLine.RaiseEvent(key);
+            if (key.Handled || results.SelectedIndex != 0)
+                throw new InvalidOperationException("Arrow keys from a focused result must reach native ListBox focus navigation.");
+        }
         results.SelectedIndex = 0;
         many!.IsExpanded = false;
         WaitFor(window, () => !Visuals(many).OfType<ListBoxItem>().Any(Shown) && Visuals(few!).OfType<ListBoxItem>().Any(Shown));
