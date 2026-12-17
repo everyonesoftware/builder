@@ -126,6 +126,23 @@ internal static class DocumentViews
             throw new InvalidOperationException("Copy diagnostics must include measured work without query, path, or source text.");
         Console.WriteLine("PASS Workspace Search diagnostics: in-flight and completed reports, exact counters, and redaction");
         if (!Equals(first.Header, "Search: workspace")) throw new InvalidOperationException("Search tab must show its query.");
+        window.UpdateLayout();
+        var disclosure = Visuals(results).OfType<Expander>().SingleOrDefault() ??
+            throw new InvalidOperationException("Expected one disclosure for the content group and none for filename hits.");
+        static bool Shown(DependencyObject element)
+        {
+            for (DependencyObject? current = element; current is not null; current = VisualTreeHelper.GetParent(current))
+                if (current is FrameworkElement { Visibility: not Visibility.Visible } and not Window) return false;
+            return true;
+        }
+        WaitFor(window, () => Visuals(disclosure).OfType<ListBoxItem>().Any(Shown));
+        results.SelectedIndex = 1;
+        disclosure.IsExpanded = false;
+        WaitFor(window, () => results.SelectedIndex == 0 && !Visuals(disclosure).OfType<ListBoxItem>().Any(Shown) &&
+            Visuals(results).OfType<ListBoxItem>().Any(Shown));
+        if (results.Items.Count != 2) throw new InvalidOperationException("Collapsing must keep all matches counted.");
+        disclosure.IsExpanded = true;
+        WaitFor(window, () => Visuals(disclosure).OfType<ListBoxItem>().Any(Shown));
 
         tabs.ApplyTemplate();
         if (tabs.Template.FindName("NewSearchTabButton", tabs) is not Button { Command: RoutedCommand create })
@@ -254,6 +271,25 @@ internal static class DocumentViews
                 throw new InvalidOperationException("A verified casing alias must reuse the existing edited tab.");
         }
         finally { aliasView.Viewport.ReplaceText?.Invoke(originalLength, draft.Length, ""); }
+        File.WriteAllText(Path.Combine(folder, "a-many.txt"), "group-check\ngroup-check\ngroup-check");
+        File.WriteAllText(Path.Combine(folder, "b-few.txt"), "group-check");
+        open.Execute(null, window);
+        query.Text = "group-check";
+        var refresh = SearchControl<Button>(first, "RefreshSearch");
+        refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Expander? many = null, few = null;
+        Expander? Group(string name) => Visuals(results).OfType<Expander>().SingleOrDefault(item => AutomationProperties.GetName(item) == name);
+        WaitFor(window, () => results.Items.Count == 4 && (many = Group("a-many.txt")) is not null && (few = Group("b-few.txt")) is not null);
+        results.SelectedIndex = 0;
+        many!.IsExpanded = false;
+        WaitFor(window, () => !Visuals(many).OfType<ListBoxItem>().Any(Shown) && Visuals(few!).OfType<ListBoxItem>().Any(Shown));
+        if (results.SelectedIndex != 3 || AutomationProperties.GetHelpText(many) != "Matching lines: 3")
+            throw new InvalidOperationException("The next file must remain reachable and the collapsed file must retain its count.");
+        refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitFor(window, () => results.Items.Count == 4 && Group("a-many.txt") is { IsExpanded: false } && Group("b-few.txt") is { IsExpanded: true });
+        Group("a-many.txt")!.IsExpanded = true;
+        WaitFor(window, () => Visuals(Group("a-many.txt")!).OfType<ListBoxItem>().Count(Shown) == 3);
+        Console.WriteLine("PASS Search content groups: independent expansion, visible selection, preserved count, and refresh retention");
         Console.WriteLine("PASS Workspace Search tabs: independent query/filter/results, UTF-16 and whitespace navigation, unsaved casing aliases, independent close, stale-path rejection, and ignore refresh");
     }
 

@@ -16,6 +16,9 @@ namespace Builder.Windows;
 public partial class WorkspaceSearchView : UserControl
 {
     private readonly ObservableCollection<ResultRow> matches = [];
+    private readonly Dictionary<string, ResultGroup> contentGroups = new(StringComparer.Ordinal);
+    private readonly ResultGroup filenameGroup = new("Filenames", isFilenames: true);
+    private string groupedQuery = "";
     private readonly Func<string, SearchMode, Action<IReadOnlyList<SearchHit>>, SearchDiagnostics, CancellationToken, Task<SearchSummary>> search;
     private SearchDiagnostics? diagnostics;
     internal Action<string> WriteDiagnosticsClipboard { get; set; } = text => Clipboard.SetText(text);
@@ -44,6 +47,7 @@ public partial class WorkspaceSearchView : UserControl
 
     internal void SetScope(string? root, bool refresh)
     {
+        contentGroups.Clear();
         openDocumentsOnly = root is null;
         var name = Path.GetFileName(root);
         SearchScope.Text = root is null ? "Scope: Open documents" : "Folder: " + (string.IsNullOrEmpty(name) ? root : name);
@@ -86,6 +90,11 @@ public partial class WorkspaceSearchView : UserControl
         matches.Clear();
         filenames = lines = 0;
         var query = SearchQuery.Text;
+        if (groupedQuery != query)
+        {
+            groupedQuery = query;
+            contentGroups.Clear();
+        }
         if (query.Length == 0)
         {
             diagnostics = null;
@@ -111,9 +120,9 @@ public partial class WorkspaceSearchView : UserControl
                 foreach (var hit in batch)
                 {
                     if (hit.Line is null) filenames++; else lines++;
-                    matches.Add(new(hit, query, openDocumentsOnly));
+                    matches.Add(new(hit, query, openDocumentsOnly, GroupFor(hit)));
                 }
-                if (SearchResults.SelectedIndex < 0 && matches.Count > 0) SearchResults.SelectedIndex = 0;
+                if (SearchResults.SelectedIndex < 0) SelectVisibleResult(0, 1, scroll: false);
                 SetStatus(Counts(mode) + " · Searching…", announce: false);
             }, trace, token);
             trace.Finish("completed", summary);
@@ -162,12 +171,50 @@ public partial class WorkspaceSearchView : UserControl
         Refresh();
     }
 
-    private void ResultSelectionChanged(object sender, SelectionChangedEventArgs e) =>
+    private ResultGroup GroupFor(SearchHit hit)
+    {
+        if (hit.Line is null) return filenameGroup;
+        if (!contentGroups.TryGetValue(hit.Path, out var group))
+            contentGroups.Add(hit.Path, group = new(openDocumentsOnly ? hit.Path : hit.RelativePath));
+        return group;
+    }
+
+    private void GroupToggled(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Expander { DataContext: CollectionViewGroup { Name: ResultGroup group } } expander || !ReferenceEquals(e.Source, expander)) return;
+        group.IsExpanded = expander.IsExpanded;
+        if (!group.IsExpanded && SearchResults.SelectedItem is ResultRow selected && ReferenceEquals(selected.Group, group))
+            SelectVisibleResult(SearchResults.SelectedIndex + 1, 1, scroll: false, fallBack: true);
+    }
+
+    private void SelectVisibleResult(int start, int direction, bool scroll, bool fallBack = false)
+    {
+        int Find(int index, int step)
+        {
+            for (; index >= 0 && index < SearchResults.Items.Count; index += step)
+                if (SearchResults.Items[index] is ResultRow { Group.IsExpanded: true }) return index;
+            return -1;
+        }
+        var index = Find(start, direction);
+        if (index < 0 && fallBack) index = Find(start - direction, -direction);
+        if (index < 0 && !fallBack) return;
+        SearchResults.SelectedIndex = index;
+        if (scroll && index >= 0) SearchResults.ScrollIntoView(SearchResults.SelectedItem);
+    }
+
+    private void ResultSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (SearchResults.SelectedItem is ResultRow { Group.IsExpanded: false })
+        {
+            SelectVisibleResult(SearchResults.SelectedIndex + 1, 1, scroll: false, fallBack: true);
+            return;
+        }
         OpenSearchResult.IsEnabled = SearchResults.SelectedItem is ResultRow;
+    }
 
     private async Task OpenResultAsync(ResultRow? row)
     {
-        if (row is not null && ResultRequested is { } open) await open(row.Hit, SearchQuery.Text);
+        if (row is { Group.IsExpanded: true } && ResultRequested is { } open) await open(row.Hit, SearchQuery.Text);
     }
 
     private async void OpenWithButton(object sender, RoutedEventArgs e) => await OpenResultAsync(SearchResults.SelectedItem as ResultRow);
@@ -191,17 +238,18 @@ public partial class WorkspaceSearchView : UserControl
             e.Handled = true;
             RefreshFromDisk();
         }
-        else if (e.Key == Key.Enter && (SearchQuery.IsKeyboardFocusWithin || SearchResults.IsKeyboardFocusWithin))
+        else if (e.Key == Key.Enter && (SearchQuery.IsKeyboardFocusWithin || e.OriginalSource is ListBoxItem || e.OriginalSource == SearchResults))
         {
             e.Handled = true;
             await OpenResultAsync(SearchResults.SelectedItem as ResultRow);
         }
-        else if (SearchQuery.IsKeyboardFocusWithin && e.Key is Key.Up or Key.Down && SearchResults.Items.Count > 0)
+        else if ((SearchQuery.IsKeyboardFocusWithin || e.OriginalSource is ListBoxItem || e.OriginalSource == SearchResults) &&
+                 e.Key is Key.Up or Key.Down && SearchResults.Items.Count > 0)
         {
             e.Handled = true;
             var delta = e.Key == Key.Down ? 1 : -1;
-            SearchResults.SelectedIndex = Math.Clamp(SearchResults.SelectedIndex + delta, 0, SearchResults.Items.Count - 1);
-            SearchResults.ScrollIntoView(SearchResults.SelectedItem);
+            var start = SearchResults.SelectedIndex < 0 ? (delta > 0 ? 0 : SearchResults.Items.Count - 1) : SearchResults.SelectedIndex + delta;
+            SelectVisibleResult(start, delta, scroll: true);
         }
     }
 
@@ -222,11 +270,19 @@ public partial class WorkspaceSearchView : UserControl
         return null;
     }
 
+    private sealed class ResultGroup(string label, bool isFilenames = false)
+    {
+        public string Label { get; } = label;
+        public bool IsFilenames { get; } = isFilenames;
+        public bool IsExpanded { get; set; } = true;
+    }
+
     private sealed class ResultRow
     {
-        public ResultRow(SearchHit hit, string query, bool openDocumentsOnly)
+        public ResultRow(SearchHit hit, string query, bool openDocumentsOnly, ResultGroup group)
         {
             Hit = hit;
+            Group = group;
             DisplayPath = openDocumentsOnly ? hit.Path : hit.RelativePath;
             var name = Path.GetFileName(hit.RelativePath);
             var text = hit.Line is null ? name : hit.Text;
@@ -247,7 +303,7 @@ public partial class WorkspaceSearchView : UserControl
 
         public SearchHit Hit { get; }
         private string DisplayPath { get; }
-        public string Group => Hit.Line is null ? "Filenames" : DisplayPath;
+        public ResultGroup Group { get; }
         public string Prefix => Hit.Line is { } line ? (line + 1).ToString() : "▤";
         public string FontName => Hit.Line is null ? "Segoe UI" : "Consolas";
         public string AccessibleName => Hit.Line is { } line ? $"{DisplayPath}, line {line + 1}: {Hit.Text}" : DisplayPath;

@@ -49,12 +49,43 @@
                  VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel">
             <ListBox.GroupStyle>
                 <GroupStyle>
-                    <GroupStyle.HeaderTemplate>
-                        <DataTemplate>
-                            <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" Margin="8,8,8,3"
-                                       Opacity="0.82" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                        </DataTemplate>
-                    </GroupStyle.HeaderTemplate>
+                    <GroupStyle.ContainerStyle>
+                        <Style TargetType="GroupItem">
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="GroupItem">
+                                        <Expander IsExpanded="{Binding Name.IsExpanded, Mode=TwoWay}"
+                                                  AutomationProperties.Name="{Binding Name.Label}"
+                                                  AutomationProperties.HelpText="{Binding ItemCount, StringFormat='Matching lines: {0}'}" Margin="4,4,4,0"
+                                                  HorizontalContentAlignment="Stretch" Expanded="GroupToggled" Collapsed="GroupToggled">
+                                            <Expander.Header>
+                                                <DockPanel LastChildFill="True">
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding ItemCount}" Margin="8,0,0,0" Opacity="0.75"/>
+                                                    <TextBlock Text="{Binding Name.Label}" ToolTip="{Binding Name.Label}"
+                                                               FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                </DockPanel>
+                                            </Expander.Header>
+                                            <ItemsPresenter/>
+                                        </Expander>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Name.IsFilenames}" Value="True">
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="GroupItem">
+                                                <StackPanel>
+                                                    <TextBlock Text="Filenames" Margin="8,8,8,3" Opacity="0.82" FontWeight="SemiBold"/>
+                                                    <ItemsPresenter/>
+                                                </StackPanel>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </GroupStyle.ContainerStyle>
                 </GroupStyle>
             </ListBox.GroupStyle>
             <ListBox.ItemContainerStyle>
