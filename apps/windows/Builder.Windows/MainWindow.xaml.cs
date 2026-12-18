@@ -48,6 +48,7 @@ public partial class MainWindow : Window
         InitializeMsBuild(settingsDirectory);
         InitializeCSharp(settingsDirectory);
         InitializePowerShell(settingsDirectory);
+        InitializeCompose(settingsDirectory);
         InitializeRecentItems(settingsDirectory);
         sessionPath = Path.Combine(settingsDirectory, "workspace.json");
         DocumentTabs.Items.Clear();
@@ -360,6 +361,7 @@ public partial class MainWindow : Window
                 AnalyzeMsBuild(path, tab, view);
                 AnalyzeCSharp(path, tab, view);
                 AnalyzePowerShell(path, tab, view);
+                AnalyzeCompose(path, tab, view);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

@@ -39,6 +39,7 @@ internal static class DocumentViews
                     CheckMsBuildInlays(window, root);
                     CheckCSharp(window, root, settings);
                     CheckPowerShell(window, root, settings);
+                    CheckCompose(window, root, settings);
                     CheckSmartIndentation(window, root);
                     CheckCSharpProjectCommands(window, root);
                     CheckRetry(window, root);
@@ -1108,6 +1109,112 @@ internal static class DocumentViews
         WaitFor(window, Diagnostic);
         CloseTab(window, file);
         Console.WriteLine("PASS PowerShell colors, inline syntax errors, same-file definition and persistent toggle");
+    }
+
+    private static void CheckCompose(MainWindow window, string root, string settings)
+    {
+        CheckComposeParser();
+        const string source = "version: '3.9'\r\nservices:\r  web:\n    image: nginx:alpine\n    ports: [\"8080:80\"]\n    environment: { BANNER: '🏔', image: custom }\n    image: nginx:stable\n";
+        var path = Path.Combine(root, "Docker-Compose.YML");
+        File.WriteAllText(path, source);
+        _ = window.OpenStartupPath(path);
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        WaitFor(window, () => VisibleText(tabs) == source);
+        if (window.FindName("ComposeExtensionEnabled") is not CheckBox { IsChecked: true } toggle ||
+            AutomationProperties.GetName(toggle) != "Enable Docker Compose extension")
+            throw new InvalidOperationException("Extensions should expose an accessible Docker Compose toggle.");
+        var file = (TabItem)tabs.SelectedItem;
+        var viewport = ((FileDocumentView)file.Content).Viewport;
+        TextElement.SetForeground(viewport, Brushes.Black);
+        string? Warning(int row) => Enumerable.Range(45, 380)
+            .Select(x => viewport.WarningAt(new Point(x, row * 22 + 12))).FirstOrDefault(text => text is not null);
+        DocumentationSpan? Doc(int row, string title) => Enumerable.Range(45, 380)
+            .Select(x => viewport.DocumentationAt(new Point(x, row * 22 + 12))).FirstOrDefault(doc => doc?.Documentation.Name == title);
+        WaitFor(window, () => Warning(0)?.Contains("obsolete") == true && Warning(6)?.Contains("Duplicate") == true &&
+            Doc(3, "image") is not null && (SystemParameters.HighContrast || PaintsColor(viewport)));
+        if ((!SystemParameters.HighContrast && !PaintsWarning(viewport, 6, error: true)) || Doc(5, "image") is not null)
+            throw new InvalidOperationException("Compose must paint duplicate keys and avoid treating environment names as service fields.");
+        var lastKey = source.LastIndexOf("image", StringComparison.Ordinal);
+        viewport.PlaceCaret(lastKey);
+        try
+        {
+            viewport.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+                new TextComposition(InputManager.Current, viewport, "x-")) { RoutedEvent = TextCompositionManager.TextInputEvent });
+            WaitFor(window, () => VisibleText(tabs)?.Contains("x-image") == true && Warning(0) is not null);
+            if (Warning(6) is not null) throw new InvalidOperationException("Renaming the duplicate must clear its diagnostic.");
+        }
+        finally { viewport.HandleEditingKey(Key.Z, ModifierKeys.Control); }
+        WaitFor(window, () => VisibleText(tabs) == source && Warning(6) is not null);
+        viewport.PlaceCaret(source.IndexOf("nginx:alpine", StringComparison.Ordinal));
+        try
+        {
+            viewport.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+                new TextComposition(InputManager.Current, viewport, "\"\\UFFFFFFFF\" # ")) { RoutedEvent = TextCompositionManager.TextInputEvent });
+            WaitFor(window, () => Warning(3)?.Contains("Unicode escape", StringComparison.Ordinal) == true);
+        }
+        finally { viewport.HandleEditingKey(Key.Z, ModifierKeys.Control); }
+        WaitFor(window, () => VisibleText(tabs) == source && Warning(6) is not null);
+        var provider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
+        provider.Toggle();
+        WaitFor(window, () => toggle.IsChecked == false);
+        if (Warning(0) is not null || Doc(3, "image") is not null || PaintsColor(viewport) || VisibleText(tabs) != source)
+            throw new InvalidOperationException("Disabling Compose must clear annotations without closing the source.");
+        var second = new MainWindow(settings);
+        try
+        {
+            if (second.FindName("ComposeExtensionEnabled") is not CheckBox { IsChecked: false })
+                throw new InvalidOperationException("The disabled Compose setting must persist.");
+        }
+        finally { second.Close(); }
+        provider.Toggle();
+        WaitFor(window, () => Doc(3, "image") is not null && Warning(6) is not null);
+        Uri? opened = null;
+        var card = DocumentationHover.CreateContent(Doc(3, "image")!.Value.Documentation, uri => opened = uri);
+        var link = (Hyperlink)((TextBlock)((StackPanel)card.Child).Children[^1]).Inlines.FirstInline;
+        if (link.NavigateUri?.AbsoluteUri != "https://docs.docker.com/reference/compose-file/container-spec/#image" ||
+            link.Inlines.FirstInline is not Run { Text: "Docker documentation ↗" } || opened is not null)
+            throw new InvalidOperationException("The Compose hover must link to Docker's documentation for the exact field.");
+        ((IInvokeProvider)new HyperlinkAutomationPeer(link).GetPattern(PatternInterface.Invoke)).Invoke();
+        WaitFor(window, () => opened == link.NavigateUri);
+        CloseTab(window, file);
+        Console.WriteLine("PASS Docker Compose highlights, field hover, duplicate-key diagnostics, live editing and persistent toggle");
+    }
+
+    private static void CheckComposeParser()
+    {
+        const string valid = "# Compose fixture\nx-defaults: &defaults { image: nginx }\r\ninclude: [not-opened.yaml]\rservices:\n" +
+            "  frontend: { <<: *defaults, environment: { LABEL: '🏔', PORT: '${PORT:-80}' }, 'ports': !override [\"8080:80\"] }\n" +
+            "  worker: { image: alpine, command: [echo, done] }\n";
+        var analysis = Parse(valid);
+        var ports = valid.IndexOf("'ports'", StringComparison.Ordinal);
+        if (analysis.Diagnostics.Length != 0 || !analysis.Highlights.Contains(new HighlightSpan(0, "# Compose fixture".Length, 4)) ||
+            !analysis.Hovers.Any(hover => hover.Start == ports && hover.Length == 7 && hover.Documentation.Name == "ports"))
+            throw new InvalidOperationException("Compose must keep exact UTF-16 spans and accept anchors, flow syntax, interpolation, includes and override tags without evaluating them.");
+        const string invalid = "services:\r\n  web:\n    image: '🏔'\r    ports: [80, }\n";
+        var syntax = Parse(invalid).Diagnostics.Single();
+        if (!syntax.IsError || !syntax.Message.StartsWith("YAML syntax:", StringComparison.Ordinal) ||
+            syntax.Start < invalid.IndexOf("ports", StringComparison.Ordinal) || syntax.Start > invalid.Length)
+            throw new InvalidOperationException("Compose YAML errors must use original source offsets after mixed newline sequences and a supplementary character.");
+        foreach (var (input, markedEscape) in new[] { ("\\UFFFFFFFF", "\\UFFFFFFFF"), ("\\uD800\\u0000", "\\u0000") })
+        {
+            var yaml = $"services: {{web: {{image: \"{input}\"}}}}";
+            if (Parse(yaml).Diagnostics is not [{ IsError: true } unicode] ||
+                !unicode.Message.Contains("Unicode escape", StringComparison.Ordinal) ||
+                yaml.Substring(unicode.Start, unicode.Length) != markedEscape)
+                throw new InvalidOperationException("An invalid Unicode escape must yield a localized YAML error rather than shutting down analysis.");
+        }
+        if (Parse("services: [web]").Diagnostics is not [{ IsError: true }] ||
+            Parse("services: { web: nginx }").Diagnostics is not [{ IsError: true }] ||
+            Parse("services:\n  web:\n").Diagnostics.Length != 0 ||
+            ComposeAnalysis.Parse(new string('[', 100) + new string(']', 100), default) is not null ||
+            ComposeAnalysis.Parse(new string(' ', ComposeAnalysis.MaxSourceLength + 1), default) is not null)
+            throw new InvalidOperationException("Compose must diagnose malformed service mappings and stop at its depth and size limits.");
+        string[] supported = ["compose.yml", "compose.yaml", "docker-compose.yml", "Docker-Compose.YAML",
+            "compose.override.yml", "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml"];
+        if (!supported.All(ComposeAnalysis.Supports) || ComposeAnalysis.Supports("workflow.yml") || ComposeAnalysis.Supports("compose.txt"))
+            throw new InvalidOperationException("Only conventional Compose filenames should activate the extension.");
+        static ComposeAnalysis Parse(string input) => ComposeAnalysis.Parse(input, default)
+            ?? throw new InvalidOperationException("A small Compose fixture exceeded the analysis limit.");
     }
 
     private static void CheckPowerShellWorker(string root)

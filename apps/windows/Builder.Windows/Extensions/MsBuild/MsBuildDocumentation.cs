@@ -1,7 +1,7 @@
 namespace Builder.Windows.Extensions;
 
 internal sealed record ElementDocumentation(string Name, string Description, Uri Link, MsBuildPropertySource[]? Sources = null,
-    string? Project = null);
+    string? Project = null, string LinkLabel = "Microsoft Learn documentation");
 internal readonly record struct DocumentationSpan(int Start, int Length, ElementDocumentation Documentation);
 
 // Summaries paraphrase the linked Microsoft Learn schema and task reference articles.

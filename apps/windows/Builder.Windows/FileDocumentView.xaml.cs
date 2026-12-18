@@ -92,6 +92,15 @@ public partial class FileDocumentView : UserControl
         LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    internal void ShowCompose(ComposeAnalysis? analysis, string? status = null)
+    {
+        Viewport.ShowHighlights(analysis?.Highlights ?? []);
+        Viewport.ShowWarnings(analysis?.Diagnostics ?? []);
+        Viewport.ShowDocumentation(analysis?.Hovers ?? []);
+        LanguageStatus.Text = status ?? "";
+        LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     internal void SetMsBuildInlayVisibility(bool visible)
     {
         if (visible == MsBuildInlaysVisible) return;

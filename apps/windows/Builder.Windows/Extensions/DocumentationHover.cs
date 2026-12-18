@@ -133,7 +133,7 @@ internal sealed class DocumentationHover(TextViewport owner, Action<Uri> navigat
     {
         var title = new TextBlock { Text = documentation.Name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
         var summary = new TextBlock { Text = documentation.Description, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 8) };
-        var link = new Hyperlink(new Run("Microsoft Learn documentation ↗")) { NavigateUri = documentation.Link };
+        var link = new Hyperlink(new Run($"{documentation.LinkLabel} ↗")) { NavigateUri = documentation.Link };
         link.RequestNavigate += (_, e) => { e.Handled = true; navigate(e.Uri); };
         var footer = new TextBlock(link);
         var stack = new StackPanel { Children = { title, summary } };
