@@ -20,7 +20,7 @@ using Builder.Windows.Extensions;
 
 internal static class DocumentViews
 {
-    internal static void Check(string root, bool webScriptOnly = false)
+    internal static void Check(string root, string? languageOnly = null)
     {
         ExceptionDispatchInfo? failure = null;
         var thread = new Thread(() =>
@@ -32,9 +32,10 @@ internal static class DocumentViews
                 var window = new MainWindow(settings);
                 try
                 {
-                    if (webScriptOnly)
+                    if (languageOnly is not null)
                     {
-                        CheckWebScript(window, root, settings);
+                        if (languageOnly == "--go") CheckGo(window, root, settings);
+                        else CheckWebScript(window, root, settings);
                         return;
                     }
                     CheckFileTabs(window, root);
@@ -46,6 +47,7 @@ internal static class DocumentViews
                     CheckCSharp(window, root, settings);
                     CheckPowerShell(window, root, settings);
                     CheckWebScript(window, root, settings);
+                    CheckGo(window, root, settings);
                     CheckCompose(window, root, settings);
                     CheckSmartIndentation(window, root);
                     CheckCSharpProjectCommands(window, root);
@@ -1118,6 +1120,75 @@ internal static class DocumentViews
         Console.WriteLine("PASS PowerShell colors, inline syntax errors, same-file definition and persistent toggle");
     }
 
+    private static void CheckGo(MainWindow window, string root, string settings)
+    {
+        const string source = "//go:build tools\r\n\r\npackage trail\nimport \"example.invalid/never-load\"\n" +
+            "type Point[T any] struct { Name T }\nvar name = `🏔`\r\nfunc walk() {\n\ta := (1 + )\n\tprintln(name)\n\tb := (2 + )\n}\n";
+        var analysis = GoWorker.AnalyzeAsync(source, default).GetAwaiter().GetResult();
+        var expectedOffsets = new[] { source.IndexOf("+ )", StringComparison.Ordinal), source.LastIndexOf("+ )", StringComparison.Ordinal) };
+        if (analysis is null || !analysis.Diagnostics.Select(issue => issue.Start).SequenceEqual(expectedOffsets) ||
+            analysis.Diagnostics.Any(issue => issue.Length != 1 || !issue.IsError) ||
+            !HasGoColor("`🏔`", 1) || !HasGoColor("Point", 3) || !HasGoColor("walk", 3) ||
+            !GoWorker.Supports("Trail.GO") || GoWorker.Supports("go.mod") || GoWorker.Supports("go.work"))
+            throw new InvalidOperationException("Go worker must match source-only files and preserve token and error spans in original UTF-16 text.");
+        const string carriageReturnString = "\"🏔\rtrail\"";
+        const string carriageReturnFixture = "package trail\r\nconst label = " + carriageReturnString + "\n";
+        var carriageReturnAnalysis = GoWorker.AnalyzeAsync(carriageReturnFixture, default).GetAwaiter().GetResult();
+        if (carriageReturnAnalysis is not { Diagnostics.Length: 0 } ||
+            !carriageReturnAnalysis.Highlights.Any(span => span.Kind == 1 &&
+                carriageReturnFixture.AsSpan(span.Start, span.Length).SequenceEqual(carriageReturnString)))
+            throw new InvalidOperationException("A literal carriage return inside a Go string must not become a syntax error or split the token.");
+        var path = Path.Combine(root, "Trail.GO");
+        File.WriteAllText(path, source);
+        _ = window.OpenStartupPath(path);
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        WaitFor(window, () => VisibleText(tabs) == source);
+        if (window.FindName("GoExtensionEnabled") is not CheckBox { IsChecked: true } toggle ||
+            AutomationProperties.GetName(toggle) != "Enable Go extension")
+            throw new InvalidOperationException("Extensions should expose an accessible Go toggle.");
+        var file = (TabItem)tabs.SelectedItem;
+        var viewport = ((FileDocumentView)file.Content).Viewport;
+        TextElement.SetForeground(viewport, Brushes.Black);
+        bool DiagnosticAt(int row) => Enumerable.Range(45, 240)
+            .Any(x => viewport.WarningAt(new Point(x, row * 22 + 12)) is not null);
+        WaitFor(window, () => DiagnosticAt(7) && DiagnosticAt(9) && (SystemParameters.HighContrast || PaintsColor(viewport)));
+        if (Enumerable.Range(0, 7).Any(DiagnosticAt) ||
+            (!SystemParameters.HighContrast && !PaintsWarning(viewport, 7, error: true)))
+            throw new InvalidOperationException("Go should paint the broken expression without diagnosing a valid build tag, import or type declaration.");
+
+        viewport.PlaceCaret(source.IndexOf("+ )", StringComparison.Ordinal) + 2);
+        try
+        {
+            viewport.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+                new TextComposition(InputManager.Current, viewport, "2")) { RoutedEvent = TextCompositionManager.TextInputEvent });
+            WaitFor(window, () => DiagnosticAt(9));
+            if (DiagnosticAt(7)) throw new InvalidOperationException("An unsaved Go edit must clear the repaired error.");
+        }
+        finally { viewport.HandleEditingKey(Key.Z, ModifierKeys.Control); }
+        WaitFor(window, () => VisibleText(tabs) == source && DiagnosticAt(7));
+
+        var provider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
+        provider.Toggle();
+        WaitFor(window, () => toggle.IsChecked == false);
+        if (DiagnosticAt(7) || PaintsColor(viewport) || VisibleText(tabs) != source)
+            throw new InvalidOperationException("Disabling Go must clear annotations without closing the file.");
+        var second = new MainWindow(settings);
+        try
+        {
+            if (second.FindName("GoExtensionEnabled") is not CheckBox { IsChecked: false } ||
+                second.FindName("WebScriptExtensionEnabled") is not CheckBox { IsChecked: true })
+                throw new InvalidOperationException("The Go setting must persist independently of the TypeScript and JavaScript toggle.");
+        }
+        finally { second.Close(); }
+        provider.Toggle();
+        WaitFor(window, () => DiagnosticAt(7) && DiagnosticAt(9));
+        CloseTab(window, file);
+        Console.WriteLine("PASS Go syntax colors, painted inline errors, unsaved edits and independent persistent toggle");
+
+        bool HasGoColor(string token, int kind) => analysis!.Highlights.Any(span => span.Kind == kind &&
+            source.AsSpan(span.Start, span.Length).SequenceEqual(token));
+    }
+
     private static void CheckWebScript(MainWindow window, string root, string settings)
     {
         CheckWebScriptWorker();
@@ -1194,15 +1265,15 @@ internal static class DocumentViews
             Analyze(ts, WebScriptGrammar.Tsx).Diagnostics.Length == 0)
             throw new InvalidOperationException("Angle-bracket assertions must use the TypeScript grammar, not TSX, without resolving imports.");
 
-        if (WebScriptWorker.AnalyzeAsync(new string(' ', WebScriptAnalysis.MaxSourceLength + 1), WebScriptGrammar.JavaScript, default)
+        if (WebScriptWorker.AnalyzeAsync(new string(' ', TreeSitterSyntax.MaxSourceLength + 1), WebScriptGrammar.JavaScript, default)
             .GetAwaiter().GetResult() is not null)
             throw new InvalidOperationException("Oversized source must not be analyzed.");
         Console.WriteLine("PASS isolated JavaScript/TypeScript grammars, JSX highlighting, UTF-16 diagnostic offsets and source limit");
 
-        static WebScriptAnalysis Analyze(string text, WebScriptGrammar grammar) =>
+        static SyntaxAnalysis Analyze(string text, WebScriptGrammar grammar) =>
             WebScriptWorker.AnalyzeAsync(text, grammar, default).GetAwaiter().GetResult()
             ?? throw new InvalidOperationException("The web script worker produced no result.");
-        static bool HasColor(WebScriptAnalysis analysis, string text, string token, int kind) =>
+        static bool HasColor(SyntaxAnalysis analysis, string text, string token, int kind) =>
             analysis.Highlights.Any(span => span.Kind == kind && text.AsSpan(span.Start, span.Length).SequenceEqual(token));
     }
 

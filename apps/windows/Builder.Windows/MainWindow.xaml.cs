@@ -48,7 +48,7 @@ public partial class MainWindow : Window
         InitializeMsBuild(settingsDirectory);
         InitializeCSharp(settingsDirectory);
         InitializePowerShell(settingsDirectory);
-        InitializeWebScript(settingsDirectory);
+        InitializeStandaloneSyntax(settingsDirectory);
         InitializeCompose(settingsDirectory);
         InitializeRecentItems(settingsDirectory);
         sessionPath = Path.Combine(settingsDirectory, "workspace.json");
@@ -362,7 +362,7 @@ public partial class MainWindow : Window
                 AnalyzeMsBuild(path, tab, view);
                 AnalyzeCSharp(path, tab, view);
                 AnalyzePowerShell(path, tab, view);
-                AnalyzeWebScript(path, tab, view);
+                AnalyzeStandaloneSyntax(path, tab, view);
                 AnalyzeCompose(path, tab, view);
             }
         }

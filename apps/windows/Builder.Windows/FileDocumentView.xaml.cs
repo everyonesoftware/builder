@@ -92,7 +92,7 @@ public partial class FileDocumentView : UserControl
         LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    internal void ShowWebScript(WebScriptAnalysis? analysis, string? status = null)
+    internal void ShowSyntax(SyntaxAnalysis? analysis, string? status = null)
     {
         Viewport.ShowHighlights(analysis?.Highlights ?? []);
         Viewport.ShowWarnings(analysis?.Diagnostics ?? []);

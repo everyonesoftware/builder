@@ -27,6 +27,10 @@
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="Extensions/WebScript/native/*.LICENSE.txt" TargetPath="ThirdPartyLicenses/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Extensions/Go/native/Builder.Go.Native.dll" TargetPath="Builder.Go.Native.dll"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Extensions/Go/native/TreeSitter.Go.LICENSE.txt" TargetPath="ThirdPartyLicenses/TreeSitter.Go.LICENSE.txt"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="VirtualTerminal.WPF" Version="[1.14.0-builder.selection.1]" GeneratePathProperty="true" />
