@@ -2,6 +2,7 @@ using System.Collections.Specialized;
 using System.IO;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -19,7 +20,7 @@ using Builder.Windows.Extensions;
 
 internal static class DocumentViews
 {
-    internal static void Check(string root)
+    internal static void Check(string root, bool webScriptOnly = false)
     {
         ExceptionDispatchInfo? failure = null;
         var thread = new Thread(() =>
@@ -31,6 +32,11 @@ internal static class DocumentViews
                 var window = new MainWindow(settings);
                 try
                 {
+                    if (webScriptOnly)
+                    {
+                        CheckWebScript(window, root, settings);
+                        return;
+                    }
                     CheckFileTabs(window, root);
                     CheckFileMenuOrder(window);
                     CheckJson(window, root, settings);
@@ -39,6 +45,7 @@ internal static class DocumentViews
                     CheckMsBuildInlays(window, root);
                     CheckCSharp(window, root, settings);
                     CheckPowerShell(window, root, settings);
+                    CheckWebScript(window, root, settings);
                     CheckCompose(window, root, settings);
                     CheckSmartIndentation(window, root);
                     CheckCSharpProjectCommands(window, root);
@@ -1109,6 +1116,94 @@ internal static class DocumentViews
         WaitFor(window, Diagnostic);
         CloseTab(window, file);
         Console.WriteLine("PASS PowerShell colors, inline syntax errors, same-file definition and persistent toggle");
+    }
+
+    private static void CheckWebScript(MainWindow window, string root, string settings)
+    {
+        CheckWebScriptWorker();
+        const string source = "import { Trail } from './missing';\r\nconst title: string = '🏔';\r\tconst badge = <Trail label={title} />;\nconst broken = ;\nconst separator = 42;\nconst next = ;\n";
+        var path = Path.Combine(root, "Badge.TSX");
+        File.WriteAllText(path, source);
+        _ = window.OpenStartupPath(path);
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        WaitFor(window, () => VisibleText(tabs) == source);
+        if (window.FindName("WebScriptExtensionEnabled") is not CheckBox { IsChecked: true } toggle ||
+            AutomationProperties.GetName(toggle) != "Enable TypeScript and JavaScript extension")
+            throw new InvalidOperationException("Extensions should expose an accessible TypeScript and JavaScript toggle.");
+        var file = (TabItem)tabs.SelectedItem;
+        var viewport = ((FileDocumentView)file.Content).Viewport;
+        TextElement.SetForeground(viewport, Brushes.Black);
+        string? ErrorAt(int row) => Enumerable.Range(45, 380)
+            .Select(x => viewport.WarningAt(new Point(x, row * 22 + 12))).FirstOrDefault(text => text is not null);
+        WaitFor(window, () => ErrorAt(3) is not null && (SystemParameters.HighContrast || PaintsColor(viewport)));
+        if (Enumerable.Range(0, 3).Any(row => ErrorAt(row) is not null) ||
+            (!SystemParameters.HighContrast && !PaintsWarning(viewport, 3, error: true)))
+            throw new InvalidOperationException("Only the malformed declaration should show a TSX syntax error.");
+        viewport.PlaceCaret(source.IndexOf(";\n", source.IndexOf("const broken", StringComparison.Ordinal), StringComparison.Ordinal));
+        try
+        {
+            viewport.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+                new TextComposition(InputManager.Current, viewport, "42")) { RoutedEvent = TextCompositionManager.TextInputEvent });
+            WaitFor(window, () => ErrorAt(5) is not null);
+            if (ErrorAt(3) is not null) throw new InvalidOperationException("Unsaved corrections must remove the old syntax error.");
+        }
+        finally { viewport.HandleEditingKey(Key.Z, ModifierKeys.Control); }
+        WaitFor(window, () => VisibleText(tabs) == source && ErrorAt(3) is not null);
+
+        var provider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
+        provider.Toggle();
+        WaitFor(window, () => toggle.IsChecked == false);
+        if (ErrorAt(3) is not null || PaintsColor(viewport) || VisibleText(tabs) != source)
+            throw new InvalidOperationException("Disabling TypeScript and JavaScript must clear annotations without closing the file.");
+        var second = new MainWindow(settings);
+        try
+        {
+            if (second.FindName("WebScriptExtensionEnabled") is not CheckBox { IsChecked: false })
+                throw new InvalidOperationException("The disabled TypeScript and JavaScript setting must persist.");
+        }
+        finally { second.Close(); }
+        provider.Toggle();
+        WaitFor(window, () => ErrorAt(3) is not null);
+        CloseTab(window, file);
+        Console.WriteLine("PASS TSX worker colors, syntax diagnostic pixels, unsaved editing and persistent toggle");
+    }
+
+    private static void CheckWebScriptWorker()
+    {
+        if (Marshal.SizeOf<NativeGrammarLibrary.Cursor>() != 32 || Marshal.SizeOf<NativeGrammarLibrary.Node>() != 32)
+            throw new InvalidOperationException("Tree-sitter 0.25.10 TSTreeCursor and TSNode must each occupy 32 bytes on Windows x64.");
+        foreach (var extension in new[] { ".js", ".jsx", ".mjs", ".cjs" })
+            if (WebScriptAnalysis.GrammarFor("file" + extension) != WebScriptGrammar.JavaScript)
+                throw new InvalidOperationException($"Expected JavaScript grammar for {extension}.");
+        foreach (var extension in new[] { ".ts", ".mts", ".cts" })
+            if (WebScriptAnalysis.GrammarFor("file" + extension) != WebScriptGrammar.TypeScript)
+                throw new InvalidOperationException($"Expected TypeScript grammar for {extension}.");
+        if (WebScriptAnalysis.GrammarFor("file.TSX") != WebScriptGrammar.Tsx || WebScriptAnalysis.GrammarFor("file.json") is not null)
+            throw new InvalidOperationException("TSX must select its own grammar and not claim unrelated files.");
+
+        const string js = "// source only\r\nconst label = `🏔 ${42}`;\rconst node = <Badge title={label} />;\nconst broken = ;";
+        var javascript = Analyze(js, WebScriptGrammar.JavaScript);
+        if (javascript.Diagnostics is not [var issue] || issue.Start != js.LastIndexOf('=') || !issue.IsError ||
+            !HasColor(javascript, js, "// source only", 2) || !HasColor(javascript, js, "42", 3) ||
+            !HasColor(javascript, js, "Badge", 3) || !HasColor(javascript, js, "title", 3))
+            throw new InvalidOperationException("JavaScript must preserve UTF-16 diagnostic offsets and paint JSX separately from expressions.");
+
+        const string ts = "import { value } from './not-loaded';\r\nconst typed = <string>value;\n";
+        var typescript = Analyze(ts, WebScriptGrammar.TypeScript);
+        if (typescript.Diagnostics.Length != 0 || !HasColor(typescript, ts, "string", 3) ||
+            Analyze(ts, WebScriptGrammar.Tsx).Diagnostics.Length == 0)
+            throw new InvalidOperationException("Angle-bracket assertions must use the TypeScript grammar, not TSX, without resolving imports.");
+
+        if (WebScriptWorker.AnalyzeAsync(new string(' ', WebScriptAnalysis.MaxSourceLength + 1), WebScriptGrammar.JavaScript, default)
+            .GetAwaiter().GetResult() is not null)
+            throw new InvalidOperationException("Oversized source must not be analyzed.");
+        Console.WriteLine("PASS isolated JavaScript/TypeScript grammars, JSX highlighting, UTF-16 diagnostic offsets and source limit");
+
+        static WebScriptAnalysis Analyze(string text, WebScriptGrammar grammar) =>
+            WebScriptWorker.AnalyzeAsync(text, grammar, default).GetAwaiter().GetResult()
+            ?? throw new InvalidOperationException("The web script worker produced no result.");
+        static bool HasColor(WebScriptAnalysis analysis, string text, string token, int kind) =>
+            analysis.Highlights.Any(span => span.Kind == kind && text.AsSpan(span.Start, span.Length).SequenceEqual(token));
     }
 
     private static void CheckCompose(MainWindow window, string root, string settings)

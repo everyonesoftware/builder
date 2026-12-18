@@ -23,6 +23,10 @@
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="Extensions/PowerShell/native/*.LICENSE.txt" TargetPath="ThirdPartyLicenses/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Extensions/WebScript/native/Builder.WebScript.Native.dll" TargetPath="Builder.WebScript.Native.dll"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Extensions/WebScript/native/*.LICENSE.txt" TargetPath="ThirdPartyLicenses/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="VirtualTerminal.WPF" Version="[1.14.0-builder.selection.1]" GeneratePathProperty="true" />

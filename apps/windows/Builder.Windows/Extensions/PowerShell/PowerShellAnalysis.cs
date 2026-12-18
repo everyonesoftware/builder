@@ -1,5 +1,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
+using Cursor = Builder.Windows.Extensions.NativeGrammarLibrary.Cursor;
+using Node = Builder.Windows.Extensions.NativeGrammarLibrary.Node;
 
 namespace Builder.Windows.Extensions;
 
@@ -22,6 +24,7 @@ internal sealed record PowerShellAnalysis(HighlightSpan[] Highlights, SourceDiag
     internal static PowerShellAnalysis? Parse(string source)
     {
         if (source.Length > MaxSourceLength) return null;
+        NativeGrammarLibrary.EnsureResolver();
         var parser = Native.ts_parser_new();
         if (parser == 0) return null;
         try
@@ -29,7 +32,7 @@ internal sealed record PowerShellAnalysis(HighlightSpan[] Highlights, SourceDiag
             if (!Native.ts_parser_set_language(parser, Native.tree_sitter_powershell())) return null;
             // Tree-sitter takes byte lengths/offsets even in UTF-16LE mode. Normalize lone CR
             // to LF for the grammar without changing any original source offset.
-            var tree = Native.ts_parser_parse_string_encoding(parser, 0, NormalizeLineEndings(source), (uint)source.Length * 2, 1);
+            var tree = Native.ts_parser_parse_string_encoding(parser, 0, NativeGrammarLibrary.NormalizeLineEndings(source), (uint)source.Length * 2, 1);
             if (tree == 0) return null;
             try { return ReadTree(Native.ts_tree_root_node(tree), source); }
             finally { Native.ts_tree_delete(tree); }
@@ -37,7 +40,7 @@ internal sealed record PowerShellAnalysis(HighlightSpan[] Highlights, SourceDiag
         finally { Native.ts_parser_delete(parser); }
     }
 
-    private static PowerShellAnalysis? ReadTree(Native.Node root, string source)
+    private static PowerShellAnalysis? ReadTree(Node root, string source)
     {
         List<HighlightSpan> colors = [];
         List<SourceDiagnostic> diagnostics = [];
@@ -119,14 +122,6 @@ internal sealed record PowerShellAnalysis(HighlightSpan[] Highlights, SourceDiag
         }
     }
 
-    private static string NormalizeLineEndings(string source)
-    {
-        char[]? normalized = null;
-        for (var i = source.IndexOf('\r'); i >= 0; i = source.IndexOf('\r', i + 1))
-            if (i + 1 == source.Length || source[i + 1] != '\n') (normalized ??= source.ToCharArray())[i] = '\n';
-        return normalized is null ? source : new(normalized);
-    }
-
     private static bool IsStaticName(ReadOnlySpan<char> name)
     {
         if (name.Length is 0 or > 256 || !char.IsLetter(name[0])) return false;
@@ -147,30 +142,7 @@ internal sealed record PowerShellAnalysis(HighlightSpan[] Highlights, SourceDiag
 
     private static class Native
     {
-        private const string Library = "Builder.PowerShell.Native.dll";
-        private static readonly Lazy<nint> ParserModule = new(LoadParser);
-
-        static Native() => NativeLibrary.SetDllImportResolver(typeof(Native).Assembly, (name, _, _) =>
-            name == Library ? ParserModule.Value : 0);
-
-        private static nint LoadParser()
-        {
-            const uint SearchDllLoadDirectory = 0x100;
-            const uint SearchSystem32 = 0x800;
-            var module = LoadLibraryExW(Path.Combine(AppContext.BaseDirectory, Library), 0,
-                SearchDllLoadDirectory | SearchSystem32);
-            // Returning zero here would retry the default loader, including untrusted search paths.
-            return module != 0 ? module : throw new DllNotFoundException(Library);
-        }
-
-        [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        private static extern nint LoadLibraryExW(string path, nint file, uint flags);
-
-        [StructLayout(LayoutKind.Sequential)]
-        internal struct Node { private uint c0, c1, c2, c3; private nint id, tree; }
-        [StructLayout(LayoutKind.Sequential)]
-        internal struct Cursor { private nint tree, id; private uint c0, c1, c2; }
+        private const string Library = NativeGrammarLibrary.PowerShell;
 
         [DllImport(Library)] internal static extern nint tree_sitter_powershell();
         [DllImport(Library)] internal static extern nint ts_parser_new();
