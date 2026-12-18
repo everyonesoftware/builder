@@ -15,12 +15,17 @@ internal sealed class DocumentationHover(TextViewport owner, Action<Uri> navigat
     private Popup? popup;
     private Window? window;
     private DocumentationSpan? target;
+    private DocumentationSpan? popupSpan;
+    private int? sourceOffset;
+    private CancellationTokenSource? request;
     private Point anchor;
 
     internal void Move(Point point)
     {
         var hit = owner.DocumentationAt(point);
-        if (target == hit)
+        var offset = hit is null && owner.RequestHover is not null && owner.WarningAt(point) is null ? owner.SourceOffsetAt(point) : null;
+        if (target == hit && (sourceOffset == offset || popup is not null && target is null && offset is { } position &&
+            popupSpan is { } span && position >= span.Start && position - span.Start < span.Length))
         {
             if (popup is not null) timer.Stop();
             return;
@@ -32,8 +37,9 @@ internal sealed class DocumentationHover(TextViewport owner, Action<Uri> navigat
             return;
         }
         Clear();
-        if (hit is null) return;
+        if (hit is null && offset is null) return;
         target = hit;
+        sourceOffset = offset;
         anchor = point;
         window = Window.GetWindow(owner);
         if (window is not null)
@@ -42,7 +48,7 @@ internal sealed class DocumentationHover(TextViewport owner, Action<Uri> navigat
             window.LocationChanged += Dismiss;
             window.SizeChanged += Dismiss;
         }
-        Start(TimeSpan.FromMilliseconds(500), Show);
+        Start(TimeSpan.FromMilliseconds(500), () => _ = ShowAsync());
     }
 
     internal void Leave()
@@ -62,6 +68,10 @@ internal sealed class DocumentationHover(TextViewport owner, Action<Uri> navigat
         timer.Tick -= Tick;
         whenElapsed = null;
         target = null;
+        sourceOffset = null;
+        popupSpan = null;
+        request?.Cancel();
+        request = null;
         if (window is not null)
         {
             window.Deactivated -= Dismiss;
@@ -101,14 +111,32 @@ internal sealed class DocumentationHover(TextViewport owner, Action<Uri> navigat
         action?.Invoke();
     }
 
-    private void Show()
+    private async Task ShowAsync()
     {
-        if (target is not { } span || !owner.IsVisible || !owner.IsMouseOver ||
-            owner.DocumentationAt(Mouse.GetPosition(owner)) != span)
+        if (!owner.IsVisible || !owner.IsMouseOver)
         {
             Clear();
             return;
         }
+        var mouse = Mouse.GetPosition(owner);
+        var hit = target;
+        if (hit is null && sourceOffset is { } offset && owner.SourceOffsetAt(mouse) == offset && owner.RequestHover is { } lookup)
+        {
+            using var pending = new CancellationTokenSource();
+            request = pending;
+            try { hit = await lookup(offset, pending.Token); }
+            catch (OperationCanceledException) { return; }
+            finally { if (request == pending) request = null; }
+            if (pending.IsCancellationRequested || !owner.IsVisible || !owner.IsMouseOver ||
+                owner.SourceOffsetAt(Mouse.GetPosition(owner)) != offset) return;
+        }
+        else if (hit != owner.DocumentationAt(mouse)) hit = null;
+        if (hit is not { } span)
+        {
+            Clear();
+            return;
+        }
+        popupSpan = span;
         var content = CreateContent(span.Documentation, uri => { Clear(); navigate(uri); },
             (source, project) => { Clear(); owner.RequestDefinition(source, project); });
         content.MouseEnter += (_, _) => timer.Stop();
@@ -132,11 +160,13 @@ internal sealed class DocumentationHover(TextViewport owner, Action<Uri> navigat
         Action<MsBuildPropertySource, string?>? openDefinition = null)
     {
         var title = new TextBlock { Text = documentation.Name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
-        var summary = new TextBlock { Text = documentation.Description, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 8) };
-        var link = new Hyperlink(new Run($"{documentation.LinkLabel} ↗")) { NavigateUri = documentation.Link };
-        link.RequestNavigate += (_, e) => { e.Handled = true; navigate(e.Uri); };
-        var footer = new TextBlock(link);
-        var stack = new StackPanel { Children = { title, summary } };
+        var stack = new StackPanel { Children = { title } };
+        if (documentation.Signature is { } signature)
+            stack.Children.Add(new TextBlock { Text = signature, TextWrapping = TextWrapping.Wrap,
+                FontFamily = new("Cascadia Mono, Consolas"), Margin = new Thickness(0, 4, 0, 0) });
+        if (documentation.Description.Length != 0)
+            stack.Children.Add(new TextBlock { Text = documentation.Description, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 8) });
         if (documentation.Project is { } project)
             stack.Children.Add(new TextBlock { Text = $"Project: {System.IO.Path.GetFileName(project)}", ToolTip = project,
                 TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 0, 4) });
@@ -151,10 +181,15 @@ internal sealed class DocumentationHover(TextViewport owner, Action<Uri> navigat
             stack.Children.Add(new TextBlock { Text = details, TextWrapping = TextWrapping.Wrap,
                 MaxHeight = 64, ToolTip = details, Margin = new Thickness(0, 0, 0, 6) });
         }
-        stack.Children.Add(footer);
+        if (documentation.Link is { } uri)
+        {
+            var link = new Hyperlink(new Run($"{documentation.LinkLabel} ↗")) { NavigateUri = uri };
+            link.RequestNavigate += (_, e) => { e.Handled = true; navigate(e.Uri); };
+            stack.Children.Add(new TextBlock(link));
+        }
         stack.SetResourceReference(TextElement.ForegroundProperty, SystemColors.WindowTextBrushKey);
         var card = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(12), MaxWidth = 340,
-            Child = documentation.Sources is { Length: > 0 } ? new ScrollViewer
+            Child = documentation.Sources is { Length: > 0 } || documentation.Link is null ? new ScrollViewer
             {
                 MaxHeight = Math.Min(380, SystemParameters.WorkArea.Height * 0.55),
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,

@@ -7,13 +7,11 @@ internal static class NativeGrammarLibrary
 {
     internal const string PowerShell = "Builder.PowerShell.Native.dll";
     internal const string WebScript = "Builder.WebScript.Native.dll";
-    internal const string Go = "Builder.Go.Native.dll";
     private static readonly Lazy<nint> PowerShellModule = new(() => Load(PowerShell));
     private static readonly Lazy<nint> WebScriptModule = new(() => Load(WebScript));
-    private static readonly Lazy<nint> GoModule = new(() => Load(Go));
 
     static NativeGrammarLibrary() => NativeLibrary.SetDllImportResolver(typeof(NativeGrammarLibrary).Assembly,
-        (name, _, _) => name switch { PowerShell => PowerShellModule.Value, WebScript => WebScriptModule.Value, Go => GoModule.Value, _ => 0 });
+        (name, _, _) => name switch { PowerShell => PowerShellModule.Value, WebScript => WebScriptModule.Value, _ => 0 });
 
     internal static void EnsureResolver() { }
 

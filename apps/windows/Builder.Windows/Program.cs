@@ -15,8 +15,6 @@ internal static class Program
             return PowerShellWorker.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
         if (args is [WebScriptWorker.Argument])
             return WebScriptWorker.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
-        if (args is [GoWorker.Argument])
-            return GoWorker.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
 
         // Run installer hooks before creating WPF UI. No update feed is configured yet.
         var locator = new WindowsVelopackLocator(null, null);

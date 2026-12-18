@@ -62,7 +62,7 @@ public partial class MainWindow
     private async Task ReanalyzeAfterEditAsync(string path, TabItem tab, FileDocumentView view)
     {
         if (!IsJson(path) && !IsMarkdown(path) && !CSharpAnalysis.Supports(path) && !MsBuildAnalysis.Supports(path) &&
-            !PowerShellAnalysis.Supports(path) && !ComposeAnalysis.Supports(path) && StandaloneSyntaxFor(path) is null) return;
+            !PowerShellAnalysis.Supports(path) && !ComposeAnalysis.Supports(path) && !IsGo(path) && StandaloneSyntaxFor(path) is null) return;
         CancelEditAnalysis(tab);
         var request = new CancellationTokenSource();
         pendingEditAnalysis.Add(tab, request);
@@ -77,6 +77,7 @@ public partial class MainWindow
             AnalyzeCSharp(path, tab, view);
             AnalyzePowerShell(path, tab, view);
             AnalyzeStandaloneSyntax(path, tab, view);
+            AnalyzeGo(path, tab, view);
             AnalyzeCompose(path, tab, view);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }

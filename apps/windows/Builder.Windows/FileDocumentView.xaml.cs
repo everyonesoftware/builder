@@ -16,6 +16,14 @@ public partial class FileDocumentView : UserControl
     internal TextDocument? Document { get; private set; }
     internal TextDocument? SavedDocument { get; set; }
     internal Task<bool>? PendingSave { get; set; }
+    internal event Action? GoSetupRequested;
+    private void RequestGoSetup(object sender, RoutedEventArgs e) => GoSetupRequested?.Invoke();
+
+    internal void SetGoSetup(string? caption)
+    {
+        GoFileSetup.Content = caption;
+        GoFileSetup.Visibility = caption is null ? Visibility.Collapsed : Visibility.Visible;
+    }
     internal bool IsDirty => Document is { } current && SavedDocument is { } saved && current.Text != saved.Text;
     internal string? MsBuildProject { get; set; }
     internal int? DefinitionLine { get; set; }
@@ -96,6 +104,7 @@ public partial class FileDocumentView : UserControl
     {
         Viewport.ShowHighlights(analysis?.Highlights ?? []);
         Viewport.ShowWarnings(analysis?.Diagnostics ?? []);
+        Viewport.ShowDocumentation(analysis?.Hovers ?? []);
         LanguageStatus.Text = status ?? "";
         LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
     }

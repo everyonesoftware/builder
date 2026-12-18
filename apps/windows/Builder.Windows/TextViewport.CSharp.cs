@@ -5,7 +5,9 @@ namespace Builder.Windows;
 public sealed partial class TextViewport
 {
     // Use the same formatted rows as drawing, including scroll, tabs and shaped glyphs.
-    internal int? CSharpSourceOffsetAt(Point point)
+    internal int? CSharpSourceOffsetAt(Point point) => SourceOffsetAt(point);
+
+    internal int? SourceOffsetAt(Point point)
     {
         if (document is null || inlays.Length != 0) return null;
         PrepareRows();
@@ -17,6 +19,6 @@ public sealed partial class TextViewport
         if (x < 0 || DisplayHit(row, x) is not { } display) return null;
         var start = document.GetLineStart(row.SourceLine);
         var offset = NormalizeCaret(start + SourceColumn(row, display));
-        return char.IsWhiteSpace(document.Text[offset]) ? null : offset;
+        return offset >= document.Text.Length || char.IsWhiteSpace(document.Text[offset]) ? null : offset;
     }
 }

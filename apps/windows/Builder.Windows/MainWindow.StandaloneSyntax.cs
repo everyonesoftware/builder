@@ -22,8 +22,6 @@ public partial class MainWindow
         Register(WebScriptExtensionEnabled, "web-script", "TypeScript and JavaScript",
             path => WebScriptAnalysis.GrammarFor(path) is not null,
             (path, source, cancellation) => WebScriptWorker.AnalyzeAsync(source, WebScriptAnalysis.GrammarFor(path)!.Value, cancellation));
-        Register(GoExtensionEnabled, "go", "Go", GoWorker.Supports,
-            (_, source, cancellation) => GoWorker.AnalyzeAsync(source, cancellation));
 
         void Register(CheckBox toggle, string id, string name, Func<string, bool> supports,
             Func<string, string, CancellationToken, Task<SyntaxAnalysis?>> analyze)

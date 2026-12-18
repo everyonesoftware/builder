@@ -34,7 +34,7 @@ internal static class DocumentViews
                 {
                     if (languageOnly is not null)
                     {
-                        if (languageOnly == "--go") CheckGo(window, root, settings);
+                        if (languageOnly == "--go") CheckGo(window, root, settings, nativeDialog: true);
                         else CheckWebScript(window, root, settings);
                         return;
                     }
@@ -1120,25 +1120,14 @@ internal static class DocumentViews
         Console.WriteLine("PASS PowerShell colors, inline syntax errors, same-file definition and persistent toggle");
     }
 
-    private static void CheckGo(MainWindow window, string root, string settings)
+    private static void CheckGo(MainWindow window, string root, string settings, bool nativeDialog = false)
     {
-        const string source = "//go:build tools\r\n\r\npackage trail\nimport \"example.invalid/never-load\"\n" +
-            "type Point[T any] struct { Name T }\nvar name = `🏔`\r\nfunc walk() {\n\ta := (1 + )\n\tprintln(name)\n\tb := (2 + )\n}\n";
-        var analysis = GoWorker.AnalyzeAsync(source, default).GetAwaiter().GetResult();
-        var expectedOffsets = new[] { source.IndexOf("+ )", StringComparison.Ordinal), source.LastIndexOf("+ )", StringComparison.Ordinal) };
-        if (analysis is null || !analysis.Diagnostics.Select(issue => issue.Start).SequenceEqual(expectedOffsets) ||
-            analysis.Diagnostics.Any(issue => issue.Length != 1 || !issue.IsError) ||
-            !HasGoColor("`🏔`", 1) || !HasGoColor("Point", 3) || !HasGoColor("walk", 3) ||
-            !GoWorker.Supports("Trail.GO") || GoWorker.Supports("go.mod") || GoWorker.Supports("go.work"))
-            throw new InvalidOperationException("Go worker must match source-only files and preserve token and error spans in original UTF-16 text.");
-        const string carriageReturnString = "\"🏔\rtrail\"";
-        const string carriageReturnFixture = "package trail\r\nconst label = " + carriageReturnString + "\n";
-        var carriageReturnAnalysis = GoWorker.AnalyzeAsync(carriageReturnFixture, default).GetAwaiter().GetResult();
-        if (carriageReturnAnalysis is not { Diagnostics.Length: 0 } ||
-            !carriageReturnAnalysis.Highlights.Any(span => span.Kind == 1 &&
-                carriageReturnFixture.AsSpan(span.Start, span.Length).SequenceEqual(carriageReturnString)))
-            throw new InvalidOperationException("A literal carriage return inside a Go string must not become a syntax error or split the token.");
-        var path = Path.Combine(root, "Trail.GO");
+        const string source = "package main\r\nimport \"flag\"\r\nfunc main() {\r\n\tflags := flag.NewFlagSet(\"Roost 🏔\", flag.ContinueOnError)\r\n" +
+            "\tport := flags.Int(\"port\", 0, \"loopback port\")\r\n\t_ = *port == \"3000\"\r\n}\r\n";
+        var fixture = Path.Combine(root, "go-workspace");
+        Directory.CreateDirectory(fixture);
+        File.WriteAllText(Path.Combine(fixture, "go.mod"), "module example.invalid/roost\n\ngo 1.23\n");
+        var path = Path.Combine(fixture, "main.go");
         File.WriteAllText(path, source);
         _ = window.OpenStartupPath(path);
         var tabs = (TabControl)window.FindName("DocumentTabs");
@@ -1149,28 +1138,49 @@ internal static class DocumentViews
         var file = (TabItem)tabs.SelectedItem;
         var viewport = ((FileDocumentView)file.Content).Viewport;
         TextElement.SetForeground(viewport, Brushes.Black);
-        bool DiagnosticAt(int row) => Enumerable.Range(45, 240)
-            .Any(x => viewport.WarningAt(new Point(x, row * 22 + 12)) is not null);
-        WaitFor(window, () => DiagnosticAt(7) && DiagnosticAt(9) && (SystemParameters.HighContrast || PaintsColor(viewport)));
-        if (Enumerable.Range(0, 7).Any(DiagnosticAt) ||
-            (!SystemParameters.HighContrast && !PaintsWarning(viewport, 7, error: true)))
-            throw new InvalidOperationException("Go should paint the broken expression without diagnosing a valid build tag, import or type declaration.");
-
-        viewport.PlaceCaret(source.IndexOf("+ )", StringComparison.Ordinal) + 2);
-        try
+        if (((FileDocumentView)file.Content).FindName("GoFileSetup") is not Button { Visibility: Visibility.Visible } setup ||
+            viewport.RequestHover is not null || PaintsColor(viewport))
+            throw new InvalidOperationException("A Go file must expose setup without starting a parser or language server before consent.");
+        ((IInvokeProvider)new ButtonAutomationPeer(setup).GetPattern(PatternInterface.Invoke)).Invoke();
+        WaitFor(window, () => tabs.SelectedItem == window.FindName("ExtensionsTab"));
+        if (nativeDialog) CheckGoSetupDialog(window);
+        tabs.SelectedItem = file;
+        CheckGoApprovalScope(window, fixture, path, setup);
+        CheckGoOversizedOverlay(window, fixture, path, (FileDocumentView)file.Content);
+        if (Environment.GetEnvironmentVariable("BUILDER_TEST_GO") is { } go &&
+            Environment.GetEnvironmentVariable("BUILDER_TEST_GOPLS") is { } gopls)
         {
-            viewport.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
-                new TextComposition(InputManager.Current, viewport, "2")) { RoutedEvent = TextCompositionManager.TextInputEvent });
-            WaitFor(window, () => DiagnosticAt(9));
-            if (DiagnosticAt(7)) throw new InvalidOperationException("An unsaved Go edit must clear the repaired error.");
+            window.StartGoWorkspace(fixture, go, gopls);
+            WaitFor(window, () => viewport.RequestHover is not null || Equals(setup.Content, "Go · Retry setup…"), timeoutMs: 35000);
+            var beforeEdit = viewport.RequestHover ?? throw new InvalidOperationException("gopls could not initialize the Go fixture.");
+            bool DiagnosticAtComparison() => Enumerable.Range(45, 300).Any(x => viewport.WarningAt(new Point(x, 5 * 22 + 12)) is not null);
+            WaitFor(window, DiagnosticAtComparison, timeoutMs: 15000);
+            var end = source.IndexOf("\"3000\"", StringComparison.Ordinal);
+            viewport.PlaceCaret(end);
+            for (var index = 0; index < 6; index++) viewport.HandleEditingKey(Key.Right, ModifierKeys.Shift);
+            void Type(string text) => viewport.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+                new TextComposition(InputManager.Current, viewport, text)) { RoutedEvent = TextCompositionManager.TextInputEvent });
+            Type("3000");
+            WaitFor(window, () => viewport.RequestHover is not null && viewport.RequestHover != beforeEdit && setup.Visibility == Visibility.Collapsed,
+                timeoutMs: 35000);
+            if (VisibleText(tabs) != source.Replace("\"3000\"", "3000", StringComparison.Ordinal) || DiagnosticAtComparison())
+                throw new InvalidOperationException("Removing the quotes must clear the type error from the live unsaved buffer.");
+            var lookup = viewport.RequestHover!;
+            var hover = lookup(source.IndexOf(".Int", StringComparison.Ordinal) + 1, default);
+            WaitFor(window, () => hover.IsCompleted, timeoutMs: 15000);
+            if (hover.GetAwaiter().GetResult() is not { } doc ||
+                !(doc.Documentation.Signature + doc.Documentation.Description).Contains("FlagSet", StringComparison.Ordinal) ||
+                (!SystemParameters.HighContrast && !PaintsColor(viewport)))
+                throw new InvalidOperationException("Live gopls must return FlagSet method documentation and semantic highlighting.");
+            viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
+            WaitFor(window, () => VisibleText(tabs) == source && DiagnosticAtComparison(), timeoutMs: 15000);
+            if (File.ReadAllText(path) != source) throw new InvalidOperationException("Live analysis must not save the editor buffer.");
+            Console.WriteLine("PASS gopls semantic color, FlagSet hover, versioned diagnostics and unsaved buffers");
         }
-        finally { viewport.HandleEditingKey(Key.Z, ModifierKeys.Control); }
-        WaitFor(window, () => VisibleText(tabs) == source && DiagnosticAt(7));
-
         var provider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
         provider.Toggle();
         WaitFor(window, () => toggle.IsChecked == false);
-        if (DiagnosticAt(7) || PaintsColor(viewport) || VisibleText(tabs) != source)
+        if (setup.Visibility != Visibility.Collapsed || viewport.RequestHover is not null || PaintsColor(viewport) || VisibleText(tabs) != source)
             throw new InvalidOperationException("Disabling Go must clear annotations without closing the file.");
         var second = new MainWindow(settings);
         try
@@ -1181,18 +1191,108 @@ internal static class DocumentViews
         }
         finally { second.Close(); }
         provider.Toggle();
-        WaitFor(window, () => DiagnosticAt(7) && DiagnosticAt(9));
+        WaitFor(window, () => setup.Visibility == Visibility.Visible);
         CloseTab(window, file);
-        Console.WriteLine("PASS Go syntax colors, painted inline errors, unsaved edits and independent persistent toggle");
+        Console.WriteLine("PASS Go plain-text fallback, setup entry point and independent persistent toggle");
+    }
 
-        bool HasGoColor(string token, int kind) => analysis!.Highlights.Any(span => span.Kind == kind &&
-            source.AsSpan(span.Start, span.Length).SequenceEqual(token));
+    private static void CheckGoApprovalScope(MainWindow window, string workspace, string path, Button setup)
+    {
+        // No server is started: these checks exercise only the UI approval state.
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var otherWorkspace = Path.Combine(Path.GetDirectoryName(workspace)!, "GO-WORKSPACE");
+        var refresh = typeof(MainWindow).GetMethod("RefreshGoDocuments", flags)!;
+        const string marker = "Go · Pending setup…";
+        setup.Content = marker;
+        refresh.Invoke(window, [otherWorkspace]);
+        if (!Equals(setup.Content, marker))
+            throw new InvalidOperationException("A Go workspace refresh must leave a differently cased scope unchanged.");
+        refresh.Invoke(window, [workspace]);
+        if (Equals(setup.Content, marker))
+            throw new InvalidOperationException("A Go workspace refresh must update the exact scope.");
+
+        foreach (var (name, key, distinctKey) in new[]
+        {
+            ("goServers", workspace, otherWorkspace),
+            ("goSnapshots", path, Path.Combine(workspace, "MAIN.go")),
+        })
+        {
+            var map = (System.Collections.IDictionary)typeof(MainWindow).GetField(name, flags)!.GetValue(window)!;
+            map.Add(key, null);
+            try
+            {
+                if (!map.Contains(key) || map.Contains(distinctKey))
+                    throw new InvalidOperationException($"{name} must match the exact casing of its path keys.");
+            }
+            finally { map.Remove(key); }
+        }
+        using var server = new GoLanguageServer(Path.Combine(workspace, "go.exe"), Path.Combine(workspace, "gopls.exe"), workspace);
+        var local = typeof(GoLanguageServer).GetMethod("LocalDocument", flags)!;
+        if (local.Invoke(server, [path]) is null || local.Invoke(server, [Path.Combine(otherWorkspace, "main.go")]) is not null ||
+            local.Invoke(server, [Path.Combine(workspace + "-other", "main.go")]) is not null)
+            throw new InvalidOperationException("The Go server must limit document paths to its exact workspace folder.");
+        Console.WriteLine("PASS Go workspace scope and approval keys preserve case");
+    }
+
+    private static void CheckGoOversizedOverlay(MainWindow window, string workspace, string path, FileDocumentView view)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainWindow);
+        var servers = (System.Collections.IDictionary)type.GetField("goServers", flags)!.GetValue(window)!;
+        var snapshots = (System.Collections.IDictionary)type.GetField("goSnapshots", flags)!.GetValue(window)!;
+        using var server = new GoLanguageServer(Path.Combine(workspace, "go.exe"), Path.Combine(workspace, "gopls.exe"), workspace);
+        var document = view.Document!;
+        var viewport = view.Viewport;
+        servers.Add(workspace, server);
+        snapshots.Add(path, Activator.CreateInstance(type.GetNestedType("GoSnapshot", BindingFlags.NonPublic)!, server, document, 1));
+        try
+        {
+            // Seed the UI snapshot without launching a tool. A large edit must retire it, not reanalyze it.
+            var text = string.Concat(Enumerable.Repeat(new string(' ', 79) + "\n", TreeSitterSyntax.MaxSourceLength / 80 + 1));
+            if (viewport.ReplaceText?.Invoke(document.Text.Length, 0, text) != true)
+                throw new InvalidOperationException("The oversized Go edit must still fit the viewer's editing budget.");
+            WaitFor(window, () => view.FindName("LanguageStatus") is TextBlock { Visibility: Visibility.Visible, Text: "This file exceeds the Go analysis limit." });
+            if (snapshots.Contains(path)) throw new InvalidOperationException("An oversized Go buffer must retire its previous overlay snapshot.");
+        }
+        finally
+        {
+            servers.Remove(workspace);
+            snapshots.Remove(path);
+            var added = view.Document!.Text.Length - document.Text.Length;
+            if (added != 0) viewport.ReplaceText!.Invoke(document.Text.Length, added, "");
+            if (view.Document.Text != document.Text) throw new InvalidOperationException("Could not restore the Go fixture after the edit.");
+        }
+        Console.WriteLine("PASS oversized Go edit retires its previous overlay");
+    }
+
+    private static void CheckGoSetupDialog(MainWindow window)
+    {
+        var launch = (Button)window.FindName("GoSetupButton");
+        _ = new WindowInteropHelper(window).EnsureHandle();
+        var openedSetup = false;
+        var watchSetup = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+        watchSetup.Tick += (_, _) =>
+        {
+            if (window.OwnedWindows.OfType<GoSetupDialog>().FirstOrDefault(dialog => dialog.IsVisible) is not { } dialog) return;
+            watchSetup.Stop();
+            openedSetup = dialog.FindName("SdkState") is TextBlock { Text.Length: > 0 } &&
+                dialog.FindName("ServerState") is TextBlock { Text.Length: > 0 };
+            dialog.Close();
+        };
+        watchSetup.Start();
+        try
+        {
+            ((IInvokeProvider)new ButtonAutomationPeer(launch).GetPattern(PatternInterface.Invoke)).Invoke();
+            WaitFor(window, () => openedSetup);
+        }
+        finally { watchSetup.Stop(); }
     }
 
     private static void CheckWebScript(MainWindow window, string root, string settings)
     {
         CheckWebScriptWorker();
-        const string source = "import { Trail } from './missing';\r\nconst title: string = '🏔';\r\tconst badge = <Trail label={title} />;\nconst broken = ;\nconst separator = 42;\nconst next = ;\n";
+        const string source = "import { Trail } from './missing';\r\nconst title: string = '🏔';\r\tconst badge = <Trail label={title} />;\nconst broken = ;\nconst separator = 42;\nconst next = ;\n" +
+            "type Options = Partial<{ name: string }>;\n/** Decode trail data. */\nfunction decode(text: string) { return JSON.parse(text); }\ndecode(title);\n[title].map(decode);\n";
         var path = Path.Combine(root, "Badge.TSX");
         File.WriteAllText(path, source);
         _ = window.OpenStartupPath(path);
@@ -1207,6 +1307,26 @@ internal static class DocumentViews
         string? ErrorAt(int row) => Enumerable.Range(45, 380)
             .Select(x => viewport.WarningAt(new Point(x, row * 22 + 12))).FirstOrDefault(text => text is not null);
         WaitFor(window, () => ErrorAt(3) is not null && (SystemParameters.HighContrast || PaintsColor(viewport)));
+        DocumentationSpan? ScriptDoc(int row, string name) => Enumerable.Range(45, 500)
+            .Select(x => viewport.DocumentationAt(new Point(x, row * 22 + 12)))
+            .FirstOrDefault(span => span?.Documentation.Name == name);
+        if (ScriptDoc(6, "Partial")?.Documentation.Link?.Fragment != "#partialtype" ||
+            ScriptDoc(8, "JSON.parse")?.Documentation.Link?.Fragment != "#sec-json.parse" ||
+            ScriptDoc(9, "decode")?.Documentation.Description != "Decode trail data.")
+            throw new InvalidOperationException("TypeScript hover must show utility types, built-in methods and same-file JSDoc.");
+        var local = ScriptDoc(9, "decode")!.Value.Documentation;
+        var card = DocumentationHover.CreateContent(local, _ => throw new InvalidOperationException("Local JSDoc has no external link."));
+        var localText = ((StackPanel)((ScrollViewer)card.Child).Content).Children.OfType<TextBlock>().ToArray();
+        if (localText.Length != 3 || localText[1].Text != "function decode(text: string)" || localText[2].Text != "Decode trail data.")
+            throw new InvalidOperationException("The native documentation card must display the declaration and literal JSDoc without a fabricated link.");
+        const string shadowScript = "type Partial<T> = T;\nlet a: Partial<string>;\nfunction f(JSON: Other) { return JSON.parse('🏔'); }\n";
+        if (WebScriptWorker.AnalyzeAsync(shadowScript, WebScriptGrammar.TypeScript, default).GetAwaiter().GetResult() is not
+            { Hovers: [{ Documentation.Name: "f", Documentation.Link: null }] })
+            throw new InvalidOperationException("TypeScript hover must not confuse a local type or receiver with a built-in one.");
+        const string escapedBindings = "const \\u004aSON = { parse: (text: string) => text }; JSON.parse('x');\n" +
+            "type \\u{50}artial<T> = T; let x: Partial<string>;\n";
+        if (WebScriptWorker.AnalyzeAsync(escapedBindings, WebScriptGrammar.TypeScript, default).GetAwaiter().GetResult() is not { Hovers.Length: 0 })
+            throw new InvalidOperationException("Escaped TypeScript identifiers must participate in shadow detection.");
         if (Enumerable.Range(0, 3).Any(row => ErrorAt(row) is not null) ||
             (!SystemParameters.HighContrast && !PaintsWarning(viewport, 3, error: true)))
             throw new InvalidOperationException("Only the malformed declaration should show a TSX syntax error.");
@@ -1224,7 +1344,7 @@ internal static class DocumentViews
         var provider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
         provider.Toggle();
         WaitFor(window, () => toggle.IsChecked == false);
-        if (ErrorAt(3) is not null || PaintsColor(viewport) || VisibleText(tabs) != source)
+        if (ErrorAt(3) is not null || ScriptDoc(6, "Partial") is not null || PaintsColor(viewport) || VisibleText(tabs) != source)
             throw new InvalidOperationException("Disabling TypeScript and JavaScript must clear annotations without closing the file.");
         var second = new MainWindow(settings);
         try
@@ -1234,9 +1354,9 @@ internal static class DocumentViews
         }
         finally { second.Close(); }
         provider.Toggle();
-        WaitFor(window, () => ErrorAt(3) is not null);
+        WaitFor(window, () => ErrorAt(3) is not null && ScriptDoc(6, "Partial") is not null);
         CloseTab(window, file);
-        Console.WriteLine("PASS TSX worker colors, syntax diagnostic pixels, unsaved editing and persistent toggle");
+        Console.WriteLine("PASS TSX worker colors, diagnostic pixels, utility types, built-ins, JSDoc and persistent toggle");
     }
 
     private static void CheckWebScriptWorker()
@@ -1596,13 +1716,13 @@ internal static class DocumentViews
             (SystemParameters.HighContrast || PaintsColor(viewport)));
         var project = viewport.DocumentationAt(projectPoint)?.Documentation;
         var task = viewport.DocumentationAt(messagePoint)?.Documentation;
-        if (project?.Link.AbsoluteUri != "https://learn.microsoft.com/en-us/visualstudio/msbuild/project-element-msbuild" ||
-            task?.Link.AbsoluteUri != "https://learn.microsoft.com/en-us/visualstudio/msbuild/message-task" ||
+        if (project?.Link?.AbsoluteUri != "https://learn.microsoft.com/en-us/visualstudio/msbuild/project-element-msbuild" ||
+            task?.Link?.AbsoluteUri != "https://learn.microsoft.com/en-us/visualstudio/msbuild/message-task" ||
             viewport.DocumentationAt(new Point(150, 12)) is not null)
             throw new InvalidOperationException("MSBuild hover should resolve specific articles at the painted element names only.");
         var attribute = Enumerable.Range(120, 100).Select(x => viewport.DocumentationAt(new Point(x, 56))?.Documentation)
             .FirstOrDefault(doc => doc?.Name == "Message.Text");
-        if (attribute?.Link.AbsoluteUri != "https://learn.microsoft.com/en-us/visualstudio/msbuild/message-task#parameters")
+        if (attribute?.Link?.AbsoluteUri != "https://learn.microsoft.com/en-us/visualstudio/msbuild/message-task#parameters")
             throw new InvalidOperationException("The painted task parameter should link to its owning task's Parameters section.");
         Uri? opened = null;
         var card = DocumentationHover.CreateContent(attribute, uri => opened = uri);

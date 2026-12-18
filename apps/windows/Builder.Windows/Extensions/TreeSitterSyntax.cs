@@ -1,10 +1,11 @@
 using System.Runtime.InteropServices;
+using Builder.Windows.Extensions.Standalone;
 using Cursor = Builder.Windows.Extensions.NativeGrammarLibrary.Cursor;
 using Node = Builder.Windows.Extensions.NativeGrammarLibrary.Node;
 
 namespace Builder.Windows.Extensions;
 
-internal sealed record SyntaxAnalysis(HighlightSpan[] Highlights, SourceDiagnostic[] Diagnostics);
+internal sealed record SyntaxAnalysis(HighlightSpan[] Highlights, SourceDiagnostic[] Diagnostics, DocumentationSpan[] Hovers);
 
 // The WebScript bundle supplies the Tree-sitter runtime. Individual grammars can
 // come from that bundle or a grammar-only DLL with a compatible language ABI.
@@ -17,7 +18,7 @@ internal static class TreeSitterSyntax
     private const string Runtime = NativeGrammarLibrary.WebScript;
 
     internal static SyntaxAnalysis? Parse(string source, nint language, Func<string?, string?, int?> highlight,
-        bool normalizeLoneCarriageReturns)
+        bool normalizeLoneCarriageReturns, Func<SyntaxTree, IEnumerable<DocumentationSpan>> document)
     {
         if (language == 0 || source.Length > MaxSourceLength) return null;
         var parser = ts_parser_new();
@@ -30,17 +31,19 @@ internal static class TreeSitterSyntax
             var input = normalizeLoneCarriageReturns ? NativeGrammarLibrary.NormalizeLineEndings(source) : source;
             var tree = ts_parser_parse_string_encoding(parser, 0, input, (uint)input.Length * 2, Utf16LittleEndian);
             if (tree == 0) return null;
-            try { return ReadTree(ts_tree_root_node(tree), source, highlight); }
+            try { return ReadTree(ts_tree_root_node(tree), source, highlight, document); }
             finally { ts_tree_delete(tree); }
         }
         finally { ts_parser_delete(parser); }
     }
 
-    private static SyntaxAnalysis? ReadTree(Node root, string source, Func<string?, string?, int?> highlight)
+    private static SyntaxAnalysis? ReadTree(Node root, string source, Func<string?, string?, int?> highlight,
+        Func<SyntaxTree, IEnumerable<DocumentationSpan>> document)
     {
         List<HighlightSpan> highlights = [];
         List<SourceDiagnostic> diagnostics = [];
-        Stack<string?> parents = new();
+        var syntax = new SyntaxTree(source);
+        SyntaxToken? parent = null;
         var cursor = ts_tree_cursor_new(root);
         var visited = 0;
         var paintedUntil = 0;
@@ -53,26 +56,28 @@ internal static class TreeSitterSyntax
                 var start = (int)(ts_node_start_byte(node) / 2);
                 var end = (int)(ts_node_end_byte(node) / 2);
                 if (start > end || end > source.Length) return null;
-                var type = Marshal.PtrToStringAnsi(ts_node_type(node));
+                var type = Marshal.PtrToStringAnsi(ts_node_type(node)) ?? "";
                 var missing = ts_node_is_missing(node);
                 if (missing || type == "ERROR")
                     AddDiagnostic(start, missing ? "Incomplete syntax." : "Unexpected syntax.");
-                parents.TryPeek(out var parent);
-                if (!missing && end > start && start >= paintedUntil && highlight(type, parent) is { } kind)
+                var token = syntax.Add(type, start, end, parent);
+                if (!missing && end > start && start >= paintedUntil && highlight(type, parent?.Type) is { } kind)
                 {
                     highlights.Add(new(start, end - start, kind));
                     paintedUntil = end;
                 }
                 if (ts_tree_cursor_goto_first_child(ref cursor))
                 {
-                    parents.Push(type);
+                    parent = token;
                     continue;
                 }
                 while (!ts_tree_cursor_goto_next_sibling(ref cursor))
                 {
                     if (!ts_tree_cursor_goto_parent(ref cursor))
-                        return new([.. highlights], [.. diagnostics.OrderBy(d => d.Start).DistinctBy(d => d.Start)]);
-                    parents.Pop();
+                        return new([.. highlights], [.. diagnostics.OrderBy(d => d.Start).DistinctBy(d => d.Start)],
+                            [.. document(syntax).Where(span => span.Length > 0).Take(2048)
+                                .OrderBy(span => span.Start).DistinctBy(span => span.Start)]);
+                    parent = parent?.Parent;
                 }
             }
         }

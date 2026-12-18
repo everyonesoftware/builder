@@ -48,6 +48,7 @@ try
     {
         ReleaseChecks.Run();
         ExtensionChecks.Run(root);
+        GoToolchainChecks.RunAsync().GetAwaiter().GetResult();
         CheckCSharpProject(root);
         ViewportRendering.Check(root);
         ViewportEditing.Check(root);

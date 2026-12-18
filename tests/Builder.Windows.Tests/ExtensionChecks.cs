@@ -92,9 +92,9 @@ internal static class ExtensionChecks
             !highlights.Select(token => source.Substring(token.Start, token.Length)).Contains("<!-- <Target/> -->"))
             throw new InvalidOperationException("MSBuild should return sorted raw UTF-16 highlights for XML and build expressions.");
 
-        string[] Pages(string element) => analysis.Hovers
+        string?[] Pages(string element) => analysis.Hovers
             .Where(span => source.Substring(span.Start, span.Length) == element)
-            .Select(span => span.Documentation.Link.Segments[^1]).ToArray();
+            .Select(span => span.Documentation.Link?.Segments[^1]).ToArray();
         if (!Pages("m:Target").SequenceEqual(["property-element-msbuild", "property-element-msbuild", "target-element-msbuild", "target-element-msbuild"]) ||
             !Pages("m:Task").SequenceEqual(["taskbody-element-msbuild", "taskbody-element-msbuild"]) ||
             !Pages("m:Custom").SequenceEqual(["task-element-msbuild", "task-element-msbuild"]) ||
@@ -112,9 +112,9 @@ internal static class ExtensionChecks
             throw new InvalidOperationException("MSBuild should analyze the valid prefix of incomplete projects without processing DTDs or unrelated files.");
         var sdk = MsBuildAnalysis.Parse("<Project Sdk='Microsoft.NET.Sdk'><PropertyGroup><TargetFramework>net10.0</TargetFramework>" +
             "<PackageReference>NotAnItem</PackageReference></PropertyGroup><ItemGroup><PackageReference Include='Example'/></ItemGroup></Project>", CancellationToken.None);
-        if (!sdk.Hovers.Where(span => span.Documentation.Name == "TargetFramework").Select(span => span.Documentation.Link.Fragment)
+        if (!sdk.Hovers.Where(span => span.Documentation.Name == "TargetFramework").Select(span => span.Documentation.Link?.Fragment)
                 .SequenceEqual(["#targetframework", "#targetframework"]) ||
-            !sdk.Hovers.Where(span => span.Documentation.Name == "PackageReference").Select(span => span.Documentation.Link.Fragment)
+            !sdk.Hovers.Where(span => span.Documentation.Name == "PackageReference").Select(span => span.Documentation.Link?.Fragment)
                 .SequenceEqual(["", "", "#packagereference"]))
             throw new InvalidOperationException("Documented .NET SDK names should link to their own section only in the matching element context.");
         const string escapedExpression = "$([System.String]::Copy(&quot;a)b&quot;))";
@@ -125,8 +125,8 @@ internal static class ExtensionChecks
         var tokens = declared.Highlights.Select(token => specialized.Substring(token.Start, token.Length)).ToArray();
         if (!tokens.Contains(escapedExpression) || !tokens.Contains(escapedMarkers))
             throw new InvalidOperationException("XML entities should participate in MSBuild expressions while highlights retain the full raw source span.");
-        if (declared.Hovers.Single(span => span.Documentation.Name == "Message").Documentation.Link.Segments[^1] != "task-element-msbuild" ||
-            declared.Hovers.Single(span => span.Documentation.Name == "Copy").Documentation.Link.Segments[^1] != "copy-task")
+        if (declared.Hovers.Single(span => span.Documentation.Name == "Message").Documentation.Link?.Segments[^1] != "task-element-msbuild" ||
+            declared.Hovers.Single(span => span.Documentation.Name == "Copy").Documentation.Link?.Segments[^1] != "copy-task")
             throw new InvalidOperationException("A local task declaration should suppress only the matching built-in task article regardless of declaration order.");
         Console.WriteLine("PASS MSBuild project detection, contextual documentation, raw UTF-16 ranges, and DTD rejection");
     }
@@ -140,9 +140,9 @@ internal static class ExtensionChecks
         var hovers = MsBuildAnalysis.Parse(source, CancellationToken.None).Hovers;
         ElementDocumentation? At(string token) => hovers.Where(span => span.Start == source.IndexOf(token, StringComparison.Ordinal))
             .Select(span => span.Documentation).SingleOrDefault();
-        if (At("Sdk=")?.Link.Fragment != "#attributes" || At("Include=")?.Link.Segments[^1] != "item-element-msbuild" ||
-            At("Version=")?.Link.Fragment != "#packagereference" || At("Importance=")?.Link.Fragment != "#parameters" ||
-            At("SourceFiles=")?.Link.Segments[^1] != "copy-task" || At("Name=")?.Description.Contains("target", StringComparison.Ordinal) != true ||
+        if (At("Sdk=")?.Link?.Fragment != "#attributes" || At("Include=")?.Link?.Segments[^1] != "item-element-msbuild" ||
+            At("Version=")?.Link?.Fragment != "#packagereference" || At("Importance=")?.Link?.Fragment != "#parameters" ||
+            At("SourceFiles=")?.Link?.Segments[^1] != "copy-task" || At("Name=")?.Description.Contains("target", StringComparison.Ordinal) != true ||
             At("x:Include=") is not null || At("Unknown=") is not null || At("'Hello'") is not null)
             throw new InvalidOperationException("MSBuild attribute hovers should return contextual official documentation only on documented attribute names.");
         var shadow = MsBuildAnalysis.Parse("<Project><Target Name='T'><Message Text='x' Condition='true'/></Target>" +

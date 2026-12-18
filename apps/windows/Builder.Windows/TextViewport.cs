@@ -34,6 +34,15 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
     private DocumentationSpan[] documentation = [];
     private HighlightSpan[] documentationSpans = [];
     private DocumentationHover? documentationHover;
+    internal Func<int, CancellationToken, Task<DocumentationSpan?>>? RequestHover { get; private set; }
+
+    internal void SetHoverProvider(Func<int, CancellationToken, Task<DocumentationSpan?>>? provider)
+    {
+        if (ReferenceEquals(RequestHover, provider)) return;
+        documentationHover?.Clear();
+        RequestHover = provider;
+        EnsureDocumentationHover();
+    }
     internal event Action<Uri>? DocumentationRequested;
     internal event Action<MsBuildPropertySource, string?>? DefinitionRequested;
     internal void RequestDefinition(MsBuildPropertySource source, string? project) => DefinitionRequested?.Invoke(source, project);
@@ -187,7 +196,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
 
     private void EnsureDocumentationHover()
     {
-        if (documentation.Length != 0 || inlays.Length != 0)
+        if (documentation.Length != 0 || inlays.Length != 0 || RequestHover is not null)
             documentationHover ??= new(this, uri => DocumentationRequested?.Invoke(uri));
     }
 
@@ -279,7 +288,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
             UpdateSelectionDrag(point);
             return;
         }
-        if (documentation.Length != 0 || inlays.Length != 0) documentationHover?.Move(point);
+        if (documentation.Length != 0 || inlays.Length != 0 || RequestHover is not null) documentationHover?.Move(point);
         UpdateWarningHover(point);
     }
 

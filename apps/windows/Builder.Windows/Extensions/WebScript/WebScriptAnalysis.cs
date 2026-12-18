@@ -26,7 +26,7 @@ internal static class WebScriptAnalysis
             WebScriptGrammar.Tsx => Native.tree_sitter_tsx(),
             _ => 0
         };
-        return TreeSitterSyntax.Parse(source, language, Kind, normalizeLoneCarriageReturns: true);
+        return TreeSitterSyntax.Parse(source, language, Kind, normalizeLoneCarriageReturns: true, WebScriptHover.Find);
     }
 
     private static int? Kind(string? type, string? parent) => type switch

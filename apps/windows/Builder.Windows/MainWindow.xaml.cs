@@ -49,6 +49,7 @@ public partial class MainWindow : Window
         InitializeCSharp(settingsDirectory);
         InitializePowerShell(settingsDirectory);
         InitializeStandaloneSyntax(settingsDirectory);
+        InitializeGo(settingsDirectory);
         InitializeCompose(settingsDirectory);
         InitializeRecentItems(settingsDirectory);
         sessionPath = Path.Combine(settingsDirectory, "workspace.json");
@@ -153,7 +154,11 @@ public partial class MainWindow : Window
         var index = DocumentTabs.Items.IndexOf(tab);
         if (index < 0) return;
 
-        if (tab.Tag is string path) fileTabs.Remove(path);
+        if (tab.Tag is string path)
+        {
+            fileTabs.Remove(path);
+            CloseGoFile(path);
+        }
         if (tab.Content is TerminalSessionView terminal) terminal.Stop();
         if (tab.Content is WorkspaceSearchView search) search.DisposeSearch();
         if (lastFileTab == tab) lastFileTab = null;
@@ -321,6 +326,7 @@ public partial class MainWindow : Window
         var view = new FileDocumentView { DefinitionLine = definition?.Line ?? sourceLine, MsBuildProject = msBuildProject,
             DefinitionOnly = isSourceLink, CSharpDefinitionColumn = sourceColumn };
         ConfigureCSharpSource(path, view);
+        if (IsGo(path)) view.GoSetupRequested += () => OpenToolTab(ExtensionsTab);
         view.Viewport.DocumentationRequested += uri => OpenInBrowser(uri.AbsoluteUri);
         view.Viewport.DefinitionRequested += async (source, project) =>
             await OpenFileAsync(source.Path, definition: source, msBuildProject: project);
@@ -363,6 +369,7 @@ public partial class MainWindow : Window
                 AnalyzeCSharp(path, tab, view);
                 AnalyzePowerShell(path, tab, view);
                 AnalyzeStandaloneSyntax(path, tab, view);
+                AnalyzeGo(path, tab, view);
                 AnalyzeCompose(path, tab, view);
             }
         }
@@ -416,6 +423,7 @@ public partial class MainWindow : Window
         foreach (var tab in DocumentTabs.Items.OfType<TabItem>())
             if (tab.Content is WorkspaceSearchView search) search.DisposeSearch();
         StopExtensions();
+        StopGo();
         foreach (var tab in pendingEditAnalysis.Keys.ToArray()) CancelEditAnalysis(tab);
         ReleaseCSharpProject();
         workspaceFolder?.Dispose();
