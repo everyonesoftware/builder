@@ -1,15 +1,14 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Shapes;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Builder.Windows.Extensions;
 using FilePath = System.IO.Path;
-using IconPath = System.Windows.Shapes.Path;
 
 namespace Builder.Windows;
 
@@ -29,16 +28,18 @@ public partial class MainWindow
     private WorkspaceLanguageInfo[] workspaceLanguages = [];
     private Dictionary<WorkspaceLanguage, LanguageMatches> workspaceExtensionMatches = [];
     private CancellationTokenSource? workspaceExtensionDiscovery;
-    private WorkspaceLanguageInfo? popupLanguage;
-    private Button? workspaceExtensionAnchor;
-    private string workspaceExtensionLayoutFile = "";
+    private readonly Dictionary<WorkspaceLanguage, (Border Row, CheckBox Toggle, TextBlock Match)> workspaceExtensionRows = [];
     private string workspaceExtensionApprovalDirectory = "";
     private string? appliedWorkspaceExtensionRoot;
     private ExplorerFolder? appliedWorkspaceExtensionFolder;
     private MsBuildLocalFile.Identity? appliedWorkspaceExtensionIdentity;
     private GoApproval? workspaceGoApproval;
-    private bool useIndividualExtensionButtons;
-    private bool syncingWorkspaceSwitch;
+    private bool scanningWorkspaceExtensions;
+    private bool syncingWorkspaceSwitches;
+    private bool confirmingWorkspaceGo;
+    private string? workspaceExtensionWriteError;
+    internal Func<string, bool>? ConfirmWorkspaceGo { get; set; }
+    internal Func<CancellationToken, Task>? BeforeWorkspaceExtensionScan { get; set; }
     private bool WorkspaceExtensionFlyoutOpen => WorkspaceExtensionPopup.Visibility == Visibility.Visible;
 
     private void InitializeWorkspaceExtensions(string settingsDirectory)
@@ -55,20 +56,16 @@ public partial class MainWindow
             new(WorkspaceLanguage.Go, "Go", GoExtensionIcon, IsGo, () => goEnabled, AnalyzeGo, ClearGoView),
             new(WorkspaceLanguage.Compose, "Docker Compose", ComposeExtensionIcon, ComposeAnalysis.Supports, () => composeEnabled, AnalyzeCompose, view => view.ShowCompose(null)),
         ];
-        workspaceExtensionLayoutFile = FilePath.Combine(settingsDirectory, "individual-extension-buttons.enabled");
         workspaceExtensionApprovalDirectory = FilePath.Combine(settingsDirectory, "workspace-extension-approvals");
-        useIndividualExtensionButtons = File.Exists(workspaceExtensionLayoutFile);
-        WorkspaceExtensionLayout.SelectedIndex = useIndividualExtensionButtons ? 1 : 0;
-        WorkspaceExtensionLayout.SelectionChanged += ChangeWorkspaceExtensionLayout;
-        WorkspaceExtensionSwitch.Checked += ToggleWorkspaceExtension;
-        WorkspaceExtensionSwitch.Unchecked += ToggleWorkspaceExtension;
+        WorkspaceExtensionMaster.Checked += ToggleAllWorkspaceExtensions;
+        WorkspaceExtensionMaster.Unchecked += ToggleAllWorkspaceExtensions;
         PreviewMouseDown += (_, _) =>
         {
             if (WorkspaceExtensionFlyoutOpen && !WorkspaceExtensionPopup.IsMouseOver && !WorkspaceExtensionButtons.IsMouseOver)
                 CloseWorkspaceExtensionPopup();
         };
-        Deactivated += (_, _) => CloseWorkspaceExtensionPopup();
-        SizeChanged += (_, _) => PositionWorkspaceExtensionPopup();
+        Deactivated += (_, _) => { if (!confirmingWorkspaceGo) CloseWorkspaceExtensionPopup(); };
+        ((FrameworkElement)Content).SizeChanged += (_, _) => PositionWorkspaceExtensionPopup();
         foreach (var toggle in new[] { JsonExtensionEnabled, MarkdownExtensionEnabled, MsBuildExtensionEnabled, CSharpExtensionEnabled,
                      PowerShellExtensionEnabled, WebScriptExtensionEnabled, GoExtensionEnabled, ComposeExtensionEnabled })
         {
@@ -80,24 +77,7 @@ public partial class MainWindow
     private void GlobalExtensionAvailabilityChanged(object sender, RoutedEventArgs e)
     {
         CloseWorkspaceExtensionPopup();
-        RenderWorkspaceExtensionButtons();
-    }
-
-    private void ChangeWorkspaceExtensionLayout(object sender, SelectionChangedEventArgs e)
-    {
-        var individual = WorkspaceExtensionLayout.SelectedIndex == 1;
-        if (useIndividualExtensionButtons == individual) return;
-        try { StoreExtensionSetting(workspaceExtensionLayoutFile, !individual); }
-        catch (Exception error) when (IsFileError(error))
-        {
-            WorkspaceExtensionLayout.SelectedIndex = useIndividualExtensionButtons ? 1 : 0;
-            ExtensionSettingsError.Text = "Couldn’t save the workspace extension button layout.";
-            return;
-        }
-        useIndividualExtensionButtons = individual;
-        ExtensionSettingsError.Text = "";
-        CloseWorkspaceExtensionPopup();
-        RenderWorkspaceExtensionButtons();
+        RenderWorkspaceExtensions();
     }
 
     internal static bool IsInExtensionFolder(string root, string path)
@@ -121,7 +101,7 @@ public partial class MainWindow
         workspaceGoApprovalMonitor.Stop();
         CloseWorkspaceExtensionPopup();
         workspaceExtensionMatches = [];
-        WorkspaceExtensionButtons.Children.Clear();
+        SetWorkspaceExtensionScanning(false);
         WorkspaceExtensionBar.Visibility = Visibility.Collapsed;
         if (workspaceGoApproval is { } approved)
         {
@@ -219,12 +199,20 @@ public partial class MainWindow
     private async Task DiscoverWorkspaceExtensionsAsync(string root)
     {
         var token = ReplaceRequest(ref workspaceExtensionDiscovery);
+        SetWorkspaceExtensionScanning(true);
+        RenderWorkspaceExtensions();
         Dictionary<WorkspaceLanguage, LanguageMatches> matches;
-        try { matches = await Task.Run(() => ScanWorkspaceExtensionNames(root, token), token); }
+        try
+        {
+            if (BeforeWorkspaceExtensionScan is { } beforeScan) await beforeScan(token);
+            matches = await Task.Run(() => ScanWorkspaceExtensionNames(root, token), token);
+        }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
         if (token.IsCancellationRequested || !string.Equals(workspacePath, root, StringComparison.Ordinal)) return;
         workspaceExtensionMatches = matches;
-        RenderWorkspaceExtensionButtons();
+        SetWorkspaceExtensionScanning(false);
+        RenderWorkspaceExtensions();
+        AnnounceWorkspaceExtensionUpdate(WorkspaceExtensionStatus.Visibility == Visibility.Visible ? WorkspaceExtensionStatus : WorkspaceExtensionCount);
     }
 
     private Dictionary<WorkspaceLanguage, LanguageMatches> ScanWorkspaceExtensionNames(string root, CancellationToken token)
@@ -294,195 +282,170 @@ public partial class MainWindow
     private bool WorkspaceExtensionApproved(WorkspaceLanguage language) => appliedWorkspaceExtensionRoot is { } root &&
         workspaceExtensionStates[root].GetValueOrDefault(language);
 
-    private void RenderWorkspaceExtensionButtons()
+    private void SetWorkspaceExtensionScanning(bool scanning)
     {
-        var extensions = VisibleWorkspaceExtensions();
-        WorkspaceExtensionBar.Visibility = extensions.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (WorkspaceExtensionFlyoutOpen)
-        {
-            UpdateWorkspaceExtensionButtonNames();
-            return;
-        }
-        WorkspaceExtensionButtons.Children.Clear();
-        if (extensions.Length == 0) return;
-        if (useIndividualExtensionButtons)
-        {
-            foreach (var extension in extensions) WorkspaceExtensionButtons.Children.Add(CreateWorkspaceExtensionButton(extension));
-        }
-        else WorkspaceExtensionButtons.Children.Add(CreateWorkspaceExtensionButton(null));
+        scanningWorkspaceExtensions = scanning;
+        WorkspaceExtensionScanBadge.Visibility = scanning ? Visibility.Visible : Visibility.Collapsed;
+        var rotation = (RotateTransform)WorkspaceExtensionScanArc.RenderTransform;
+        rotation.BeginAnimation(RotateTransform.AngleProperty, scanning && SystemParameters.ClientAreaAnimation
+            ? new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(800)) { RepeatBehavior = RepeatBehavior.Forever }
+            : null);
+        const string status = "Scanning for extensions…";
+        WorkspaceExtensionsLauncher.ToolTip = scanning ? status : "Workspace extensions";
+        AutomationProperties.SetItemStatus(WorkspaceExtensionsLauncher, scanning ? status : "");
     }
 
-    private void UpdateWorkspaceExtensionButtonNames()
+    private void RenderWorkspaceExtensions()
     {
-        foreach (var button in WorkspaceExtensionButtons.Children.OfType<Button>().Concat(WorkspaceExtensionChoices.Children.OfType<Button>()))
-            SetWorkspaceExtensionButtonState(button, (WorkspaceLanguageInfo?)button.Tag);
-    }
+        var hasFolder = appliedWorkspaceExtensionRoot is not null && workspaceFolder == appliedWorkspaceExtensionFolder;
+        var extensions = hasFolder && !scanningWorkspaceExtensions ? VisibleWorkspaceExtensions() : [];
+        WorkspaceExtensionBar.Visibility = hasFolder ? Visibility.Visible : Visibility.Collapsed;
+        WorkspaceExtensionMasterControls.Visibility = extensions.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        WorkspaceExtensionStatus.Text = scanningWorkspaceExtensions ? "Scanning for extensions…" :
+            extensions.Length == 0 ? "No matching extensions for this folder." : "";
+        WorkspaceExtensionStatus.Visibility = WorkspaceExtensionStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-    private Button CreateWorkspaceExtensionButton(WorkspaceLanguageInfo? extension)
-    {
-        var icon = WorkspaceExtensionIcon(extension);
-        var badge = new Ellipse { Width = 7, Height = 7, Fill = new SolidColorBrush(Color.FromRgb(242, 188, 105)),
-            Stroke = new SolidColorBrush(Color.FromRgb(155, 100, 28)), StrokeThickness = 1,
-            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 0, 0) };
-        if (SystemParameters.HighContrast) badge.SetResourceReference(Shape.FillProperty, SystemColors.HighlightBrushKey);
-        var content = new Grid { Width = 34, Height = 23 };
-        content.Children.Add(icon);
-        content.Children.Add(badge);
-        var button = new Button { Width = 44, Height = 29, Padding = new Thickness(0), Tag = extension,
-            Style = (Style)FindResource("WorkspaceExtensionButtonStyle"),
-            Content = content, HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetAutomationId(button, extension is null ? "WorkspaceExtensionsLauncher" : $"WorkspaceExtension{extension.Language}");
-        SetWorkspaceExtensionButtonState(button, extension);
-        button.Click += (_, _) =>
-        {
-            if (ReferenceEquals(button.Parent, WorkspaceExtensionChoices))
-            {
-                if (extension is not null) ShowWorkspaceExtensionDetails(extension);
-                return;
-            }
-            if (WorkspaceExtensionFlyoutOpen && workspaceExtensionAnchor == button) { CloseWorkspaceExtensionPopup(returnFocus: true); return; }
-            workspaceExtensionAnchor = button;
-            if (extension is null) ShowWorkspaceExtensionPicker();
-            else ShowWorkspaceExtensionDetails(extension);
-        };
-        return button;
-    }
-
-    private static FrameworkElement WorkspaceExtensionIcon(WorkspaceLanguageInfo? extension)
-    {
-        if (extension?.Artwork is Image image)
-            return new Image { Source = image.Source, Width = 18, Height = 18, IsHitTestVisible = false };
-
-        // Clone only the presentation, not the artwork. Give the outline its own theme reference
-        // so it resolves in either the status bar or the grouped picker without a Window binding.
-        var path = new IconPath
-        {
-            Data = extension is null ? Geometry.Parse("M4 4 h5.5 a2.5 2.5 0 1 1 5 0 H20 v5.5 a2.5 2.5 0 1 1 0 5 V20 h-5.5 a2.5 2.5 0 1 0-5 0 H4 v-5.5 a2.5 2.5 0 1 0 0-5 Z")
-                : ((IconPath)extension.Artwork).Data,
-            Width = extension?.Language == WorkspaceLanguage.Go ? 26 : 23, Height = 17, Stretch = Stretch.Uniform,
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
-        };
-        if (extension is null)
-        {
-            path.StrokeThickness = 1.3;
-            path.SetResourceReference(Shape.StrokeProperty, "TextFillColorPrimaryBrush");
-        }
-        else path.SetResourceReference(Shape.FillProperty, "TextFillColorPrimaryBrush");
-        return path;
-    }
-
-    private void SetWorkspaceExtensionButtonState(Button button, WorkspaceLanguageInfo? extension)
-    {
-        var states = appliedWorkspaceExtensionRoot is { } root ? workspaceExtensionStates[root] : null;
-        var pending = extension is null ? VisibleWorkspaceExtensions().Count(entry => states?.ContainsKey(entry.Language) != true)
-            : states?.ContainsKey(extension.Language) != true ? 1 : 0;
-        var label = extension?.Name ?? "Workspace extensions";
-        if (pending > 0) label += extension is null ? $", {pending} need{(pending == 1 ? "s" : "")} attention" : ", needs attention";
-        else if (extension is not null) label += states?.GetValueOrDefault(extension.Language) == true ? ", enabled for this folder" : ", disabled for this folder";
-        AutomationProperties.SetName(button, label);
-        button.ToolTip = label;
-        ((Grid)button.Content).Children[1].Visibility = pending > 0 ? Visibility.Visible : Visibility.Hidden;
-    }
-
-    private void ShowWorkspaceExtensionPicker(WorkspaceLanguageInfo? returnTo = null)
-    {
-        popupLanguage = null;
-        WorkspaceExtensionPicker.Visibility = Visibility.Visible;
-        WorkspaceExtensionDetails.Visibility = Visibility.Collapsed;
-        WorkspaceExtensionChoices.Children.Clear();
-        foreach (var extension in VisibleWorkspaceExtensions()) WorkspaceExtensionChoices.Children.Add(CreateWorkspaceExtensionButton(extension));
-        OpenWorkspaceExtensionPopup();
-        QueueWorkspaceExtensionFocus(WorkspaceExtensionChoices.Children.OfType<Button>()
-            .FirstOrDefault(button => ReferenceEquals(button.Tag, returnTo)) ?? WorkspaceExtensionChoices.Children.OfType<Button>().FirstOrDefault());
-    }
-
-    private void BackToWorkspaceExtensions(object sender, RoutedEventArgs e) => ShowWorkspaceExtensionPicker(popupLanguage);
-
-    private void ShowWorkspaceExtensionDetails(WorkspaceLanguageInfo extension)
-    {
-        if (appliedWorkspaceExtensionRoot is not { } root || !VisibleWorkspaceExtensions().Contains(extension)) return;
-        workspaceExtensionMatches.TryGetValue(extension.Language, out var match);
-        popupLanguage = extension;
-        var states = workspaceExtensionStates[root];
-        states.TryAdd(extension.Language, false);
-        WorkspaceExtensionTitle.Text = extension.Name;
-        WorkspaceExtensionMatch.Text = match is null ? "Approval is saved for this folder." :
-            $"Builder found {match.Count} {string.Join(", ", match.Suffixes)} {(match.Count == 1 ? "file" : "files")} compatible with this extension.";
-        WorkspaceExtensionBack.Visibility = useIndividualExtensionButtons ? Visibility.Collapsed : Visibility.Visible;
-        WorkspaceExtensionNote.Text = extension.Language == WorkspaceLanguage.Go
-            ? "Enabling starts gopls and remembers your approval for this folder. gopls reads the workspace and invokes your Go toolchain. Enable only if you trust this folder." : "";
-        WorkspaceExtensionNote.Visibility = WorkspaceExtensionNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetHelpText(WorkspaceExtensionSwitch, WorkspaceExtensionNote.Text);
-        WorkspaceExtensionError.Visibility = Visibility.Collapsed;
-        if (extension.Language == WorkspaceLanguage.Go && workspaceGoError is { } error)
-            ShowWorkspaceExtensionError(error);
-        AutomationProperties.SetName(WorkspaceExtensionSwitch, $"{extension.Name} for this folder");
-        SetWorkspaceSwitch(states[extension.Language]);
-        WorkspaceExtensionPicker.Visibility = Visibility.Collapsed;
-        WorkspaceExtensionDetails.Visibility = Visibility.Visible;
-        OpenWorkspaceExtensionPopup();
-        UpdateWorkspaceExtensionButtonNames();
-        QueueWorkspaceExtensionFocus(WorkspaceExtensionSwitch);
-    }
-
-    private void SetWorkspaceSwitch(bool value)
-    {
-        syncingWorkspaceSwitch = true;
-        try { WorkspaceExtensionSwitch.IsChecked = value; }
-        finally { syncingWorkspaceSwitch = false; }
-    }
-
-    private void ToggleWorkspaceExtension(object sender, RoutedEventArgs e)
-    {
-        if (syncingWorkspaceSwitch || !WorkspaceExtensionFlyoutOpen || popupLanguage is not { } extension ||
-            appliedWorkspaceExtensionRoot is not { } root) return;
-        var enabled = WorkspaceExtensionSwitch.IsChecked == true;
-        var states = workspaceExtensionStates[root];
-        if (enabled && (!extension.Available() || !workspaceExtensionMatches.ContainsKey(extension.Language)))
-        {
-            SetWorkspaceSwitch(states[extension.Language]);
-            return;
-        }
-        WorkspaceExtensionError.Visibility = Visibility.Collapsed;
-        var identity = appliedWorkspaceExtensionIdentity;
-        if (enabled && ((identity is not null && MsBuildLocalFile.DirectoryIdentity(root) != identity) ||
-            (identity is null && extension.Language == WorkspaceLanguage.Go)))
-        {
-            SetWorkspaceSwitch(states[extension.Language]);
-            ShowWorkspaceExtensionError("Builder couldn’t verify this folder. Reopen it before enabling the extension.");
-            return;
-        }
+        var enabled = extensions.Count(entry => WorkspaceExtensionApproved(entry.Language));
+        syncingWorkspaceSwitches = true;
         try
         {
-            if (identity is { } id) SaveWorkspaceExtensionApproval(root, id, extension.Language, enabled);
+            foreach (var extension in workspaceLanguages)
+            {
+                if (!workspaceExtensionRows.TryGetValue(extension.Language, out var row))
+                    workspaceExtensionRows.Add(extension.Language, row = CreateWorkspaceExtensionRow(extension));
+                row.Row.Visibility = extensions.Contains(extension) ? Visibility.Visible : Visibility.Collapsed;
+                row.Row.BorderThickness = extensions.Length > 0 && extension != extensions[0] ? new Thickness(0, 1, 0, 0) : new Thickness(0);
+                row.Toggle.IsChecked = WorkspaceExtensionApproved(extension.Language);
+                row.Match.Text = workspaceExtensionMatches.TryGetValue(extension.Language, out var match)
+                    ? $"{match.Count} {string.Join(", ", match.Suffixes)} {(match.Count == 1 ? "file" : "files")}"
+                    : "Approval saved for this folder";
+            }
+            WorkspaceExtensionCount.Text = $"{enabled} of {extensions.Length}";
+            AutomationProperties.SetName(WorkspaceExtensionCount, $"{WorkspaceExtensionCount.Text} extensions enabled for this folder");
+            AutomationProperties.SetHelpText(WorkspaceExtensionMaster, $"{WorkspaceExtensionCount.Text} enabled for this folder");
+            WorkspaceExtensionMaster.IsChecked = enabled == 0 ? false : enabled == extensions.Length ? true : null;
         }
-        catch (Exception error) when (IsFileError(error))
-        {
-            SetWorkspaceSwitch(states[extension.Language]);
-            ShowWorkspaceExtensionError("Couldn’t save the extension setting for this folder.");
-            return;
-        }
-        states[extension.Language] = enabled;
-        if (extension.Language == WorkspaceLanguage.Go)
-        {
-            workspaceGoApproval = null;
-            workspaceGoError = null;
-            StopGoWorkspace(root);
-            if (enabled) RestoreWorkspaceGo();
-        }
-        if (!VisibleWorkspaceExtensions().Contains(extension))
-        {
-            CloseWorkspaceExtensionPopup();
-            RenderWorkspaceExtensionButtons();
-        }
-        else UpdateWorkspaceExtensionButtonNames();
-        RefreshWorkspaceExtensionDocuments(extension, root);
+        finally { syncingWorkspaceSwitches = false; }
+
+        RenderWorkspaceExtensionError();
+        if (WorkspaceExtensionFlyoutOpen && Keyboard.FocusedElement is FrameworkElement focused &&
+            (ReferenceEquals(focused, WorkspaceExtensionMaster) || workspaceExtensionRows.Values.Any(row => ReferenceEquals(row.Toggle, focused))) && !focused.IsVisible)
+            WorkspaceExtensionClose.Focus();
     }
 
-    private void ShowWorkspaceExtensionError(string message)
+    private (Border Row, CheckBox Toggle, TextBlock Match) CreateWorkspaceExtensionRow(WorkspaceLanguageInfo extension)
     {
+        var toggle = new CheckBox { Style = (Style)FindResource("ExtensionSwitch"), Margin = new Thickness(8, 0, 0, 0) };
+        AutomationProperties.SetName(toggle, $"{extension.Name} for this folder");
+        AutomationProperties.SetAutomationId(toggle, $"WorkspaceExtension{extension.Language}Switch");
+        toggle.Checked += (_, _) => ApplyWorkspaceExtensions([extension], enabled: true);
+        toggle.Unchecked += (_, _) => ApplyWorkspaceExtensions([extension], enabled: false);
+        var art = extension.Artwork is Image image
+            ? (FrameworkElement)new Image { Source = image.Source, Width = 20, Height = 20 }
+            : new System.Windows.Shapes.Path { Data = ((System.Windows.Shapes.Path)extension.Artwork).Data,
+                Width = 23, Height = 20, Stretch = Stretch.Uniform };
+        if (art is System.Windows.Shapes.Path path) path.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "TextFillColorPrimaryBrush");
+        art.IsHitTestVisible = false;
+        var artSlot = new Grid { Width = 24, Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center };
+        artSlot.Children.Add(art);
+        var match = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        match.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+        var copy = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        copy.Children.Add(new TextBlock { Text = extension.Name, FontWeight = FontWeights.SemiBold, FontSize = 14 });
+        copy.Children.Add(match);
+        var content = new DockPanel();
+        DockPanel.SetDock(toggle, Dock.Right);
+        content.Children.Add(toggle);
+        content.Children.Add(artSlot);
+        content.Children.Add(copy);
+        var row = new Border { Child = content, MinHeight = 47, Padding = new Thickness(3, 4, 2, 4) };
+        row.SetResourceReference(Border.BorderBrushProperty, "ControlStrokeColorDefaultBrush");
+        WorkspaceExtensionRows.Children.Add(row);
+        return (row, toggle, match);
+    }
+
+    private void ToggleAllWorkspaceExtensions(object sender, RoutedEventArgs e) =>
+        ApplyWorkspaceExtensions(VisibleWorkspaceExtensions(), WorkspaceExtensionMaster.IsChecked == true);
+
+    private void ApplyWorkspaceExtensions(WorkspaceLanguageInfo[] extensions, bool enabled)
+    {
+        if (syncingWorkspaceSwitches || confirmingWorkspaceGo || scanningWorkspaceExtensions || !WorkspaceExtensionFlyoutOpen ||
+            appliedWorkspaceExtensionRoot is not { } root || workspaceFolder != appliedWorkspaceExtensionFolder) return;
+        workspaceExtensionWriteError = null;
+        var folder = appliedWorkspaceExtensionFolder;
+        var identity = appliedWorkspaceExtensionIdentity;
+        var states = workspaceExtensionStates[root];
+        var changes = extensions.Where(entry => states.GetValueOrDefault(entry.Language) != enabled).ToArray();
+        // Restore the displayed state before an approval dialog enters its nested message loop.
+        RenderWorkspaceExtensions();
+        var enablesGo = enabled && changes.Any(entry => entry.Language == WorkspaceLanguage.Go);
+        if (enablesGo)
+        {
+            if (identity is null || MsBuildLocalFile.DirectoryIdentity(root) != identity)
+            {
+                workspaceExtensionWriteError = "Builder couldn’t verify this folder. Reopen it before enabling Go.";
+                RenderWorkspaceExtensionError();
+                return;
+            }
+            confirmingWorkspaceGo = true;
+            try
+            {
+                var confirmed = ConfirmWorkspaceGo?.Invoke(root) ??
+                    MessageBox.Show(this, $"Enable Go language features for this folder?\n\n{root}\n\ngopls reads this folder and invokes your Go toolchain. Enable only if you trust this folder.",
+                        "Go workspace", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+                if (!confirmed) return;
+            }
+            finally { confirmingWorkspaceGo = false; }
+        }
+        if (!WorkspaceExtensionFlyoutOpen || scanningWorkspaceExtensions || root != appliedWorkspaceExtensionRoot ||
+            folder != workspaceFolder || identity != appliedWorkspaceExtensionIdentity) return;
+        if (enabled && identity is not null && MsBuildLocalFile.DirectoryIdentity(root) != identity)
+        {
+            workspaceExtensionWriteError = "Builder couldn’t verify this folder. Reopen it before enabling extensions.";
+            RenderWorkspaceExtensionError();
+            return;
+        }
+        List<string> failures = [];
+        foreach (var extension in changes)
+        {
+            if (enabled && (!extension.Available() || !workspaceExtensionMatches.ContainsKey(extension.Language))) continue;
+            try
+            {
+                if (identity is { } id) SaveWorkspaceExtensionApproval(root, id, extension.Language, enabled);
+            }
+            catch (Exception error) when (IsFileError(error))
+            {
+                failures.Add(extension.Name);
+                continue;
+            }
+            states[extension.Language] = enabled;
+            if (extension.Language == WorkspaceLanguage.Go)
+            {
+                workspaceGoApproval = null;
+                workspaceGoError = null;
+                StopGoWorkspace(root);
+                if (enabled) RestoreWorkspaceGo();
+            }
+            RefreshWorkspaceExtensionDocuments(extension, root);
+        }
+        if (failures.Count > 0) workspaceExtensionWriteError = $"Couldn’t save changes for {string.Join(", ", failures)}.";
+        RenderWorkspaceExtensions();
+    }
+
+    private void RenderWorkspaceExtensionError()
+    {
+        var error = workspaceExtensionWriteError ?? (WorkspaceExtensionApproved(WorkspaceLanguage.Go) ? workspaceGoError : null);
+        var message = !scanningWorkspaceExtensions ? error ?? "" : "";
+        var changed = WorkspaceExtensionError.Text != message;
         WorkspaceExtensionError.Text = message;
-        WorkspaceExtensionError.Visibility = Visibility.Visible;
+        WorkspaceExtensionError.Visibility = WorkspaceExtensionError.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (changed) AnnounceWorkspaceExtensionUpdate(WorkspaceExtensionError);
+    }
+
+    private static void AnnounceWorkspaceExtensionUpdate(TextBlock text)
+    {
+        if (text.IsVisible && AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+            UIElementAutomationPeer.CreatePeerForElement(text)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
     private void RefreshWorkspaceExtensionDocuments(WorkspaceLanguageInfo extension, string scope, string? except = null)
@@ -519,27 +482,34 @@ public partial class MainWindow
         CloseWorkspaceExtensionPopup(returnFocus: true);
     }
 
-    private void OpenWorkspaceExtensionPopup()
+    private void ToggleWorkspaceExtensionPopup(object sender, RoutedEventArgs e)
     {
+        if (WorkspaceExtensionFlyoutOpen) { CloseWorkspaceExtensionPopup(returnFocus: true); return; }
+        if (WorkspaceExtensionBar.Visibility != Visibility.Visible) return;
+        workspaceExtensionWriteError = null;
+        RenderWorkspaceExtensions();
         WorkspaceExtensionPopup.Visibility = Visibility.Visible;
         PositionWorkspaceExtensionPopup();
+        AnnounceWorkspaceExtensionUpdate(WorkspaceExtensionStatus);
+        QueueWorkspaceExtensionFocus(WorkspaceExtensionMasterControls.Visibility == Visibility.Visible ? WorkspaceExtensionMaster : WorkspaceExtensionClose);
     }
+
+    private void DismissWorkspaceExtensionPopup(object sender, RoutedEventArgs e) => CloseWorkspaceExtensionPopup(returnFocus: true);
 
     private void PositionWorkspaceExtensionPopup()
     {
-        if (!WorkspaceExtensionFlyoutOpen || workspaceExtensionAnchor is not { } anchor) return;
-        var index = WorkspaceExtensionButtons.Children.IndexOf(anchor);
-        var ideal = 6 + (WorkspaceExtensionButtons.Children.Count - 1 - index) * anchor.Width;
-        var width = (popupLanguage is null ? WorkspaceExtensionPicker.Width : WorkspaceExtensionDetails.Width) + 30;
-        WorkspaceExtensionPopup.Margin = new Thickness(0, 0, Math.Clamp(ideal, 6, Math.Max(6, ActualWidth - width - 6)), 41);
+        if (Content is FrameworkElement { ActualHeight: > 0 } surface)
+            WorkspaceExtensionPopup.MaxHeight = Math.Max(1, surface.ActualHeight - 90);
     }
 
     private void CloseWorkspaceExtensionPopup(bool returnFocus = false)
     {
-        var anchor = workspaceExtensionAnchor;
         WorkspaceExtensionPopup.Visibility = Visibility.Collapsed;
-        popupLanguage = null;
-        workspaceExtensionAnchor = null;
-        if (returnFocus) anchor?.Focus();
+        if (returnFocus) WorkspaceExtensionsLauncher.Focus();
     }
+}
+
+public sealed class WorkspaceExtensionMasterSwitch : CheckBox
+{
+    protected override void OnToggle() => SetCurrentValue(IsCheckedProperty, IsChecked != true);
 }

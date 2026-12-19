@@ -134,28 +134,70 @@ internal static class DocumentViews
         var tabs = (TabControl)window.FindName("DocumentTabs");
         var webScript = (CheckBox)window.FindName("WebScriptExtensionEnabled");
         webScript.IsChecked = false;
+        window.ConfirmWorkspaceGo = _ => true;
         var processFixture = GoProcessFixture();
         var standalone = window.StartGoWorkspace(folder.FullName, processFixture, processFixture);
-        var open = window.OpenStartupPath(folder.FullName);
-        WaitFor(window, () => open.IsCompleted);
-        open.GetAwaiter().GetResult();
+        if (window.FindName("WorkspaceExtensionLayout") is not null)
+            throw new InvalidOperationException("The unified flyout must replace the workspace extension layout setting.");
+        var captures = Environment.GetEnvironmentVariable("BUILDER_WORKSPACE_EXTENSION_CAPTURES");
+        var scanGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        window.BeforeWorkspaceExtensionScan = token => scanGate.Task.WaitAsync(token);
+        var badge = (Border)window.FindName("WorkspaceExtensionScanBadge");
+        var status = (TextBlock)window.FindName("WorkspaceExtensionStatus");
+        var master = (CheckBox)window.FindName("WorkspaceExtensionMaster");
+        var count = (TextBlock)window.FindName("WorkspaceExtensionCount");
+        try
+        {
+            var open = window.OpenStartupPath(folder.FullName);
+            WaitFor(window, () => open.IsCompleted && badge.Visibility == Visibility.Visible);
+            open.GetAwaiter().GetResult();
+            OpenWorkspaceExtensionFlyout(window);
+            if (WorkspaceExtensionRows(window).Any(row => row.Visibility != Visibility.Collapsed) ||
+                status is not { Visibility: Visibility.Visible, Text: "Scanning for extensions…" } ||
+                ((FrameworkElement)window.FindName("WorkspaceExtensionMasterControls")).Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("The pending scan must show its status without any rows or master controls.");
+            var arc = (System.Windows.Shapes.Path)window.FindName("WorkspaceExtensionScanArc");
+            var track = (System.Windows.Shapes.Ellipse)((Grid)badge.Child).Children[0];
+            WaitFor(window, () => badge.ActualWidth > 0);
+            if (arc.Stroke is null || track.Stroke is null || badge.IsHitTestVisible && VisualTreeHelper.GetParent(badge) is Grid { IsHitTestVisible: true })
+                throw new InvalidOperationException("Scan badge must resolve both strokes and not be a separate hit target.");
+            if (arc.RenderTransform.HasAnimatedProperties != SystemParameters.ClientAreaAnimation)
+                throw new InvalidOperationException("Scan badge must obey the Windows animation setting.");
+            Capture("scanning");
+        }
+        finally
+        {
+            window.BeforeWorkspaceExtensionScan = null;
+            scanGate.TrySetResult();
+        }
+        WaitForWorkspaceExtensionScan(window);
+        if (((Border)window.FindName("WorkspaceExtensionPopup")).Visibility != Visibility.Visible ||
+            status.Visibility != Visibility.Collapsed || VisibleWorkspaceExtensionRows(window).Count() != 2)
+            throw new InvalidOperationException("The open flyout must replace scanning status with only the two available matches.");
+        foreach (var row in WorkspaceExtensionRows(window))
+        {
+            var id = AutomationProperties.GetAutomationId(RowSwitch(row));
+            var expectedMatch = id switch
+            {
+                "WorkspaceExtensionJsonSwitch" => "1 .json file",
+                "WorkspaceExtensionGoSwitch" => "1 .go file",
+                _ => null,
+            };
+            if (row.Visibility != (expectedMatch is null ? Visibility.Collapsed : Visibility.Visible) ||
+                (expectedMatch is not null && RowMatchText(row) != expectedMatch))
+                throw new InvalidOperationException($"Unexpected visibility or match text for {id} after discovery.");
+        }
         try
         {
             standalone.RunApprovedSessionAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
             throw new InvalidOperationException("A standalone session survived conversion to a scoped workspace.");
         }
         catch (OperationCanceledException) { }
-        if (window.FindName("WorkspaceExtensionButtons") is not Panel buttons ||
-            window.FindName("WorkspaceExtensionLayout") is not ComboBox layout ||
-            window.FindName("WorkspaceExtensionPopup") is not Border popup ||
-            window.FindName("WorkspaceExtensionSwitch") is not ToggleButton toggle)
-            throw new InvalidOperationException("Missing workspace extension controls and layout setting.");
-        WaitFor(window, () => buttons.Children.Count == 1);
-        var grouped = (Button)buttons.Children[0];
-        if (!AutomationProperties.GetName(grouped).Contains("2 need attention", StringComparison.Ordinal))
-            throw new InvalidOperationException("Only detected, globally enabled extensions should contribute to the grouped badge.");
-        var captures = Environment.GetEnvironmentVariable("BUILDER_WORKSPACE_EXTENSION_CAPTURES");
-        Capture("grouped");
+        var jsonSwitch = WorkspaceExtensionSwitch(window, "Json");
+        var toggle = WorkspaceExtensionSwitch(window, "Go");
+        var masterProvider = ToggleProvider(master);
+        CheckSwitches(false, false, false, ToggleState.Off, "0 of 2");
+        Capture("folder-extensions-off");
         var opened = window.OpenStartupPath(json);
         WaitFor(window, () => opened.IsCompleted);
         opened.GetAwaiter().GetResult();
@@ -164,46 +206,77 @@ internal static class DocumentViews
         if (tabs.SelectedContent is not FileDocumentView view || HasDiagnostic(view))
             throw new InvalidOperationException("A discovered workspace extension should start off.");
         var originalTab = (TabItem)tabs.SelectedItem;
-        layout.SelectedIndex = 1;
-        if (buttons.Children.Count != 2) throw new InvalidOperationException("Individual layout should show both matching icons.");
-        Capture("individual");
-        Button GetButton(string name) => buttons.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b).StartsWith(name, StringComparison.Ordinal));
-        GetButton("JSON").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if (toggle.IsChecked != false || popup.Visibility != Visibility.Visible || HasDiagnostic(view))
-            throw new InvalidOperationException("Viewing JSON must clear its attention state without enabling it.");
-        if (AutomationProperties.GetName(GetButton("JSON")).Contains("attention", StringComparison.Ordinal))
-            throw new InvalidOperationException("Opening a flyout must clear only that extension’s attention dot.");
-        var provider = (IToggleProvider)new CheckBoxAutomationPeer((CheckBox)toggle).GetPattern(PatternInterface.Toggle);
-        provider.Toggle();
+        OpenWorkspaceExtensionFlyout(window);
+        var discoverTools = window.DiscoverGoTools;
+        var confirmations = 0;
+        window.ConfirmWorkspaceGo = confirmedFolder =>
+        {
+            if (confirmedFolder != folder.FullName) throw new InvalidOperationException("Bulk Go approval must name the active folder.");
+            confirmations++;
+            return false;
+        };
+        window.DiscoverGoTools = _ => throw new InvalidOperationException("Declining bulk Go approval must not discover tools.");
+        try
+        {
+            masterProvider.Toggle();
+            CheckSwitches(false, false, false, ToggleState.Off, "0 of 2");
+            if (confirmations != 1 || HasDiagnostic(view))
+                throw new InvalidOperationException("Declining one bulk Go confirmation must leave every extension off.");
+
+            var jsonProvider = ToggleProvider(jsonSwitch);
+            jsonProvider.Toggle();
+            WaitFor(window, () => HasDiagnostic(view));
+            CheckSwitches(true, false, null, ToggleState.Indeterminate, "1 of 2");
+            Capture("folder-extensions-mixed");
+            window.ConfirmWorkspaceGo = _ => true;
+            window.DiscoverGoTools = _ => (null, null);
+            masterProvider.Toggle();
+            CheckSwitches(true, true, true, ToggleState.On, "2 of 2");
+            var jsonGrant = Directory.GetFiles(Path.Combine(settings, "workspace-extension-approvals"), "*.Json").Single();
+            var goGrant = Directory.GetFiles(Path.Combine(settings, "workspace-extension-approvals"), "*.Go").Single();
+            var jsonApproval = File.ReadAllText(jsonGrant);
+            File.Delete(jsonGrant);
+            Directory.CreateDirectory(jsonGrant);
+            try
+            {
+                masterProvider.Toggle();
+                CheckSwitches(true, false, null, ToggleState.Indeterminate, "1 of 2");
+                if (File.Exists(goGrant) || !((TextBlock)window.FindName("WorkspaceExtensionError")).Text.Contains("JSON", StringComparison.Ordinal))
+                    throw new InvalidOperationException("Failing to revoke JSON must not retain Go approval, and the flyout must identify the failed revocation.");
+            }
+            finally
+            {
+                Directory.Delete(jsonGrant);
+                File.WriteAllText(jsonGrant, jsonApproval);
+            }
+            masterProvider.Toggle();
+            CheckSwitches(true, true, true, ToggleState.On, "2 of 2");
+            masterProvider.Toggle();
+            CheckSwitches(false, false, false, ToggleState.Off, "0 of 2");
+            if (HasDiagnostic(view)) throw new InvalidOperationException("Disabling all must clear JSON annotations.");
+            jsonProvider.Toggle();
+            WaitFor(window, () => HasDiagnostic(view));
+            jsonProvider.Toggle();
+            if (HasDiagnostic(view)) throw new InvalidOperationException("Disabling JSON individually must clear its annotations.");
+            jsonProvider.Toggle();
+        }
+        finally
+        {
+            window.ConfirmWorkspaceGo = _ => true;
+            window.DiscoverGoTools = discoverTools;
+        }
         WaitFor(window, () => HasDiagnostic(view));
-        var switchPosition = toggle.TranslatePoint(new Point(), popup);
-        if (switchPosition.Y > 21 || popup.ActualWidth - switchPosition.X - toggle.ActualWidth is < 12 or > 20)
-            throw new InvalidOperationException("The workspace switch must sit in the upper-right corner of the flyout.");
-        Capture("individual-json-on");
-        toggle.IsChecked = false;
-        if (HasDiagnostic(view)) throw new InvalidOperationException("Disabling JSON must clear annotations.");
-        toggle.IsChecked = true;
-        WaitFor(window, () => HasDiagnostic(view));
-        layout.SelectedIndex = 0;
-        if (!HasDiagnostic(view) || buttons.Children.Count != 1)
-            throw new InvalidOperationException("Switching layouts must preserve the active extension.");
-        ((Button)buttons.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if (window.FindName("WorkspaceExtensionChoices") is not Panel choices || choices.Children.Count != 2)
-            throw new InvalidOperationException("The grouped picker must show both matching icons.");
-        choices.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b).StartsWith("JSON", StringComparison.Ordinal))
-            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if (toggle.IsChecked != true) throw new InvalidOperationException("Grouped and individual layouts must show the same folder state.");
+        ((Button)window.FindName("WorkspaceExtensionClose")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (((Border)window.FindName("WorkspaceExtensionPopup")).Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("The Close button must dismiss the flyout.");
         var openGo = window.OpenStartupPath(goFile);
         WaitFor(window, () => openGo.IsCompleted);
         openGo.GetAwaiter().GetResult();
-        ((Button)window.FindName("WorkspaceExtensionBack")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        choices.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b).StartsWith("Go,", StringComparison.Ordinal))
-            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if (toggle.IsChecked != false || tabs.SelectedContent is not FileDocumentView goView || goView.Viewport.RequestHover is not null ||
-            !AutomationProperties.GetHelpText(toggle).Contains("trust this folder", StringComparison.Ordinal))
+        OpenWorkspaceExtensionFlyout(window);
+        CheckSwitches(true, false, null, ToggleState.Indeterminate, "1 of 2");
+        if (tabs.SelectedContent is not FileDocumentView goView || goView.Viewport.RequestHover is not null)
             throw new InvalidOperationException("Reviewing Go must not approve or start the toolchain.");
-        Capture("grouped-go-off");
-        var discoverTools = window.DiscoverGoTools;
+        var provider = ToggleProvider(toggle);
         var servers = (System.Collections.IDictionary)typeof(MainWindow)
             .GetField("goServers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
         try
@@ -272,7 +345,8 @@ internal static class DocumentViews
         if (tabs.SelectedContent is not FileDocumentView otherView || HasDiagnostic(otherView))
             throw new InvalidOperationException("One folder’s enable decision must not activate another folder.");
         var child = window.OpenStartupPath(nested.FullName);
-        WaitFor(window, () => child.IsCompleted && buttons.Children.Count == 1);
+        WaitFor(window, () => child.IsCompleted);
+        WaitForWorkspaceExtensionScan(window);
         if (HasDiagnostic(view)) throw new InvalidOperationException("The newly opened child’s default must supersede its enabled parent.");
         if (File.Exists(caseAlias))
         {
@@ -297,25 +371,19 @@ internal static class DocumentViews
         var winningOpen = window.OpenStartupPath(other.FullName);
         WaitFor(window, () => winningOpen.IsCompleted);
         if (HasDiagnostic(view)) throw new InvalidOperationException("A superseded open must not replace the last applied folder when refreshing surviving tabs.");
-        layout.SelectedIndex = 1;
         var reopened = new MainWindow(settings);
         try
         {
-            if (reopened.FindName("WorkspaceExtensionLayout") is not ComboBox { SelectedIndex: 1 })
-                throw new InvalidOperationException("The layout setting must survive a new Builder window.");
-            var restoredButtons = (Panel)reopened.FindName("WorkspaceExtensionButtons");
-            var restoredSwitch = (CheckBox)reopened.FindName("WorkspaceExtensionSwitch");
+            reopened.ConfirmWorkspaceGo = _ => true;
             var discoveries = 0;
             reopened.DiscoverGoTools = _ => { discoveries++; return (processFixture, processFixture); };
             OpenFolder(other.FullName);
-            ShowExtension("Go");
+            var restoredSwitch = WorkspaceExtensionSwitch(reopened, "Go");
             if (restoredSwitch.IsChecked != false || discoveries != 0)
                 throw new InvalidOperationException("An unrelated folder must not inherit Go approval or attempt to start tools.");
             OpenFolder(folder.FullName);
-            ShowExtension("JSON");
-            if (restoredSwitch.IsChecked != true)
+            if (WorkspaceExtensionSwitch(reopened, "Json").IsChecked != true)
                 throw new InvalidOperationException("An approved extension must stay enabled in a new Builder window.");
-            ShowExtension("Go");
             if (restoredSwitch.IsChecked != true || discoveries != 1)
                 throw new InvalidOperationException("Remembered Go approval must attempt startup even with no source tab open.");
 
@@ -326,7 +394,6 @@ internal static class DocumentViews
             if (reopenedServers.Contains(folder.FullName))
                 throw new InvalidOperationException("Switching away must retire the approved Go session.");
             OpenFolder(folder.FullName);
-            ShowExtension("Go");
             if (restoredSwitch.IsChecked != true || discoveries != 2)
                 throw new InvalidOperationException("Returning to an approved folder must restore the Go session.");
             var globalGo = (CheckBox)reopened.FindName("GoExtensionEnabled");
@@ -334,7 +401,7 @@ internal static class DocumentViews
             if (reopenedServers.Contains(folder.FullName))
                 throw new InvalidOperationException("A global disable must stop the approved Go session.");
             globalGo.IsChecked = true;
-            ShowExtension("Go");
+            OpenWorkspaceExtensionFlyout(reopened);
             if (restoredSwitch.IsChecked != true || discoveries != 3)
                 throw new InvalidOperationException("Global re-enable must honor the remembered folder approval.");
 
@@ -347,7 +414,6 @@ internal static class DocumentViews
                 File.Copy(otherJson, Path.Combine(replacement.FullName, "settings.json"));
                 File.Copy(Path.Combine(other.FullName, "main.go"), Path.Combine(replacement.FullName, "main.go"));
                 OpenFolder(folder.FullName);
-                ShowExtension("Go");
                 if (restoredSwitch.IsChecked != false || discoveries != 3)
                     throw new InvalidOperationException("A different directory at the old path must not inherit Go approval.");
             }
@@ -358,13 +424,11 @@ internal static class DocumentViews
                 Directory.Move(original, folder.FullName);
             }
             OpenFolder(folder.FullName);
-            ShowExtension("Go");
             if (restoredSwitch.IsChecked != true || discoveries != 4)
                 throw new InvalidOperationException("The original directory must still have its own approval.");
             restoredSwitch.IsChecked = false;
             OpenFolder(other.FullName);
             OpenFolder(folder.FullName);
-            ShowExtension("Go");
             if (restoredSwitch.IsChecked != false || discoveries != 4)
                 throw new InvalidOperationException("Turning off the folder switch must revoke remembered Go approval.");
 
@@ -374,12 +438,9 @@ internal static class DocumentViews
             try
             {
                 second.DiscoverGoTools = _ => (null, null);
-                var secondOpen = second.OpenStartupPath(folder.FullName);
-                var secondButtons = (Panel)second.FindName("WorkspaceExtensionButtons");
-                WaitFor(second, () => secondOpen.IsCompleted && secondButtons.Children.Count == 2);
-                secondButtons.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b).StartsWith("Go,", StringComparison.Ordinal))
-                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                var secondSwitch = (CheckBox)second.FindName("WorkspaceExtensionSwitch");
+                OpenFolderIn(second, folder.FullName);
+                var secondSwitch = WorkspaceExtensionSwitch(second, "Go");
+                var secondGoRow = VisibleWorkspaceExtensionRows(second).Single(row => ReferenceEquals(RowSwitch(row), secondSwitch));
                 if (secondSwitch.IsChecked != true) throw new InvalidOperationException("A second window must see the saved Go approval.");
                 restoredSwitch.IsChecked = false;
                 second.DiscoverGoTools = _ => (processFixture, processFixture);
@@ -392,23 +453,23 @@ internal static class DocumentViews
 
                 restoredSwitch.IsChecked = true;
                 second.DiscoverGoTools = _ => (null, null);
-                secondOpen = second.OpenStartupPath(folder.FullName);
-                WaitFor(second, () => secondOpen.IsCompleted && secondButtons.Children.OfType<Button>().Any(b =>
-                    AutomationProperties.GetName(b) == "Go, enabled for this folder"));
+                OpenFolderIn(second, folder.FullName);
+                if (secondGoRow.Visibility != Visibility.Visible || secondSwitch.IsChecked != true)
+                    throw new InvalidOperationException("Reopening must read the newly saved Go approval.");
                 restoredSwitch.IsChecked = false;
-                WaitFor(second, () => secondButtons.Children.OfType<Button>().Any(b =>
-                    AutomationProperties.GetName(b) == "Go, disabled for this folder"));
+                WaitFor(second, () => secondGoRow.Visibility == Visibility.Visible && secondSwitch.IsChecked == false);
 
                 var pausedGo = (CheckBox)second.FindName("GoExtensionEnabled");
                 pausedGo.IsChecked = false;
-                WaitFor(second, () => secondButtons.Children.Count == 1);
+                OpenWorkspaceExtensionFlyout(second);
+                if (secondGoRow.Visibility != Visibility.Collapsed || VisibleWorkspaceExtensionRows(second).Count() != 1)
+                    throw new InvalidOperationException("Paused Go must be hidden unless it has a saved approval.");
                 try
                 {
                     restoredSwitch.IsChecked = true;
-                    WaitFor(second, () => secondButtons.Children.OfType<Button>().Any(b =>
-                        AutomationProperties.GetName(b) == "Go, enabled for this folder"));
+                    WaitFor(second, () => secondGoRow.Visibility == Visibility.Visible && secondSwitch.IsChecked == true);
                     restoredSwitch.IsChecked = false;
-                    WaitFor(second, () => secondButtons.Children.Count == 1);
+                    WaitFor(second, () => secondGoRow.Visibility == Visibility.Collapsed && secondSwitch.IsChecked == false);
                     if (secondServers.Contains(folder.FullName))
                         throw new InvalidOperationException("A paused window must track approvals without starting Go.");
                 }
@@ -421,29 +482,41 @@ internal static class DocumentViews
             File.Delete(goFile);
             globalGo.IsChecked = false;
             OpenFolder(folder.FullName);
-            ShowExtension("Go");
-            if (restoredSwitch.IsChecked != true)
+            var goRow = VisibleWorkspaceExtensionRows(reopened).SingleOrDefault(row => ReferenceEquals(RowSwitch(row), restoredSwitch));
+            if (goRow is null || RowMatchText(goRow) != "Approval saved for this folder" || restoredSwitch.IsChecked != true)
                 throw new InvalidOperationException("Go approval must be revocable without matching files or globally enabled Go.");
-            restoredSwitch.IsChecked = false;
+            ToggleProvider(restoredSwitch).Toggle();
+            if (goRow.Visibility != Visibility.Collapsed || restoredSwitch.IsChecked != false)
+                throw new InvalidOperationException("Revoking approval must hide unmatched, globally paused Go.");
+            OpenFolder(other.FullName);
+            OpenFolder(folder.FullName);
+            if (goRow.Visibility != Visibility.Collapsed || restoredSwitch.IsChecked != false)
+                throw new InvalidOperationException("Reopening must not restore the revoked approval.");
             File.WriteAllText(goFile, "package main\n");
             globalGo.IsChecked = true;
 
-            void OpenFolder(string path)
-            {
-                var load = reopened.OpenStartupPath(path);
-                WaitFor(reopened, () => load.IsCompleted && restoredButtons.Children.Count == 2);
-                load.GetAwaiter().GetResult();
-            }
-
-            void ShowExtension(string name) => restoredButtons.Children.OfType<Button>()
-                .Single(b => AutomationProperties.GetName(b).StartsWith(name + ",", StringComparison.Ordinal))
-                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            void OpenFolder(string path) => OpenFolderIn(reopened, path);
         }
         finally { reopened.Close(); }
-        layout.SelectedIndex = 0;
         webScript.IsChecked = true;
         CheckApprovedGoProcessBoundary(folder.FullName, goFile);
-        Console.WriteLine("PASS workspace extension layouts, scoped activation, remembered approvals, folder replacement, and revocation");
+        Console.WriteLine("PASS unified workspace extension flyout, scan state, bulk toggle, scoped activation, remembered approvals, folder replacement, and revocation");
+
+        static void OpenFolderIn(MainWindow target, string path)
+        {
+            var load = target.OpenStartupPath(path);
+            WaitFor(target, () => load.IsCompleted);
+            load.GetAwaiter().GetResult();
+            WaitForWorkspaceExtensionScan(target);
+            OpenWorkspaceExtensionFlyout(target);
+        }
+
+        void CheckSwitches(bool jsonOn, bool goOn, bool? allOn, ToggleState automationState, string enabledCount)
+        {
+            if (jsonSwitch.IsChecked != jsonOn || toggle.IsChecked != goOn || master.IsChecked != allOn ||
+                masterProvider.ToggleState != automationState || count.Text != enabledCount)
+                throw new InvalidOperationException($"Expected JSON={jsonOn}, Go={goOn}, master={automationState}, and count {enabledCount}.");
+        }
 
         void Capture(string name)
         {
@@ -458,6 +531,37 @@ internal static class DocumentViews
             encoder.Save(stream);
         }
     }
+
+    private static void WaitForWorkspaceExtensionScan(MainWindow window) =>
+        WaitFor(window, () => ((Border)window.FindName("WorkspaceExtensionScanBadge")).Visibility == Visibility.Collapsed);
+
+    private static void OpenWorkspaceExtensionFlyout(MainWindow window)
+    {
+        if (window.FindName("WorkspaceExtensionButtons") is not Panel buttons ||
+            window.FindName("WorkspaceExtensionsLauncher") is not Button launcher ||
+            buttons.Children.Count != 1 || !ReferenceEquals(buttons.Children[0], launcher) ||
+            window.FindName("WorkspaceExtensionPopup") is not Border popup)
+            throw new InvalidOperationException("Expected one declarative workspace extension launcher and its flyout.");
+        if (popup.Visibility != Visibility.Visible) launcher.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (popup.Visibility != Visibility.Visible) throw new InvalidOperationException("The launcher must open the folder extensions flyout.");
+    }
+
+    private static IEnumerable<Border> WorkspaceExtensionRows(MainWindow window) =>
+        ((Panel)window.FindName("WorkspaceExtensionRows")).Children.Cast<Border>();
+
+    private static IEnumerable<Border> VisibleWorkspaceExtensionRows(MainWindow window) =>
+        WorkspaceExtensionRows(window).Where(row => row.Visibility == Visibility.Visible);
+
+    private static CheckBox RowSwitch(Border row) => (CheckBox)((DockPanel)row.Child).Children[0];
+
+    private static string RowMatchText(Border row) => ((TextBlock)((StackPanel)((DockPanel)row.Child).Children[2]).Children[1]).Text;
+
+    private static CheckBox WorkspaceExtensionSwitch(MainWindow window, string extension) =>
+        VisibleWorkspaceExtensionRows(window).Select(RowSwitch)
+            .Single(toggle => AutomationProperties.GetAutomationId(toggle) == $"WorkspaceExtension{extension}Switch");
+
+    private static IToggleProvider ToggleProvider(CheckBox toggle) =>
+        (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
 
     private static string GoProcessFixture() => Path.Combine(Environment.SystemDirectory, "whoami.exe");
 
@@ -1239,37 +1343,37 @@ internal static class DocumentViews
         CheckPaint(pageIcons.Values.ToArray(), "Extensions page");
         Capture("extensions");
 
-        var layout = (ComboBox)window.FindName("WorkspaceExtensionLayout");
-        layout.SelectedIndex = 1;
         var opened = window.OpenStartupPath(folder.FullName);
-        var buttons = (Panel)window.FindName("WorkspaceExtensionButtons");
-        WaitFor(window, () => opened.IsCompleted && buttons.Children.Count == cases.Length);
+        WaitFor(window, () => opened.IsCompleted);
         opened.GetAwaiter().GetResult();
+        WaitForWorkspaceExtensionScan(window);
         var document = window.OpenStartupPath(Path.Combine(folder.FullName, cases[0].File));
         WaitFor(window, () => document.IsCompleted);
         document.GetAwaiter().GetResult();
-        CheckButtons(buttons, "individual");
-        layout.SelectedIndex = 0;
-        ((Button)buttons.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        CheckButtons((Panel)window.FindName("WorkspaceExtensionChoices"), "grouped");
-        Console.WriteLine("PASS all eight Extensions rows and both document button layouts use the same vector artwork");
-
-        void CheckButtons(Panel panel, string name)
+        OpenWorkspaceExtensionFlyout(window);
+        var rows = VisibleWorkspaceExtensionRows(window).ToArray();
+        if (rows.Length != cases.Length) throw new InvalidOperationException("Every discovered extension should have a visible row.");
+        foreach (var width in new[] { 1000, 600 })
         {
-            if (panel.Children.Count != cases.Length) throw new InvalidOperationException("Every discovered extension should have a button.");
+            WaitFor(window, () => true, width);
             var marks = new List<FrameworkElement>();
             foreach (var entry in cases)
             {
-                var button = panel.Children.OfType<Button>().Single(item => AutomationProperties.GetAutomationId(item) == $"WorkspaceExtension{entry.Extension}");
-                if (button.Content is not Grid grid || grid.Children[0] is not FrameworkElement artwork ||
-                    !ReferenceEquals(Asset(artwork), Asset(pageIcons[entry.Extension])) || artwork.Width >= 36 || artwork.Height >= 36)
-                    throw new InvalidOperationException($"The {entry.Extension} document button should use its Extensions page artwork at compact size.");
+                var toggle = WorkspaceExtensionSwitch(window, entry.Extension);
+                var border = rows.Single(row => ReferenceEquals(RowSwitch(row), toggle));
+                if (border.Child is not DockPanel { Children.Count: 3 } row || row.Children[1] is not Grid { Children.Count: 1 } slot ||
+                    slot.Children[0] is not FrameworkElement artwork || row.Children[2] is not StackPanel copy ||
+                    !ReferenceEquals(Asset(artwork), Asset(pageIcons[entry.Extension])) || artwork.Width >= 36 || artwork.Height >= 36 ||
+                    artwork.ActualWidth <= 0 || artwork.ActualHeight <= 0 || toggle.ActualWidth <= 0 ||
+                    artwork.TranslatePoint(new Point(artwork.ActualWidth, 0), row).X > copy.TranslatePoint(new Point(), row).X ||
+                    copy.TranslatePoint(new Point(copy.ActualWidth, 0), row).X > toggle.TranslatePoint(new Point(), row).X)
+                    throw new InvalidOperationException($"The {entry.Extension} flyout row must lay out shared compact artwork, copy, then its switch at width {width}.");
                 marks.Add(artwork);
             }
-            WaitFor(window, () => marks.All(mark => mark.ActualWidth > 0));
-            CheckPaint(marks, name);
-            Capture(name);
+            CheckPaint(marks, $"workspace flyout at width {width}");
+            Capture($"workspace-flyout-{width}");
         }
+        Console.WriteLine("PASS all eight Extensions page vectors paint and are shared by the workspace flyout, which paints at desktop and narrow widths");
 
         RenderTargetBitmap Render()
         {

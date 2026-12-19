@@ -199,8 +199,7 @@ public partial class MainWindow
     private void UpdateWorkspaceGoApproval(string root, bool saved)
     {
         workspaceExtensionStates[root][WorkspaceLanguage.Go] = saved;
-        CloseWorkspaceExtensionPopup();
-        RenderWorkspaceExtensionButtons();
+        RenderWorkspaceExtensions();
     }
 
     private async Task WatchApprovedWorkspaceGoAsync(string workspace, GoLanguageServer server)
@@ -242,9 +241,7 @@ public partial class MainWindow
     private void SetWorkspaceGoError(string? message)
     {
         workspaceGoError = message;
-        if (popupLanguage?.Language != WorkspaceLanguage.Go || !WorkspaceExtensionFlyoutOpen) return;
-        if (message is null) WorkspaceExtensionError.Visibility = Visibility.Collapsed;
-        else ShowWorkspaceExtensionError(message);
+        if (WorkspaceExtensionFlyoutOpen) RenderWorkspaceExtensionError();
     }
 
     private static void ClearGoView(FileDocumentView view)

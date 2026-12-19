@@ -241,6 +241,13 @@
                                 <Setter TargetName="Thumb" Property="Fill" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
                                 <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
                             </Trigger>
+                            <Trigger Property="IsChecked" Value="{x:Null}">
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                                <Setter TargetName="Thumb" Property="Fill" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                                <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Center"/>
+                                <Setter TargetName="Thumb" Property="Width" Value="11"/>
+                                <Setter TargetName="Thumb" Property="Height" Value="2"/>
+                            </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="FocusRing" Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
                             </Trigger>
@@ -438,14 +445,6 @@
                                        AutomationProperties.HeadingLevel="Level1"/>
                             <TextBlock Text="Manage the tools Builder uses to understand your files." FontSize="13"
                                        TextWrapping="Wrap" Margin="0,4,0,19"/>
-                            <WrapPanel Margin="0,0,0,15">
-                                <TextBlock Text="Workspace extension buttons" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                                <ComboBox x:Name="WorkspaceExtensionLayout" AutomationProperties.Name="Workspace extension buttons"
-                                          AutomationProperties.AutomationId="WorkspaceExtensionLayout" SelectedIndex="0">
-                                    <ComboBoxItem Content="One extensions button"/>
-                                    <ComboBoxItem Content="Individual icons"/>
-                                </ComboBox>
-                            </WrapPanel>
                             <Border BorderThickness="1" CornerRadius="6" Padding="9,12,13,12"
                                     Background="{DynamicResource ControlFillColorDefaultBrush}"
                                     BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
@@ -704,31 +703,62 @@
                 Background="{DynamicResource SolidBackgroundFillColorBaseBrush}"
                 BorderThickness="0,1,0,0" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
             <StackPanel x:Name="WorkspaceExtensionButtons" Orientation="Horizontal" HorizontalAlignment="Right"
-                        VerticalAlignment="Center" AutomationProperties.AutomationId="WorkspaceExtensionButtons"/>
+                        VerticalAlignment="Center" AutomationProperties.AutomationId="WorkspaceExtensionButtons">
+                <Button x:Name="WorkspaceExtensionsLauncher" AutomationProperties.AutomationId="WorkspaceExtensionsLauncher"
+                        AutomationProperties.Name="Workspace extensions" ToolTip="Workspace extensions"
+                        Width="34" Height="30" Style="{StaticResource WorkspaceExtensionButtonStyle}"
+                        Click="ToggleWorkspaceExtensionPopup">
+                    <Grid Width="28" Height="24" IsHitTestVisible="False">
+                        <Path Data="M4 4 h5.5 a2.5 2.5 0 1 1 5 0 H20 v5.5 a2.5 2.5 0 1 1 0 5 V20 h-5.5 a2.5 2.5 0 1 0-5 0 H4 v-5.5 a2.5 2.5 0 1 0 0-5 Z"
+                              Width="18" Height="18" Stretch="Uniform" StrokeThickness="1.3"
+                              Stroke="{DynamicResource TextFillColorPrimaryBrush}"/>
+                        <Border x:Name="WorkspaceExtensionScanBadge" Visibility="Collapsed" Width="12" Height="12" CornerRadius="6"
+                                HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
+                            <Grid Width="10" Height="10">
+                                <Ellipse Opacity="0.45" StrokeThickness="1.2" Stroke="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                                <Path x:Name="WorkspaceExtensionScanArc" Data="M 5 0.6 A 4.4 4.4 0 0 1 9.4 5"
+                                      Stroke="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" StrokeThickness="1.2"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" RenderTransformOrigin="0.5,0.5">
+                                    <Path.RenderTransform><RotateTransform/></Path.RenderTransform>
+                                </Path>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Button>
+            </StackPanel>
         </Border>
         <Border x:Name="WorkspaceExtensionPopup" Grid.RowSpan="3" Panel.ZIndex="1" HorizontalAlignment="Right"
                 VerticalAlignment="Bottom" Margin="0,0,6,41" Visibility="Collapsed"
-                PreviewKeyDown="WorkspaceExtensionPopupKeyDown" Padding="14" CornerRadius="8" BorderThickness="1"
+                PreviewKeyDown="WorkspaceExtensionPopupKeyDown" Width="370" Padding="12,0,12,4" CornerRadius="8" BorderThickness="1"
                 Background="{DynamicResource SolidBackgroundFillColorSecondaryBrush}"
                 BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
-            <Grid KeyboardNavigation.TabNavigation="Cycle">
-                <StackPanel x:Name="WorkspaceExtensionPicker" Width="192">
-                    <TextBlock Text="Extensions for this folder" FontWeight="SemiBold"/>
-                    <WrapPanel x:Name="WorkspaceExtensionChoices" Margin="0,8,0,0"/>
-                </StackPanel>
-                <StackPanel x:Name="WorkspaceExtensionDetails" Width="320" Visibility="Collapsed">
-                    <DockPanel>
-                        <CheckBox x:Name="WorkspaceExtensionSwitch" DockPanel.Dock="Right" Style="{StaticResource ExtensionSwitch}"
-                                  VerticalAlignment="Center" Margin="10,0,0,0" AutomationProperties.AutomationId="WorkspaceExtensionSwitch"/>
-                        <Button x:Name="WorkspaceExtensionBack" DockPanel.Dock="Left" Content="←" Margin="0,0,6,0" Padding="5,1"
-                                ToolTip="Back to extensions" AutomationProperties.Name="Back to extensions" Click="BackToWorkspaceExtensions"/>
-                        <TextBlock x:Name="WorkspaceExtensionTitle" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <DockPanel KeyboardNavigation.TabNavigation="Cycle">
+                <Border DockPanel.Dock="Top" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                    <DockPanel MinHeight="44" Margin="3,0,0,0" VerticalAlignment="Center">
+                        <Button x:Name="WorkspaceExtensionClose" DockPanel.Dock="Right" Width="28" Height="26" Content="×"
+                                Style="{StaticResource WorkspaceExtensionButtonStyle}" FontSize="17"
+                                ToolTip="Close" AutomationProperties.Name="Close extensions" Click="DismissWorkspaceExtensionPopup"/>
+                        <StackPanel x:Name="WorkspaceExtensionMasterControls" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="WorkspaceExtensionCount" VerticalAlignment="Center" FontSize="12"
+                                       AutomationProperties.LiveSetting="Polite"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                            <local:WorkspaceExtensionMasterSwitch x:Name="WorkspaceExtensionMaster" Style="{StaticResource ExtensionSwitch}"
+                                   AutomationProperties.Name="All extensions" AutomationProperties.AutomationId="WorkspaceExtensionMaster"
+                                   ToolTip="Toggle all extensions" Margin="3,0,1,0" IsThreeState="True"/>
+                        </StackPanel>
+                        <TextBlock x:Name="WorkspaceExtensionTitle" Text="Folder extensions" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"
+                                   AutomationProperties.HeadingLevel="Level1"/>
                     </DockPanel>
-                    <TextBlock x:Name="WorkspaceExtensionMatch" TextWrapping="Wrap" Margin="0,8,0,0"/>
-                    <TextBlock x:Name="WorkspaceExtensionNote" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0" Visibility="Collapsed"/>
-                    <TextBlock x:Name="WorkspaceExtensionError" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0" Visibility="Collapsed"/>
-                </StackPanel>
-            </Grid>
+                </Border>
+                <TextBlock x:Name="WorkspaceExtensionStatus" DockPanel.Dock="Top" TextWrapping="Wrap" FontSize="13"
+                           AutomationProperties.LiveSetting="Polite" Margin="3,12,3,10" Visibility="Collapsed"/>
+                <TextBlock x:Name="WorkspaceExtensionError" DockPanel.Dock="Bottom" TextWrapping="Wrap" FontSize="12"
+                           AutomationProperties.LiveSetting="Polite" Margin="3,6,3,4" Visibility="Collapsed"/>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="WorkspaceExtensionRows"/>
+                </ScrollViewer>
+            </DockPanel>
         </Border>
     </Grid>
 </Window>
