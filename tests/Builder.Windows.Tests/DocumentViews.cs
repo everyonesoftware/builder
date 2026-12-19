@@ -29,7 +29,7 @@ internal static class DocumentViews
             try
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
-                if (languageOnly == "--workspace-extensions") LoadFluentTheme();
+                if (languageOnly is "--workspace-extensions" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork") LoadFluentTheme();
                 var settings = Path.Combine(root, "settings");
                 var window = new MainWindow(settings);
                 try
@@ -38,6 +38,10 @@ internal static class DocumentViews
                     {
                         if (languageOnly == "--go") CheckGo(window, root, settings, nativeDialog: true);
                         else if (languageOnly == "--workspace-extensions") CheckWorkspaceExtensions(window, root, settings);
+                        else if (languageOnly == "--file-menu-hover") CheckPickerHover((MenuItem)window.FindName("FileMenu"));
+                        else if (languageOnly == "--markdown-icon") CheckMarkdownIcon(window);
+                        else if (languageOnly == "--terminal-selection") TerminalSelectionTests.Run();
+                        else if (languageOnly == "--extension-artwork") CheckExtensionArtwork(window, root);
                         else CheckWebScript(window, root, settings);
                         return;
                     }
@@ -82,6 +86,9 @@ internal static class DocumentViews
                     CheckPickerHover(menu);
                     CheckScrollbarGutters(window, root);
                     CheckMarkdownIcon(window);
+                    var artwork = new MainWindow(Path.Combine(root, "artwork-settings"));
+                    try { CheckExtensionArtwork(artwork, root); }
+                    finally { artwork.Close(); }
                     TerminalSessionTests.Run(root);
                     TerminalSelectionTests.Run();
                 }
@@ -121,6 +128,7 @@ internal static class DocumentViews
         var other = Directory.CreateDirectory(Path.Combine(root, "other-project"));
         var otherJson = Path.Combine(other.FullName, "settings.json");
         File.Copy(json, otherJson);
+        File.Copy(goFile, Path.Combine(other.FullName, "main.go"));
         var intermediate = Directory.CreateDirectory(Path.Combine(root, "superseded-project"));
         var caseAlias = Path.Combine(folder.Parent!.FullName, folder.Name.ToUpperInvariant(), "src", "settings.json");
         var tabs = (TabControl)window.FindName("DocumentTabs");
@@ -232,13 +240,15 @@ internal static class DocumentViews
                     throw new InvalidOperationException("Detecting the same SDK again must not interrupt the approved session.");
             }
             finally { setup.Close(); }
-            WaitFor(window, () => toggle.IsChecked == false && !servers.Contains(folder.FullName));
+            WaitFor(window, () => !servers.Contains(folder.FullName));
+            if (toggle.IsChecked != true)
+                throw new InvalidOperationException("An exited Go process must not revoke folder approval.");
+            provider.Toggle();
             provider.Toggle();
             if (!servers.Contains(folder.FullName))
                 throw new InvalidOperationException("With tools ready, the folder switch alone must start the server.");
-            WaitFor(window, () => toggle.IsChecked == false && !servers.Contains(folder.FullName));
+            WaitFor(window, () => !servers.Contains(folder.FullName));
             window.DiscoverGoTools = _ => (null, null);
-            provider.Toggle();
             provider.Toggle();
             window.DiscoverGoTools = _ => (processFixture, processFixture);
             var afterDisable = window.CreateGoSetupDialog();
@@ -248,6 +258,8 @@ internal static class DocumentViews
                     throw new InvalidOperationException("Tool setup must not start Go after folder approval is revoked.");
             }
             finally { afterDisable.Close(); }
+            window.DiscoverGoTools = _ => (null, null);
+            provider.Toggle();
         }
         finally { window.DiscoverGoTools = discoverTools; }
         Console.WriteLine("PASS Go folder switch starts Go directly or after tools become available, without Continue");
@@ -291,12 +303,147 @@ internal static class DocumentViews
         {
             if (reopened.FindName("WorkspaceExtensionLayout") is not ComboBox { SelectedIndex: 1 })
                 throw new InvalidOperationException("The layout setting must survive a new Builder window.");
+            var restoredButtons = (Panel)reopened.FindName("WorkspaceExtensionButtons");
+            var restoredSwitch = (CheckBox)reopened.FindName("WorkspaceExtensionSwitch");
+            var discoveries = 0;
+            reopened.DiscoverGoTools = _ => { discoveries++; return (processFixture, processFixture); };
+            OpenFolder(other.FullName);
+            ShowExtension("Go");
+            if (restoredSwitch.IsChecked != false || discoveries != 0)
+                throw new InvalidOperationException("An unrelated folder must not inherit Go approval or attempt to start tools.");
+            OpenFolder(folder.FullName);
+            ShowExtension("JSON");
+            if (restoredSwitch.IsChecked != true)
+                throw new InvalidOperationException("An approved extension must stay enabled in a new Builder window.");
+            ShowExtension("Go");
+            if (restoredSwitch.IsChecked != true || discoveries != 1)
+                throw new InvalidOperationException("Remembered Go approval must attempt startup even with no source tab open.");
+
+            // A normal folder switch stops the process but must not discard the grant.
+            var reopenedServers = (System.Collections.IDictionary)typeof(MainWindow)
+                .GetField("goServers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(reopened)!;
+            OpenFolder(other.FullName);
+            if (reopenedServers.Contains(folder.FullName))
+                throw new InvalidOperationException("Switching away must retire the approved Go session.");
+            OpenFolder(folder.FullName);
+            ShowExtension("Go");
+            if (restoredSwitch.IsChecked != true || discoveries != 2)
+                throw new InvalidOperationException("Returning to an approved folder must restore the Go session.");
+            var globalGo = (CheckBox)reopened.FindName("GoExtensionEnabled");
+            globalGo.IsChecked = false;
+            if (reopenedServers.Contains(folder.FullName))
+                throw new InvalidOperationException("A global disable must stop the approved Go session.");
+            globalGo.IsChecked = true;
+            ShowExtension("Go");
+            if (restoredSwitch.IsChecked != true || discoveries != 3)
+                throw new InvalidOperationException("Global re-enable must honor the remembered folder approval.");
+
+            OpenFolder(other.FullName);
+            var original = Path.Combine(root, "original-discovered-project");
+            Directory.Move(folder.FullName, original);
+            try
+            {
+                var replacement = Directory.CreateDirectory(folder.FullName);
+                File.Copy(otherJson, Path.Combine(replacement.FullName, "settings.json"));
+                File.Copy(Path.Combine(other.FullName, "main.go"), Path.Combine(replacement.FullName, "main.go"));
+                OpenFolder(folder.FullName);
+                ShowExtension("Go");
+                if (restoredSwitch.IsChecked != false || discoveries != 3)
+                    throw new InvalidOperationException("A different directory at the old path must not inherit Go approval.");
+            }
+            finally
+            {
+                OpenFolder(other.FullName);
+                Directory.Delete(folder.FullName, recursive: true);
+                Directory.Move(original, folder.FullName);
+            }
+            OpenFolder(folder.FullName);
+            ShowExtension("Go");
+            if (restoredSwitch.IsChecked != true || discoveries != 4)
+                throw new InvalidOperationException("The original directory must still have its own approval.");
+            restoredSwitch.IsChecked = false;
+            OpenFolder(other.FullName);
+            OpenFolder(folder.FullName);
+            ShowExtension("Go");
+            if (restoredSwitch.IsChecked != false || discoveries != 4)
+                throw new InvalidOperationException("Turning off the folder switch must revoke remembered Go approval.");
+
+            reopened.DiscoverGoTools = _ => (null, null);
+            restoredSwitch.IsChecked = true;
+            var second = new MainWindow(settings);
+            try
+            {
+                second.DiscoverGoTools = _ => (null, null);
+                var secondOpen = second.OpenStartupPath(folder.FullName);
+                var secondButtons = (Panel)second.FindName("WorkspaceExtensionButtons");
+                WaitFor(second, () => secondOpen.IsCompleted && secondButtons.Children.Count == 2);
+                secondButtons.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b).StartsWith("Go,", StringComparison.Ordinal))
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var secondSwitch = (CheckBox)second.FindName("WorkspaceExtensionSwitch");
+                if (secondSwitch.IsChecked != true) throw new InvalidOperationException("A second window must see the saved Go approval.");
+                restoredSwitch.IsChecked = false;
+                second.DiscoverGoTools = _ => (processFixture, processFixture);
+                var secondSetup = second.CreateGoSetupDialog();
+                secondSetup.Close();
+                var secondServers = (System.Collections.IDictionary)typeof(MainWindow)
+                    .GetField("goServers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(second)!;
+                if (secondServers.Contains(folder.FullName))
+                    throw new InvalidOperationException("Tool setup must recheck whether another window revoked approval.");
+
+                restoredSwitch.IsChecked = true;
+                second.DiscoverGoTools = _ => (null, null);
+                secondOpen = second.OpenStartupPath(folder.FullName);
+                WaitFor(second, () => secondOpen.IsCompleted && secondButtons.Children.OfType<Button>().Any(b =>
+                    AutomationProperties.GetName(b) == "Go, enabled for this folder"));
+                restoredSwitch.IsChecked = false;
+                WaitFor(second, () => secondButtons.Children.OfType<Button>().Any(b =>
+                    AutomationProperties.GetName(b) == "Go, disabled for this folder"));
+
+                var pausedGo = (CheckBox)second.FindName("GoExtensionEnabled");
+                pausedGo.IsChecked = false;
+                WaitFor(second, () => secondButtons.Children.Count == 1);
+                try
+                {
+                    restoredSwitch.IsChecked = true;
+                    WaitFor(second, () => secondButtons.Children.OfType<Button>().Any(b =>
+                        AutomationProperties.GetName(b) == "Go, enabled for this folder"));
+                    restoredSwitch.IsChecked = false;
+                    WaitFor(second, () => secondButtons.Children.Count == 1);
+                    if (secondServers.Contains(folder.FullName))
+                        throw new InvalidOperationException("A paused window must track approvals without starting Go.");
+                }
+                finally { pausedGo.IsChecked = true; }
+            }
+            finally { second.Close(); }
+
+            restoredSwitch.IsChecked = true;
+            OpenFolder(other.FullName);
+            File.Delete(goFile);
+            globalGo.IsChecked = false;
+            OpenFolder(folder.FullName);
+            ShowExtension("Go");
+            if (restoredSwitch.IsChecked != true)
+                throw new InvalidOperationException("Go approval must be revocable without matching files or globally enabled Go.");
+            restoredSwitch.IsChecked = false;
+            File.WriteAllText(goFile, "package main\n");
+            globalGo.IsChecked = true;
+
+            void OpenFolder(string path)
+            {
+                var load = reopened.OpenStartupPath(path);
+                WaitFor(reopened, () => load.IsCompleted && restoredButtons.Children.Count == 2);
+                load.GetAwaiter().GetResult();
+            }
+
+            void ShowExtension(string name) => restoredButtons.Children.OfType<Button>()
+                .Single(b => AutomationProperties.GetName(b).StartsWith(name + ",", StringComparison.Ordinal))
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }
         finally { reopened.Close(); }
         layout.SelectedIndex = 0;
         webScript.IsChecked = true;
         CheckApprovedGoProcessBoundary(folder.FullName, goFile);
-        Console.WriteLine("PASS workspace extension discovery, grouped and individual routes, scoped JSON activation, and saved layout");
+        Console.WriteLine("PASS workspace extension layouts, scoped activation, remembered approvals, folder replacement, and revocation");
 
         void Capture(string name)
         {
@@ -319,7 +466,25 @@ internal static class DocumentViews
         // A known local executable that exits without speaking LSP. The real
         // launcher must start it from approval (no open buffer) exactly once.
         var exitsImmediately = GoProcessFixture();
-        using var server = new GoLanguageServer(exitsImmediately, exitsImmediately, folder, approvedSessionOnly: true);
+        var parent = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(folder)!, "pinned-go-parent"));
+        var pinned = parent.CreateSubdirectory("workspace").FullName;
+        var pinnedFile = Path.Combine(pinned, Path.GetFileName(goFile));
+        var moved = parent.FullName + "-moved";
+        var inspected = false;
+        using var server = new GoLanguageServer(exitsImmediately, exitsImmediately, pinned, approvedSessionOnly: true,
+            approvedIdentity: MsBuildLocalFile.DirectoryIdentity(pinned) ?? throw new InvalidOperationException("Missing Go fixture identity."),
+            isApproved: () =>
+            {
+                try
+                {
+                    Directory.Move(parent.FullName, moved);
+                    throw new InvalidOperationException("Go must guard workspace ancestors before starting the process.");
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                File.WriteAllText(pinnedFile, "package main");
+                inspected = true;
+                return true;
+            });
         ExpectNoSession();
         try
         {
@@ -329,13 +494,16 @@ internal static class DocumentViews
         catch (IOException error) when (error.Message.StartsWith("The Go language server", StringComparison.Ordinal) &&
                                        !error.Message.Contains("approved", StringComparison.Ordinal)) { }
         ExpectNoSession();
-        Console.WriteLine("PASS scoped Go analysis cannot launch or restart the explicitly approved one-shot process");
+        if (!inspected) throw new InvalidOperationException("The directory guard must allow ordinary edits inside the workspace.");
+        server.Dispose();
+        Directory.Move(parent.FullName, moved);
+        Console.WriteLine("PASS scoped Go process uses guarded directory paths, releases them on dispose, and cannot be restarted by analysis");
 
         void ExpectNoSession()
         {
             try
             {
-                server.AnalyzeAsync(goFile, "package main", 1, default).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                server.AnalyzeAsync(pinnedFile, "package main", 1, default).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
                 throw new InvalidOperationException("Analysis unexpectedly proceeded without a live, explicitly approved session.");
             }
             catch (IOException error) when (error.Message.Contains("approved Go session", StringComparison.Ordinal)) { }
@@ -1023,6 +1191,133 @@ internal static class DocumentViews
         Console.WriteLine("PASS explicit opens promote pending restores without restarting reads");
     }
 
+    private static void CheckExtensionArtwork(MainWindow window, string root)
+    {
+        var cases = new (string Extension, string File, string Icon, string Toggle)[]
+        {
+            ("Json", "settings.json", "JsonExtensionIcon", "JsonExtensionEnabled"),
+            ("Markdown", "README.md", "MarkdownIconGeometry", "MarkdownExtensionEnabled"),
+            ("MsBuild", "project.csproj", "MsBuildExtensionIcon", "MsBuildExtensionEnabled"),
+            ("CSharp", "Program.cs", "CSharpExtensionIcon", "CSharpExtensionEnabled"),
+            ("PowerShell", "setup.ps1", "PowerShellExtensionIcon", "PowerShellExtensionEnabled"),
+            ("Compose", "compose.yml", "ComposeExtensionIcon", "ComposeExtensionEnabled"),
+            ("WebScript", "site.ts", "WebScriptExtensionIcon", "WebScriptExtensionEnabled"),
+            ("Go", "main.go", "GoExtensionIcon", "GoExtensionEnabled"),
+        };
+        var folder = Directory.CreateDirectory(Path.Combine(root, "extension-artwork"));
+        foreach (var entry in cases) File.WriteAllText(Path.Combine(folder.FullName, entry.File), "");
+        static object? Asset(FrameworkElement element) => element switch
+        {
+            Image image => image.Source,
+            System.Windows.Shapes.Path path => path.Data,
+            _ => null,
+        };
+        var pageIcons = cases.ToDictionary(entry => entry.Extension,
+            entry => window.FindName(entry.Icon) as FrameworkElement ?? throw new InvalidOperationException($"Missing Extensions page artwork for {entry.Extension}."));
+        var menu = (MenuItem)window.FindName("ExtensionsItem");
+        menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
+        var surface = (FrameworkElement)window.Content;
+        WaitFor(window, () => pageIcons["Json"].ActualWidth > 0);
+        foreach (var width in new[] { 1000, 600 })
+        {
+            WaitFor(window, () => true, width);
+            foreach (var entry in cases)
+            {
+                var icon = pageIcons[entry.Extension];
+                if (icon.Width != 36 || icon.Height != 36 || icon.ActualWidth <= 0 || icon.ActualHeight <= 0)
+                    throw new InvalidOperationException($"Expected {entry.Extension} artwork in the 36-DIP slot at width {width}.");
+                if (VisualTreeHelper.GetParent(icon) is not DockPanel row || row.Children.Count != 3 ||
+                    window.FindName(entry.Toggle) is not CheckBox toggle || row.Children[0] != toggle || row.Children[1] != icon || Asset(icon) is null ||
+                    toggle.TranslatePoint(new Point(toggle.ActualWidth, 0), row).X > icon.TranslatePoint(new Point(), row).X ||
+                    icon.TranslatePoint(new Point(icon.ActualWidth, 0), row).X > ((FrameworkElement)row.Children[2]).TranslatePoint(new Point(), row).X)
+                    throw new InvalidOperationException($"Expected {entry.Extension} artwork between its switch and copy at width {width}.");
+            }
+        }
+        var desktop = new Size(1100, 1100);
+        surface.Measure(desktop);
+        surface.Arrange(new Rect(desktop));
+        CheckPaint(pageIcons.Values.ToArray(), "Extensions page");
+        Capture("extensions");
+
+        var layout = (ComboBox)window.FindName("WorkspaceExtensionLayout");
+        layout.SelectedIndex = 1;
+        var opened = window.OpenStartupPath(folder.FullName);
+        var buttons = (Panel)window.FindName("WorkspaceExtensionButtons");
+        WaitFor(window, () => opened.IsCompleted && buttons.Children.Count == cases.Length);
+        opened.GetAwaiter().GetResult();
+        var document = window.OpenStartupPath(Path.Combine(folder.FullName, cases[0].File));
+        WaitFor(window, () => document.IsCompleted);
+        document.GetAwaiter().GetResult();
+        CheckButtons(buttons, "individual");
+        layout.SelectedIndex = 0;
+        ((Button)buttons.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        CheckButtons((Panel)window.FindName("WorkspaceExtensionChoices"), "grouped");
+        Console.WriteLine("PASS all eight Extensions rows and both document button layouts use the same vector artwork");
+
+        void CheckButtons(Panel panel, string name)
+        {
+            if (panel.Children.Count != cases.Length) throw new InvalidOperationException("Every discovered extension should have a button.");
+            var marks = new List<FrameworkElement>();
+            foreach (var entry in cases)
+            {
+                var button = panel.Children.OfType<Button>().Single(item => AutomationProperties.GetAutomationId(item) == $"WorkspaceExtension{entry.Extension}");
+                if (button.Content is not Grid grid || grid.Children[0] is not FrameworkElement artwork ||
+                    !ReferenceEquals(Asset(artwork), Asset(pageIcons[entry.Extension])) || artwork.Width >= 36 || artwork.Height >= 36)
+                    throw new InvalidOperationException($"The {entry.Extension} document button should use its Extensions page artwork at compact size.");
+                marks.Add(artwork);
+            }
+            WaitFor(window, () => marks.All(mark => mark.ActualWidth > 0));
+            CheckPaint(marks, name);
+            Capture(name);
+        }
+
+        RenderTargetBitmap Render()
+        {
+            surface.UpdateLayout();
+            var bitmap = new RenderTargetBitmap((int)Math.Ceiling(surface.ActualWidth), (int)Math.Ceiling(surface.ActualHeight),
+                96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(surface);
+            return bitmap;
+        }
+
+        void CheckPaint(IReadOnlyList<FrameworkElement> marks, string name)
+        {
+            var painted = Render();
+            try
+            {
+                foreach (var mark in marks) mark.Opacity = 0;
+                var blank = Render();
+                for (var i = 0; i < marks.Count; i++)
+                {
+                    var mark = marks[i];
+                    var bounds = mark.TransformToAncestor(surface).TransformBounds(new Rect(mark.RenderSize));
+                    if (bounds.IsEmpty || !new Rect(surface.RenderSize).Contains(bounds))
+                        throw new InvalidOperationException($"{cases[i].Extension} artwork ({bounds}) must lie inside the {name} render surface ({surface.RenderSize}).");
+                    var x = (int)Math.Floor(bounds.Left);
+                    var y = (int)Math.Floor(bounds.Top);
+                    var rect = new Int32Rect(x, y, (int)Math.Ceiling(bounds.Right) - x, (int)Math.Ceiling(bounds.Bottom) - y);
+                    var stride = rect.Width * 4;
+                    var withArtwork = new byte[stride * rect.Height];
+                    var withoutArtwork = new byte[withArtwork.Length];
+                    painted.CopyPixels(rect, withArtwork, stride, 0);
+                    blank.CopyPixels(rect, withoutArtwork, stride, 0);
+                    if (withArtwork.AsSpan().SequenceEqual(withoutArtwork))
+                        throw new InvalidOperationException($"{cases[i].Extension} artwork must paint visible pixels in {name}.");
+                }
+            }
+            finally { foreach (var mark in marks) mark.Opacity = 1; }
+        }
+
+        void Capture(string name)
+        {
+            if (Environment.GetEnvironmentVariable("BUILDER_EXTENSION_ARTWORK_CAPTURES") is not { Length: > 0 } directory) return;
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(Render()));
+            using var stream = File.Create(Path.Combine(directory, name + ".png"));
+            encoder.Save(stream);
+        }
+    }
+
     private static void CheckMarkdownIcon(MainWindow window)
     {
         var tab = (TabItem)window.FindName("ExtensionsTab");
@@ -1031,26 +1326,38 @@ internal static class DocumentViews
         // The selected tab's content can be presented before its Window ancestor is available.
         tab.Content = null;
         const int width = 600, height = 360;
+        // Preserve the intended viewport in DIPs even when the native host scales its pixel size.
+        page.Width = width;
+        page.Height = height;
         using var host = new HwndSource(new HwndSourceParameters("Builder Extensions render fixture", width, height)
         {
             WindowStyle = unchecked((int)0x80000000) // Hidden WS_POPUP.
         });
+        host.SizeToContent = SizeToContent.WidthAndHeight;
         host.RootVisual = page;
         page.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+        page.UpdateLayout();
+        var iconBounds = icon.TransformToAncestor(page).TransformBounds(new Rect(icon.RenderSize));
+        if (iconBounds.IsEmpty || !new Rect(page.RenderSize).Contains(iconBounds))
+            throw new InvalidOperationException($"The Markdown icon bounds ({iconBounds}) must be visible in the fixture viewport ({page.RenderSize}).");
+        var region = new Int32Rect((int)Math.Floor(iconBounds.Left), (int)Math.Floor(iconBounds.Top),
+            (int)Math.Ceiling(iconBounds.Right) - (int)Math.Floor(iconBounds.Left),
+            (int)Math.Ceiling(iconBounds.Bottom) - (int)Math.Floor(iconBounds.Top));
 
-        byte[] RenderPage()
+        byte[] RenderIconRegion()
         {
             page.UpdateLayout();
             var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(page);
-            var pixels = new byte[width * height * 4];
-            bitmap.CopyPixels(pixels, width * 4, 0);
+            var stride = region.Width * 4;
+            var pixels = new byte[stride * region.Height];
+            bitmap.CopyPixels(region, pixels, stride, 0);
             return pixels;
         }
 
-        var withIcon = RenderPage();
+        var withIcon = RenderIconRegion();
         icon.Fill = null;
-        if (withIcon.AsSpan().SequenceEqual(RenderPage()))
+        if (withIcon.AsSpan().SequenceEqual(RenderIconRegion()))
             throw new InvalidOperationException("The Markdown icon should paint visible pixels without a Window ancestor.");
         Console.WriteLine("PASS the Markdown extension icon paints with the Fluent theme");
     }
@@ -2371,76 +2678,108 @@ internal static class DocumentViews
         var mouseOver = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey", flags)!.GetValue(null)!;
         var highlighted = (DependencyPropertyKey)typeof(MenuItem).GetField("IsHighlightedPropertyKey", flags)!.GetValue(null)!;
         var size = new Size(240, 34);
-        uint Sample(MenuItem item, int x)
+        RenderTargetBitmap Render(FrameworkElement surface)
         {
-            item.Measure(size);
-            item.Arrange(new Rect(size));
-            item.UpdateLayout();
-            var bitmap = new RenderTargetBitmap((int)size.Width, (int)size.Height, 96, 96, PixelFormats.Pbgra32);
-            bitmap.Render(item);
+            if (!surface.IsLoaded)
+            {
+                surface.Measure(size);
+                surface.Arrange(new Rect(size));
+            }
+            surface.UpdateLayout();
+            // The native host is sized in device pixels, but WPF lays out in DIPs.
+            // Render the actual row at 96 DPI so the translated DIP points map directly to bitmap pixels.
+            var bitmap = new RenderTargetBitmap((int)Math.Ceiling(surface.ActualWidth), (int)Math.Ceiling(surface.ActualHeight),
+                96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(surface);
+            return bitmap;
+        }
+
+        static uint Sample(RenderTargetBitmap bitmap, Point point)
+        {
+            if (point.X < 0 || point.X >= bitmap.PixelWidth || point.Y < 0 || point.Y >= bitmap.PixelHeight)
+                throw new InvalidOperationException($"The hover sample at {point} must lie inside the rendered row.");
             var pixel = new byte[4];
-            bitmap.CopyPixels(new Int32Rect(x, 5, 1, 1), pixel, 4, 0);
+            bitmap.CopyPixels(new Int32Rect((int)point.X, (int)point.Y, 1, 1), pixel, 4, 0);
             return BitConverter.ToUInt32(pixel);
+        }
+
+        (uint Action, uint Chevron) SamplePicker(RecentPickerMenuItem picker, FrameworkElement? host = null)
+        {
+            var surface = host ?? picker;
+            var bitmap = Render(surface);
+            var action = (FrameworkElement)picker.Template.FindName("PART_PickerAction", picker);
+            var chevron = (FrameworkElement)picker.Template.FindName("PART_RecentChevron", picker);
+            // Sample inside each hit target, away from the text, divider, glyph, and rounded corners.
+            return (SampleTarget(action, new Point(20, 5)), SampleTarget(chevron, new Point(12, 5)));
+
+            uint SampleTarget(FrameworkElement target, Point point)
+            {
+                if (point.X >= target.ActualWidth || point.Y >= target.ActualHeight)
+                    throw new InvalidOperationException($"The hover sample must lie inside {target.Name}.");
+                return Sample(bitmap, target.TranslatePoint(point, surface));
+            }
         }
 
         var about = menu.Items.OfType<MenuItem>().Single(item => AutomationProperties.GetAutomationId(item) == "AboutItem");
         about.SetValue(highlighted, true);
-        var hover = Sample(about, 180);
+        var aboutPoint = new Point(180, 5);
+        var hover = Sample(Render(about), aboutPoint);
         about.ClearValue(highlighted);
-        if (hover == Sample(about, 180))
+        if (hover == Sample(Render(about), aboutPoint))
             throw new InvalidOperationException("The Fluent About Builder highlight must paint a visible background.");
 
         foreach (var picker in menu.Items.OfType<RecentPickerMenuItem>())
         {
+            picker.ApplyTemplate();
             var action = (FrameworkElement)picker.Template.FindName("PART_PickerAction", picker);
             var chevron = (Button)picker.Template.FindName("PART_RecentChevron", picker);
-            const int actionX = 20, chevronX = 220;
-            var idleAction = Sample(picker, actionX);
-            var idleChevron = Sample(picker, chevronX);
+            var idle = SamplePicker(picker);
             action.SetValue(mouseOver, true);
-            var actionHover = Sample(picker, actionX);
-            var neighbor = Sample(picker, chevronX);
-            if (actionHover != hover || neighbor != idleChevron)
-                throw new InvalidOperationException($"{picker.Header} should match About Builder's hover background on its picker action only (action: {actionHover:X8}, About: {hover:X8}, chevron: {neighbor:X8}, idle chevron: {idleChevron:X8}).");
+            var painted = SamplePicker(picker);
+            if (painted != (hover, idle.Chevron))
+                throw new InvalidOperationException($"{picker.Header} should match About Builder's hover background on its picker action only (action: {painted.Action:X8}, About: {hover:X8}, chevron: {painted.Chevron:X8}, idle chevron: {idle.Chevron:X8}).");
             action.ClearValue(mouseOver);
             picker.SetValue(highlighted, true);
             chevron.SetValue(mouseOver, true);
-            if (Sample(picker, actionX) != idleAction || Sample(picker, chevronX) != hover)
+            if (SamplePicker(picker) != (idle.Action, hover))
                 throw new InvalidOperationException($"{picker.Header} should switch the hover background to its chevron only.");
             chevron.ClearValue(mouseOver);
-            if (Sample(picker, actionX) != hover)
+            if (SamplePicker(picker) != (hover, idle.Chevron))
                 throw new InvalidOperationException($"{picker.Header} should retain its keyboard highlight without pointer input.");
             picker.ClearValue(highlighted);
-            if (Sample(picker, actionX) != idleAction || Sample(picker, chevronX) != idleChevron)
+            if (SamplePicker(picker) != idle)
                 throw new InvalidOperationException($"{picker.Header} should clear its hover background when no longer highlighted.");
         }
 
         // WPF coerces IsSubmenuOpen to false unless the item is loaded.
-        var rows = new StackPanel();
+        var rows = new StackPanel { Width = 208 }; // Layout width in DIPs, independent of monitor scale.
         var pickers = menu.Items.OfType<RecentPickerMenuItem>().Select(source =>
             new RecentPickerMenuItem { Style = source.Style, Header = source.Header, Tag = source.Tag }).ToArray();
         foreach (var picker in pickers) rows.Children.Add(picker);
-        using var host = new HwndSource(new HwndSourceParameters("Builder menu hover fixture", 240, 68)
+        using var host = new HwndSource(new HwndSourceParameters("Builder menu hover fixture", 208, 68)
         {
             WindowStyle = unchecked((int)0x80000000) // Hidden WS_POPUP; never take desktop focus.
         });
+        host.SizeToContent = SizeToContent.WidthAndHeight; // Fit both WPF rows at the host's actual DPI.
         host.RootVisual = rows;
         rows.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
         foreach (var (previous, next) in new[] { (pickers[0], pickers[1]), (pickers[1], pickers[0]) })
         {
-            const int actionX = 20, chevronX = 220;
             var previousChevron = (Button)previous.Template.FindName("PART_RecentChevron", previous);
             var nextChevron = (Button)next.Template.FindName("PART_RecentChevron", next);
             // Keep the test off the desktop while driving the real submenu-open state.
             ((Popup)previous.Template.FindName("PART_Popup", previous)).IsOpen = false;
-            var idleAction = Sample(previous, actionX);
-            var idleChevron = Sample(previous, chevronX);
-            var nextIdleAction = Sample(next, actionX);
+            var previousIdle = SamplePicker(previous, rows);
+            var nextIdle = SamplePicker(next, rows);
             previous.IsSubmenuOpen = true;
             previous.SetValue(highlighted, true);
             previousChevron.SetValue(mouseOver, true);
-            if (Sample(previous, actionX) != idleAction || Sample(previous, chevronX) != hover)
-                throw new InvalidOperationException($"{previous.Header} should highlight only its hovered chevron while its flyout is open.");
+            var painted = SamplePicker(previous, rows);
+            if (painted != (previousIdle.Action, hover))
+                throw new InvalidOperationException($"{previous.Header} should highlight only its hovered chevron while its flyout is open " +
+                    $"(action: {painted.Action:X8}, idle action: {previousIdle.Action:X8}, chevron: {painted.Chevron:X8}, About: {hover:X8}; " +
+                    $"row width: {previous.ActualWidth}, chevron x: {previousChevron.TranslatePoint(new Point(), previous).X}, " +
+                    $"DPI scale: {VisualTreeHelper.GetDpi(previous).DpiScaleX}).");
 
             // WPF transfers IsHighlighted immediately but keeps the old flyout open during the hover delay.
             previousChevron.ClearValue(mouseOver);
@@ -2449,9 +2788,11 @@ internal static class DocumentViews
             nextChevron.SetValue(mouseOver, true);
             if (!previous.IsSubmenuOpen)
                 throw new InvalidOperationException("The hover fixture must keep the old flyout logically open during the handoff.");
-            if (Sample(previous, actionX) != idleAction || Sample(previous, chevronX) != idleChevron ||
-                Sample(next, actionX) != nextIdleAction || Sample(next, chevronX) != hover)
-                throw new InvalidOperationException($"Moving from {previous.Header} to {next.Header} should highlight only the new chevron while the old flyout awaits dismissal.");
+            var oldPaint = SamplePicker(previous, rows);
+            var newPaint = SamplePicker(next, rows);
+            if (oldPaint != previousIdle || newPaint != (nextIdle.Action, hover))
+                throw new InvalidOperationException($"Moving from {previous.Header} to {next.Header} should highlight only the new chevron while the old flyout awaits dismissal " +
+                    $"(previous: {oldPaint.Action:X8}/{oldPaint.Chevron:X8}, next: {newPaint.Action:X8}/{newPaint.Chevron:X8}, About: {hover:X8}).");
             previous.IsSubmenuOpen = false;
             previous.ClearValue(highlighted);
             nextChevron.ClearValue(mouseOver);

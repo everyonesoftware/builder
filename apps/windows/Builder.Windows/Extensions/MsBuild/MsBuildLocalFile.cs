@@ -38,7 +38,35 @@ internal static class MsBuildLocalFile
         return identity;
     }
 
-    private static SafeFileHandle? TryOpenHandle(string path, bool directory, out Identity? identity, bool ignoreCase)
+    internal static IDisposable PinDirectoryPath(string path, Identity expected)
+    {
+        var components = new Stack<string>();
+        for (var directory = new DirectoryInfo(path); directory.Parent is not null; directory = directory.Parent)
+            components.Push(directory.FullName);
+        var pinned = new DirectoryPins();
+        try
+        {
+            // Keep each ancestor from being renamed or redirected while the Go worker resolves the path.
+            // A directory's sharing mode does not restrict ordinary opens of its children.
+            while (components.TryPop(out var component))
+                pinned.Handles.Add(TryOpenHandle(component, directory: true, out _, ignoreCase: false, pin: true) ??
+                    throw new IOException("Cannot protect the approved directory path."));
+            if (DirectoryIdentity(path) != expected) throw new IOException("The approved directory changed.");
+            return pinned;
+        }
+        catch { pinned.Dispose(); throw; }
+    }
+
+    private sealed class DirectoryPins : IDisposable
+    {
+        internal List<SafeFileHandle> Handles { get; } = [];
+        public void Dispose()
+        {
+            for (var i = Handles.Count - 1; i >= 0; i--) Handles[i].Dispose();
+        }
+    }
+
+    private static SafeFileHandle? TryOpenHandle(string path, bool directory, out Identity? identity, bool ignoreCase, bool pin = false)
     {
         identity = null;
         if ((!IsLocalPath(path) && !(directory && path.Length == 3 && Path.IsPathFullyQualified(path))) || path.Length > 32760) return null;
@@ -61,8 +89,10 @@ internal static class MsBuildLocalFile
                 var length = checked((ushort)(relative.Length * 2));
                 Marshal.StructureToPtr(new UnicodeName(length, characters), name, false);
                 var attributes = new ObjectAttributes(volume.DangerousGetHandle(), name, ignoreCase);
-                var result = NtOpenFile(out var handle, directory ? 0x00100080u : 0x00100081u /* SYNCHRONIZE | READ_ATTRIBUTES [| READ_DATA] */,
-                    ref attributes, out _, ShareAll, directory ? 0x21u : 0x60u /* SYNCHRONOUS_IO_NONALERT | DIRECTORY or NON_DIRECTORY */);
+                // Pinning requests LIST_DIRECTORY (the directory equivalent of READ_DATA) so share checks apply.
+                var access = directory && !pin ? 0x00100080u : 0x00100081u; // SYNCHRONIZE | READ_ATTRIBUTES [| READ_DATA]
+                var result = NtOpenFile(out var handle, access, ref attributes, out _, pin ? 1u /* FILE_SHARE_READ */ : ShareAll,
+                    directory ? 0x21u : 0x60u /* SYNCHRONOUS_IO_NONALERT | DIRECTORY or NON_DIRECTORY */);
                 if (result != 0 || handle.IsInvalid || !Regular(handle, directory))
                 {
                     handle.Dispose();

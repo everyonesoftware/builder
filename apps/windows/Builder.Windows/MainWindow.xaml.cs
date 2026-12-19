@@ -429,6 +429,7 @@ public partial class MainWindow : Window
         StopExtensions();
         StopRequest(ref workspaceExtensionDiscovery);
         CloseWorkspaceExtensionPopup();
+        workspaceGoApprovalMonitor.Stop();
         StopGo();
         foreach (var tab in pendingEditAnalysis.Keys.ToArray()) CancelEditAnalysis(tab);
         ReleaseCSharpProject();

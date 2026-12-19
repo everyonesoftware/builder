@@ -14,9 +14,12 @@ internal static class TerminalSelectionTests
         var highlight = Color.FromRgb(229, 229, 229);
         var blue = Color.FromRgb(30, 65, 160);
         var green = Color.FromRgb(30, 160, 65);
+        const int viewportWidth = 360, viewportHeight = 120;
         using var session = new FixtureSession();
         using var terminal = new TerminalControl
         {
+            Width = viewportWidth,
+            Height = viewportHeight,
             FontFamily = new FontFamily("Cascadia Mono, Consolas"),
             FontSize = 13,
             Padding = new Thickness(8, 4, 8, 4),
@@ -25,7 +28,12 @@ internal static class TerminalSelectionTests
             CursorVisible = false,
             Session = session
         };
-        using var source = new HwndSource(new HwndSourceParameters("Terminal selection pixels") { Width = 360, Height = 120 });
+        using var source = new HwndSource(new HwndSourceParameters("Terminal selection pixels", viewportWidth, viewportHeight)
+        {
+            WindowStyle = unchecked((int)0x80000000) // Hidden WS_POPUP, with no non-client area.
+        });
+        // Keep the same number of test cells regardless of the desktop's DPI.
+        source.SizeToContent = SizeToContent.WidthAndHeight;
         source.RootVisual = terminal;
         terminal.UpdateLayout();
         session.Receive("H\u001b[31mH\u001b[33mH\u001b[0;48;2;30;65;160mH"
@@ -88,6 +96,9 @@ internal static class TerminalSelectionTests
             int y = (int)Math.Ceiling(terminal.Padding.Top + row * cell.Height) + 1;
             int width = (int)Math.Floor(terminal.Padding.Left + (column + 1) * cell.Width) - x - 1;
             int height = (int)Math.Floor(terminal.Padding.Top + (row + 1) * cell.Height) - y - 1;
+            if (width <= 0 || height <= 0 || x < 0 || y < 0 || x + width > bitmap.PixelWidth || y + height > bitmap.PixelHeight)
+                throw new InvalidOperationException($"Terminal cell ({column}, {row}) sample [{x},{y} {width}×{height}] must be inside the " +
+                    $"{bitmap.PixelWidth}×{bitmap.PixelHeight} render (cell: {cell}; DPI scale: {VisualTreeHelper.GetDpi(terminal).DpiScaleX}).");
             var bytes = new byte[width * height * 4];
             bitmap.CopyPixels(new Int32Rect(x, y, width, height), bytes, width * 4, 0);
             var colors = new Color[width * height];

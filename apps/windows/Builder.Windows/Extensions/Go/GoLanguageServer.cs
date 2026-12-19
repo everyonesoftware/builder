@@ -20,6 +20,8 @@ internal sealed class GoLanguageServer : IDisposable
     private readonly string workspaceUri;
     private readonly string workspacePrefix;
     private readonly bool approvedSessionOnly;
+    private readonly MsBuildLocalFile.Identity? approvedIdentity;
+    private readonly Func<bool>? isApproved;
     private readonly object sync = new();
     private readonly SemaphoreSlim documentOrder = new(1);
     private readonly Dictionary<string, Snapshot> documents = new(StringComparer.Ordinal);
@@ -27,12 +29,16 @@ internal sealed class GoLanguageServer : IDisposable
     private int wireVersion;
     private Task<Session>? startup;
     private GoLspRpc? transport;
+    private IDisposable? workspacePins;
 
-    internal GoLanguageServer(string go, string gopls, string workspace, bool approvedSessionOnly = false)
+    internal GoLanguageServer(string go, string gopls, string workspace, bool approvedSessionOnly = false,
+        MsBuildLocalFile.Identity? approvedIdentity = null, Func<bool>? isApproved = null)
     {
         this.go = RequireAbsolute(go);
         this.gopls = RequireAbsolute(gopls);
         this.approvedSessionOnly = approvedSessionOnly;
+        this.approvedIdentity = approvedIdentity;
+        this.isApproved = isApproved;
         this.workspace = Path.TrimEndingDirectorySeparator(RequireAbsolute(workspace));
         workspaceUri = new Uri(this.workspace).AbsoluteUri;
         workspacePrefix = NormalizeDriveLetter(Path.EndsInDirectorySeparator(this.workspace)
@@ -202,11 +208,21 @@ internal sealed class GoLanguageServer : IDisposable
     {
         GoLspRpc rpc;
         // Process.Start and environment inspection are performed off the UI thread.
-        var start = StartInfo();
         lock (sync)
         {
             lifetime.Token.ThrowIfCancellationRequested();
-            rpc = transport = new(start, Notification, ClientRequest);
+            if (approvedIdentity is { } identity) workspacePins = MsBuildLocalFile.PinDirectoryPath(workspace, identity);
+            try
+            {
+                if (isApproved?.Invoke() == false) throw new IOException("Go approval was revoked before startup.");
+                rpc = transport = new(StartInfo(), Notification, ClientRequest);
+            }
+            catch
+            {
+                workspacePins?.Dispose();
+                workspacePins = null;
+                throw;
+            }
         }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
@@ -296,6 +312,8 @@ internal sealed class GoLanguageServer : IDisposable
             lifetime.Cancel();
             documents.Clear();
             transport?.Stop();
+            workspacePins?.Dispose();
+            workspacePins = null;
         }
     }
 

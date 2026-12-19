@@ -9,6 +9,10 @@
         <shell:WindowChrome CaptionHeight="43" GlassFrameThickness="0,48,0,0" ResizeBorderThickness="5"/>
     </shell:WindowChrome.WindowChrome>
     <Window.Resources>
+      <ResourceDictionary>
+        <ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary Source="Assets/ExtensionArtwork.xaml"/>
+        </ResourceDictionary.MergedDictionaries>
         <Style x:Key="RecentPathMenuItem" TargetType="MenuItem">
             <Setter Property="Template">
                 <Setter.Value>
@@ -245,6 +249,7 @@
                 </Setter.Value>
             </Setter>
         </Style>
+      </ResourceDictionary>
     </Window.Resources>
     <Window.InputBindings>
         <KeyBinding Gesture="Ctrl+O" Command="{x:Static local:MainWindow.OpenFileCommand}"/>
@@ -493,6 +498,8 @@
                                     <CheckBox DockPanel.Dock="Left" x:Name="MsBuildExtensionEnabled" IsChecked="True"
                                               Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
                                               AutomationProperties.Name="Enable MSBuild extension" AutomationProperties.AutomationId="MsBuildExtensionEnabled"/>
+                                    <Image DockPanel.Dock="Left" x:Name="MsBuildExtensionIcon" Style="{StaticResource ExtensionIcon}"
+                                           Source="{StaticResource MsBuildArtwork}"/>
                                     <StackPanel VerticalAlignment="Center">
                                         <WrapPanel>
                                             <TextBlock Text="MSBuild" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
@@ -513,6 +520,8 @@
                                     <CheckBox DockPanel.Dock="Left" x:Name="CSharpExtensionEnabled" IsChecked="True"
                                               Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
                                               AutomationProperties.Name="Enable C#/.NET extension" AutomationProperties.AutomationId="CSharpExtensionEnabled"/>
+                                    <Image DockPanel.Dock="Left" x:Name="CSharpExtensionIcon" Style="{StaticResource ExtensionIcon}"
+                                           Source="{StaticResource CSharpArtwork}"/>
                                     <StackPanel VerticalAlignment="Center">
                                         <WrapPanel>
                                             <TextBlock Text="C#/.NET" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
@@ -533,6 +542,8 @@
                                     <CheckBox DockPanel.Dock="Left" x:Name="PowerShellExtensionEnabled" IsChecked="True"
                                               Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
                                               AutomationProperties.Name="Enable PowerShell extension" AutomationProperties.AutomationId="PowerShellExtensionEnabled"/>
+                                    <Image DockPanel.Dock="Left" x:Name="PowerShellExtensionIcon" Style="{StaticResource ExtensionIcon}"
+                                           Source="{StaticResource PowerShellArtwork}"/>
                                     <StackPanel VerticalAlignment="Center">
                                         <WrapPanel>
                                             <TextBlock Text="PowerShell" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
@@ -553,6 +564,8 @@
                                     <CheckBox DockPanel.Dock="Left" x:Name="ComposeExtensionEnabled" IsChecked="True"
                                               Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
                                               AutomationProperties.Name="Enable Docker Compose extension" AutomationProperties.AutomationId="ComposeExtensionEnabled"/>
+                                    <Image DockPanel.Dock="Left" x:Name="ComposeExtensionIcon" Style="{StaticResource ExtensionIcon}"
+                                           Source="{StaticResource ComposeArtwork}"/>
                                     <StackPanel VerticalAlignment="Center">
                                         <WrapPanel>
                                             <TextBlock Text="Docker Compose" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
@@ -573,6 +586,8 @@
                                     <CheckBox DockPanel.Dock="Left" x:Name="WebScriptExtensionEnabled" IsChecked="True"
                                               Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
                                               AutomationProperties.Name="Enable TypeScript and JavaScript extension" AutomationProperties.AutomationId="WebScriptExtensionEnabled"/>
+                                    <Image DockPanel.Dock="Left" x:Name="WebScriptExtensionIcon" Style="{StaticResource ExtensionIcon}"
+                                           Source="{StaticResource WebScriptArtwork}"/>
                                     <StackPanel VerticalAlignment="Center">
                                         <WrapPanel>
                                             <TextBlock Text="TypeScript / JavaScript" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
@@ -593,6 +608,9 @@
                                     <CheckBox DockPanel.Dock="Left" x:Name="GoExtensionEnabled" IsChecked="True"
                                               Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
                                               AutomationProperties.Name="Enable Go extension" AutomationProperties.AutomationId="GoExtensionEnabled"/>
+                                    <Path DockPanel.Dock="Left" x:Name="GoExtensionIcon" Width="36" Height="36" Margin="0,0,12,0"
+                                          VerticalAlignment="Center" Stretch="Uniform" Data="{StaticResource WorkspaceGoMark}"
+                                          Fill="{DynamicResource TextFillColorPrimaryBrush}"/>
                                     <StackPanel VerticalAlignment="Center">
                                         <WrapPanel>
                                             <TextBlock Text="Go" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
