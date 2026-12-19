@@ -37,7 +37,12 @@ internal static class DocumentViews
                     if (languageOnly is not null)
                     {
                         if (languageOnly == "--go") CheckGo(window, root, settings, nativeDialog: true);
-                        else if (languageOnly == "--workspace-extensions") CheckWorkspaceExtensions(window, root, settings);
+                        else if (languageOnly == "--workspace-extensions")
+                        {
+                            CheckLiveWorkspaceExtensions(root);
+                            CheckLiveGoIdle(root);
+                            CheckWorkspaceExtensions(window, root, settings);
+                        }
                         else if (languageOnly == "--file-menu-hover") CheckPickerHover((MenuItem)window.FindName("FileMenu"));
                         else if (languageOnly == "--markdown-icon") CheckMarkdownIcon(window);
                         else if (languageOnly == "--terminal-selection") TerminalSelectionTests.Run();
@@ -47,6 +52,7 @@ internal static class DocumentViews
                             CheckExtensionModes(root, languageOnly == "--extension-modes-native");
                             CheckExtensionModeScope(root);
                             CheckGoModeLaunchGate(root);
+                            CheckGoStartsWhileFolderScanIsPending(root);
                             CheckAlwaysGoProcessRetry(root);
                         }
                         else CheckWebScript(window, root, settings);
@@ -81,7 +87,10 @@ internal static class DocumentViews
                     CheckExtensionModes(root);
                     CheckExtensionModeScope(root);
                     CheckGoModeLaunchGate(root);
+                    CheckGoStartsWhileFolderScanIsPending(root);
                     CheckAlwaysGoProcessRetry(root);
+                    CheckLiveWorkspaceExtensions(root);
+                    CheckLiveGoIdle(root);
                     CheckLiveExplorer(window, root);
                     CheckSearchTabs(window, root);
                     CheckTerminalTab(window);
@@ -428,6 +437,267 @@ internal static class DocumentViews
         }
         finally { window.Close(); }
         Console.WriteLine("PASS Always Go process exit shows the failure and both retry actions start a fresh worker without a grant");
+    }
+
+    private static void CheckGoStartsWhileFolderScanIsPending(string root)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "go-warmup")).FullName;
+        var goFile = Path.Combine(folder, "main.go");
+        File.WriteAllText(goFile, "package main\n");
+        var window = new MainWindow(Path.Combine(root, "go-warmup-settings"));
+        var scan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var discoveries = 0;
+            window.DiscoverGoTools = _ => { discoveries++; return (GoProcessFixture(), GoProcessFixture()); };
+            window.ConfirmAlwaysEnabledGo = () => true;
+            ((ComboBox)window.FindName("GoExtensionMode")).SelectedIndex = 2;
+            window.BeforeWorkspaceExtensionScan = token => scan.Task.WaitAsync(token);
+            var tabs = (TabControl)window.FindName("DocumentTabs");
+            const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+            var servers = (Dictionary<string, GoLanguageServer>)typeof(MainWindow).GetField("goServers", fields)!.GetValue(window)!;
+            var launchGate = typeof(MainWindow).GetField("goLaunchPolicyLock", fields)!.GetValue(window)!;
+            GoLanguageServer server;
+            // Hold process creation only until we've captured the server to observe. The
+            // fixture can exit before the dispatcher returns from opening the folder.
+            lock (launchGate)
+            {
+                OpenFolder();
+                if (tabs.Items.OfType<TabItem>().Any(tab => tab.Content is FileDocumentView) || discoveries != 1 ||
+                    !servers.TryGetValue(folder, out var started))
+                    throw new InvalidOperationException("Opening a matching Always-enabled Go folder must start Go before the full scan or any source tab.");
+                server = started;
+            }
+            // The disposable executable exits instead of serving LSP. An attached transport
+            // proves that process creation actually happened, not just tool discovery.
+            WaitFor(window, () => !servers.ContainsKey(folder));
+            if (typeof(GoLanguageServer).GetField("transport", fields)!.GetValue(server) is null)
+                throw new InvalidOperationException("The Go process must launch while the scan is still held.");
+            scan.SetResult();
+            WaitForWorkspaceExtensionScan(window);
+            if (discoveries != 1)
+                throw new InvalidOperationException("Finishing the scan must not start Go again.");
+
+            var mode = (ComboBox)window.FindName("GoExtensionMode");
+            mode.SelectedIndex = 1;
+            scan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            OpenFolder();
+            File.Delete(goFile);
+            scan.SetResult();
+            WaitForWorkspaceExtensionScan(window);
+            mode.SelectedIndex = 2;
+            if (discoveries != 1)
+                throw new InvalidOperationException("A completed scan with no Go files must supersede the initial Explorer evidence.");
+
+            var nested = Directory.CreateDirectory(Path.Combine(folder, "nested"));
+            File.WriteAllText(Path.Combine(nested.FullName, "existing.go"), "package main\n");
+            var replacementStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var initialScans = 0;
+            scan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.BeforeWorkspaceExtensionScan = token =>
+            {
+                if (++initialScans > 1) replacementStarted.TrySetResult();
+                return scan.Task.WaitAsync(token);
+            };
+            OpenFolder();
+            File.WriteAllText(Path.Combine(folder, "unrelated.txt"), "invalidate the first scan");
+            WaitFor(window, () => replacementStarted.Task.IsCompleted);
+            scan.SetResult();
+            WaitForWorkspaceExtensionScan(window);
+            if (discoveries != 2)
+                throw new InvalidOperationException("An unrelated change during initial discovery must not suppress warmup for an existing nested Go file.");
+
+            WaitFor(window, () => !servers.ContainsKey(folder));
+            window.BeforeWorkspaceExtensionScan = null;
+            GoLanguageServer queued;
+            lock (launchGate)
+            {
+                OpenFolder();
+                WaitFor(window, () => servers.ContainsKey(folder));
+                queued = servers[folder];
+                File.Delete(Path.Combine(nested.FullName, "existing.go"));
+            }
+            WaitFor(window, () => !servers.ContainsKey(folder));
+            if (typeof(GoLanguageServer).GetField("transport", fields)!.GetValue(queued) is not null)
+                throw new InvalidOperationException("Deleting the only nested Go file before process creation must cancel scan-driven Go warmup.");
+
+            var failed = window.OpenStartupPath(Path.Combine(folder, "missing.go"));
+            WaitFor(window, () => failed.IsCompleted);
+            failed.GetAwaiter().GetResult();
+            if (tabs.SelectedContent is not FileDocumentView { LoadFailed: true })
+                throw new InvalidOperationException("The missing-file tab must remain open in its failed state.");
+            var attempts = discoveries;
+            OpenFolder();
+            WaitForWorkspaceExtensionScan(window);
+            if (discoveries != attempts || servers.ContainsKey(folder))
+                throw new InvalidOperationException("A failed Go tab is not a file match or an open source buffer and must not cause warmup.");
+
+            void OpenFolder()
+            {
+                var open = window.OpenStartupPath(folder);
+                WaitFor(window, () => open.IsCompleted);
+                open.GetAwaiter().GetResult();
+            }
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS opening a Go folder starts one worker before the full scan and before any document");
+    }
+
+    private static void CheckLiveWorkspaceExtensions(string root)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "live-extensions"));
+        var nested = folder.CreateSubdirectory("collapsed");
+        var source = Path.Combine(nested.FullName, "main.go");
+        var temporary = Path.Combine(nested.FullName, "main.txt");
+        var settings = Path.Combine(root, "live-extension-settings");
+        var window = new MainWindow(settings);
+        try
+        {
+            var discoveries = 0;
+            window.DiscoverGoTools = _ => { discoveries++; return (null, null); };
+            var open = window.OpenStartupPath(folder.FullName);
+            WaitFor(window, () => open.IsCompleted);
+            open.GetAwaiter().GetResult();
+            WaitForWorkspaceExtensionScan(window);
+            OpenWorkspaceExtensionFlyout(window);
+            if (VisibleWorkspaceExtensionRows(window).Any())
+                throw new InvalidOperationException("The empty workspace must have no extension matches.");
+
+            File.WriteAllText(temporary, "package main\n");
+            File.Move(temporary, source);
+            WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "1 .go file"));
+            var toggle = WorkspaceExtensionSwitch(window, "Go");
+            if (toggle.IsChecked != false || discoveries != 0)
+                throw new InvalidOperationException("Finding a Go file in an unexpanded folder must not grant approval or discover tools.");
+
+            File.Delete(source);
+            WaitFor(window, () => !VisibleWorkspaceExtensionRows(window).Any());
+            File.WriteAllText(source, "package main\n");
+            WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "1 .go file"));
+            ToggleProvider(toggle).Toggle();
+            var grant = Directory.GetFiles(Path.Combine(settings, "workspace-extension-approvals"), "*.Go").Single();
+            File.Delete(source);
+            WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "Approval saved for this folder"));
+            if (toggle.IsChecked != true || File.ReadAllText(grant) != folder.FullName || discoveries != 1)
+                throw new InvalidOperationException("Removing the last match must not revoke approval or retry Go setup.");
+
+            var startRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.BeforeWorkspaceExtensionScan = token =>
+            {
+                startRefresh.TrySetResult();
+                return releaseRefresh.Task.WaitAsync(token);
+            };
+            File.WriteAllText(source, "package main\n");
+            WaitFor(window, () => startRefresh.Task.IsCompleted);
+            if (((Border)window.FindName("WorkspaceExtensionScanBadge")).Visibility != Visibility.Collapsed ||
+                !VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "Approval saved for this folder"))
+                throw new InvalidOperationException("A refresh must leave the previous flyout visible until a new snapshot is ready.");
+            window.BeforeWorkspaceExtensionScan = null;
+            var other = Directory.CreateDirectory(Path.Combine(root, "live-extensions-other"));
+            open = window.OpenStartupPath(other.FullName);
+            WaitFor(window, () => open.IsCompleted);
+            open.GetAwaiter().GetResult();
+            releaseRefresh.TrySetResult();
+            WaitForWorkspaceExtensionScan(window);
+            OpenWorkspaceExtensionFlyout(window);
+            if (VisibleWorkspaceExtensionRows(window).Any() || discoveries != 1)
+                throw new InvalidOperationException("A refresh for the old folder must not update the new folder or start Go.");
+            Console.WriteLine("PASS live nested extension counts follow renames and deletion without changing folder approval");
+        }
+        finally { window.Close(); }
+    }
+
+    private static void CheckLiveGoIdle(string root)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "live-go"));
+        var source = Path.Combine(folder.FullName, "main.go");
+        var settings = Path.Combine(root, "live-go-settings");
+        var fixture = Path.Combine(AppContext.BaseDirectory, "Builder.Windows.Tests.exe");
+        var window = new MainWindow(settings);
+        try
+        {
+            var discoveries = 0;
+            window.DiscoverGoTools = _ => { discoveries++; return (fixture, fixture); };
+            Open(folder.FullName);
+            WaitForWorkspaceExtensionScan(window);
+            OpenWorkspaceExtensionFlyout(window);
+            File.WriteAllText(source, "package main\n");
+            WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "1 .go file"));
+            ToggleProvider(WorkspaceExtensionSwitch(window, "Go")).Toggle();
+            var servers = (Dictionary<string, GoLanguageServer>)typeof(MainWindow)
+                .GetField("goServers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+            var server = servers[folder.FullName];
+            Open(source);
+            var tabs = (TabControl)window.FindName("DocumentTabs");
+            var tab = (TabItem)tabs.SelectedItem;
+            var view = (FileDocumentView)tab.Content;
+            var active = server.RunApprovedSessionAsync();
+            var highlight = server.AnalyzeAsync(source, "package main\n", 1000, default);
+            WaitFor(window, () => highlight.IsCompleted);
+            if (highlight.GetAwaiter().GetResult().Length == 0)
+                throw new InvalidOperationException("The real Go transport must receive fixture highlighting.");
+
+            File.Delete(source);
+            WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "Approval saved for this folder"));
+            // Let the idle grace elapse while the deleted buffer remains open.
+            var grace = Task.Delay(TimeSpan.FromSeconds(3));
+            WaitFor(window, () => grace.IsCompleted || active.IsCompleted);
+            if (active.IsCompleted || !tabs.Items.Contains(tab) || view.Document?.Text != "package main\n")
+                throw new InvalidOperationException("The deleted Go buffer must keep its live session and source text.");
+
+            WaitFor(window, () => Visuals(tab).OfType<Button>().Any(button => ReferenceEquals(button.Tag, tab)));
+            Visuals(tab).OfType<Button>().Single(button => ReferenceEquals(button.Tag, tab)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+            File.WriteAllText(source, "package main\n");
+            WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "1 .go file"));
+            grace = Task.Delay(TimeSpan.FromSeconds(3));
+            WaitFor(window, () => grace.IsCompleted || active.IsCompleted);
+            if (active.IsCompleted || discoveries != 1)
+                throw new InvalidOperationException("Returning a Go file during the idle grace must retain the original session.");
+
+            var nested = folder.CreateSubdirectory("beyond-count-limit");
+            var nestedGo = Path.Combine(nested.FullName, "keep.go");
+            File.WriteAllText(nestedGo, "package main\n");
+            File.WriteAllText(Path.Combine(folder.FullName, "unrelated.txt"), "force a capped count");
+            var normalLimit = window.WorkspaceExtensionScanLimit;
+            window.WorkspaceExtensionScanLimit = 1;
+            File.Delete(source);
+            WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "Approval saved for this folder"));
+            grace = Task.Delay(TimeSpan.FromSeconds(3));
+            WaitFor(window, () => grace.IsCompleted || active.IsCompleted);
+            if (active.IsCompleted) throw new InvalidOperationException("A Go file beyond the flyout counting limit must keep the worker alive.");
+            File.Delete(nestedGo);
+            WaitFor(window, () => active.IsCompleted && !servers.ContainsKey(folder.FullName));
+            if (!WorkspaceExtensionSwitch(window, "Go").IsChecked.GetValueOrDefault() || discoveries != 1)
+                throw new InvalidOperationException("Idle shutdown must not revoke approval or restart Go.");
+
+            var mode = (ComboBox)window.FindName("GoExtensionMode");
+            mode.SelectedIndex = 0;
+            Open(folder.FullName);
+            WaitForWorkspaceExtensionScan(window);
+            mode.SelectedIndex = 1;
+            if (!servers.ContainsKey(folder.FullName) || discoveries != 2)
+                throw new InvalidOperationException("Restoring Folder approval must restore the approved worker.");
+            WaitFor(window, () => !servers.ContainsKey(folder.FullName));
+            OpenWorkspaceExtensionFlyout(window);
+            window.WorkspaceExtensionScanLimit = normalLimit;
+            File.WriteAllText(source, "package main\n");
+            WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "1 .go file"));
+            if (discoveries != 2) throw new InvalidOperationException("Live discovery must not launch the toolchain in the background.");
+            Open(source);
+            if (discoveries != 3 || !servers.TryGetValue(folder.FullName, out var resumed) || resumed == server)
+                throw new InvalidOperationException("Opening Go after idle shutdown must reuse the saved grant to start a fresh session.");
+            Console.WriteLine("PASS Go keeps deleted buffers live, shuts down when idle, and resumes on open without reapproval");
+        }
+        finally { window.Close(); }
+
+        void Open(string path)
+        {
+            var open = window.OpenStartupPath(path);
+            WaitFor(window, () => open.IsCompleted);
+            open.GetAwaiter().GetResult();
+        }
     }
 
     private static void CheckWorkspaceExtensions(MainWindow window, string root, string settings)

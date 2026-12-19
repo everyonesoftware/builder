@@ -156,6 +156,7 @@ public partial class MainWindow : Window
         {
             fileTabs.Remove(path);
             CloseGoFile(path);
+            if (IsGo(path)) UpdateWorkspaceGoIdle();
         }
         if (tab.Content is TerminalSessionView terminal) terminal.Stop();
         if (tab.Content is WorkspaceSearchView search) search.DisposeSearch();
@@ -218,7 +219,7 @@ public partial class MainWindow : Window
         var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
         FolderLabel.Text = string.IsNullOrEmpty(name) ? path : name;
         FolderLabel.ToolTip = path;
-        var folder = new ExplorerFolder(path, Dispatcher, UpdateExplorer);
+        var folder = new ExplorerFolder(path, Dispatcher, UpdateExplorer, QueueWorkspaceExtensionRefresh);
         workspaceFolder = folder;
         Explorer.DataContext = folder.Children;
         RefreshSearchScope();
@@ -389,6 +390,7 @@ public partial class MainWindow : Window
             {
                 pendingFiles.Remove(tab);
                 request.Cancellation.Dispose();
+                if (IsGo(path) && view.Document is null) UpdateWorkspaceGoIdle();
             }
         }
     }
@@ -424,6 +426,8 @@ public partial class MainWindow : Window
         foreach (var tab in DocumentTabs.Items.OfType<TabItem>())
             if (tab.Content is WorkspaceSearchView search) search.DisposeSearch();
         StopExtensions();
+        workspaceExtensionRefresh.Stop();
+        workspaceGoIdle.Stop();
         StopRequest(ref workspaceExtensionDiscovery);
         CloseWorkspaceExtensionPopup();
         workspaceGoApprovalMonitor.Stop();

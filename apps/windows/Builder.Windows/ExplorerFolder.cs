@@ -21,6 +21,7 @@ internal sealed class ExplorerFolder : IDisposable
     private readonly Dispatcher dispatcher;
     private readonly DispatcherTimer timer;
     private readonly Action<Action> applyChanges;
+    private readonly Action<ExplorerFolder> onInventoryChanged;
     private readonly CancellationTokenSource lifetime = new();
     private readonly object batchLock = new();
     private readonly Dictionary<string, Branch> branches = new(StringComparer.Ordinal);
@@ -30,24 +31,28 @@ internal sealed class ExplorerFolder : IDisposable
     private FileSystemWatcher? parentWatcher;
     private HashSet<string> changedPaths = new(StringComparer.Ordinal);
     private int pending;
+    private bool inventoryChanged;
     private bool reading;
     private bool disposed;
 
-    public ExplorerFolder(string path, Dispatcher dispatcher, Action<Action> applyChanges)
+    public ExplorerFolder(string path, Dispatcher dispatcher, Action<Action> applyChanges, Action<ExplorerFolder> onInventoryChanged)
     {
         root = new(path, [ExplorerNode.Note("Loading…")]);
         branches.Add(path, root);
         parentPath = Path.GetDirectoryName(path);
         this.dispatcher = dispatcher;
         this.applyChanges = applyChanges;
+        this.onInventoryChanged = onInventoryChanged;
         timer = new DispatcherTimer(DispatcherPriority.Background, dispatcher);
         timer.Tick += RefreshOnTick;
     }
 
     private long searchRevision;
+    private long inventoryRevision;
 
     public ObservableCollection<ExplorerNode> Children => root.Children;
     internal long SearchRevision => Interlocked.Read(ref searchRevision);
+    internal long InventoryRevision => Interlocked.Read(ref inventoryRevision);
     internal bool CanCacheSearchFiles => WatchersReady;
 
     public Task<Exception?> OpenAsync() => RefreshAsync([root]);
@@ -103,17 +108,36 @@ internal sealed class ExplorerFolder : IDisposable
         }
     }
 
-    private void OnChange(object sender, FileSystemEventArgs e) =>
-        QueueRefresh(0, e.FullPath, (e as RenamedEventArgs)?.OldFullPath);
+    private void OnChange(object sender, FileSystemEventArgs e)
+    {
+        var oldPath = (e as RenamedEventArgs)?.OldFullPath;
+        var inventory = e.ChangeType != WatcherChangeTypes.Changed &&
+            (AffectsInventory(e.FullPath) || (oldPath is not null && AffectsInventory(oldPath)));
+        QueueRefresh(0, e.FullPath, oldPath, inventory);
+    }
+
+    private bool AffectsInventory(string path)
+    {
+        // The extension scan excludes .git directories. Ignore their contents, but
+        // keep moves into/out of that tree and all ordinary Explorer notifications.
+        var relative = path.AsSpan(root.Path.Length).TrimStart(Path.DirectorySeparatorChar);
+        return !relative.StartsWith(".git\\", StringComparison.OrdinalIgnoreCase) &&
+            !relative.Contains("\\.git\\", StringComparison.OrdinalIgnoreCase);
+    }
 
     private void OnRootChange(object sender, FileSystemEventArgs e) => QueueRefresh(RestartContentsWatch);
 
-    private void QueueRefresh(int change, string? path = null, string? oldPath = null)
+    private void QueueRefresh(int change, string? path = null, string? oldPath = null, bool inventory = false)
     {
         Interlocked.Increment(ref searchRevision);
         bool schedule;
         lock (batchLock)
         {
+            if (inventory || change != 0)
+            {
+                inventoryChanged = true;
+                Interlocked.Increment(ref inventoryRevision);
+            }
             schedule = pending == 0 && changedPaths.Count == 0;
             pending |= change;
             if (pending == 0)
@@ -140,18 +164,21 @@ internal sealed class ExplorerFolder : IDisposable
         timer.Start();
     }
 
-    private bool WatchersReady => watcher is not null && (parentPath is null || parentWatcher is not null);
+    internal bool WatchersReady => watcher is not null && (parentPath is null || parentWatcher is not null);
 
     private async void RefreshOnTick(object? sender, EventArgs e)
     {
         timer.Stop();
         int change;
+        bool updateInventory;
         HashSet<string> paths;
         lock (batchLock)
         {
             change = pending;
+            updateInventory = inventoryChanged;
             paths = changedPaths;
             pending = 0;
+            inventoryChanged = false;
             changedPaths = new(StringComparer.Ordinal);
         }
         if ((change & RestartParentWatch) != 0) StopWatch(ref parentWatcher);
@@ -173,7 +200,14 @@ internal sealed class ExplorerFolder : IDisposable
                     if (branch.Path == path || branch.Path.StartsWith(path + Path.DirectorySeparatorChar, StringComparison.Ordinal))
                         targets.Add(branch);
         }
+        var recoveringWatch = !WatchersReady;
+        if (updateInventory) onInventoryChanged(this);
         await RefreshAsync(targets.OrderBy(branch => branch.Path.Length).ToArray());
+        if (!disposed && recoveringWatch && WatchersReady)
+        {
+            Interlocked.Increment(ref inventoryRevision);
+            onInventoryChanged(this);
+        }
     }
 
     private async Task<Exception?> RefreshAsync(Branch[] targets)

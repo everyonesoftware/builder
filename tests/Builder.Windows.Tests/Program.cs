@@ -2,6 +2,22 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows.Automation;
 
+if (args is ["serve"])
+{
+    var connection = new Builder.Windows.Extensions.LspConnection(Console.OpenStandardInput(), Console.OpenStandardOutput());
+    while (await connection.ReadAsync() is { } message)
+    {
+        if (!message.TryGetProperty("id", out var id)) continue;
+        object? result = message.GetProperty("method").GetString() switch
+        {
+            "initialize" => new { capabilities = new { semanticTokensProvider = new { legend = new { tokenTypes = new[] { "keyword" } } } } },
+            "textDocument/semanticTokens/full" => new { data = new[] { 0, 0, 7, 0, 0 } },
+            _ => null,
+        };
+        await connection.WriteAsync(new { jsonrpc = "2.0", id, result });
+    }
+    return;
+}
 if (args is ["--extension-host", var fixture])
 {
     ExtensionChecks.HoldWorker(fixture);
