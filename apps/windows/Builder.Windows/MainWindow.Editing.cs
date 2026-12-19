@@ -62,7 +62,7 @@ public partial class MainWindow
     private async Task ReanalyzeAfterEditAsync(string path, TabItem tab, FileDocumentView view)
     {
         if (!IsJson(path) && !IsMarkdown(path) && !CSharpAnalysis.Supports(path) && !MsBuildAnalysis.Supports(path) &&
-            !PowerShellAnalysis.Supports(path) && !ComposeAnalysis.Supports(path) && !IsGo(path) && StandaloneSyntaxFor(path) is null) return;
+            !PowerShellAnalysis.Supports(path) && !ComposeAnalysis.Supports(path) && !IsGo(path) && WebScriptAnalysis.GrammarFor(path) is null) return;
         CancelEditAnalysis(tab);
         var request = new CancellationTokenSource();
         pendingEditAnalysis.Add(tab, request);

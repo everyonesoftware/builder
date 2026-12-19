@@ -22,6 +22,7 @@ internal sealed class GoLanguageServer : IDisposable
     private readonly bool approvedSessionOnly;
     private readonly MsBuildLocalFile.Identity? approvedIdentity;
     private readonly Func<bool>? isApproved;
+    private readonly object approvalLock;
     private readonly object sync = new();
     private readonly SemaphoreSlim documentOrder = new(1);
     private readonly Dictionary<string, Snapshot> documents = new(StringComparer.Ordinal);
@@ -32,13 +33,14 @@ internal sealed class GoLanguageServer : IDisposable
     private IDisposable? workspacePins;
 
     internal GoLanguageServer(string go, string gopls, string workspace, bool approvedSessionOnly = false,
-        MsBuildLocalFile.Identity? approvedIdentity = null, Func<bool>? isApproved = null)
+        MsBuildLocalFile.Identity? approvedIdentity = null, Func<bool>? isApproved = null, object? approvalLock = null)
     {
         this.go = RequireAbsolute(go);
         this.gopls = RequireAbsolute(gopls);
         this.approvedSessionOnly = approvedSessionOnly;
         this.approvedIdentity = approvedIdentity;
         this.isApproved = isApproved;
+        this.approvalLock = approvalLock ?? sync;
         this.workspace = Path.TrimEndingDirectorySeparator(RequireAbsolute(workspace));
         workspaceUri = new Uri(this.workspace).AbsoluteUri;
         workspacePrefix = NormalizeDriveLetter(Path.EndsInDirectorySeparator(this.workspace)
@@ -214,8 +216,12 @@ internal sealed class GoLanguageServer : IDisposable
             if (approvedIdentity is { } identity) workspacePins = MsBuildLocalFile.PinDirectoryPath(workspace, identity);
             try
             {
-                if (isApproved?.Invoke() == false) throw new IOException("Go approval was revoked before startup.");
-                rpc = transport = new(StartInfo(), Notification, ClientRequest);
+                var startInfo = StartInfo();
+                lock (approvalLock)
+                {
+                    if (isApproved?.Invoke() == false) throw new IOException("Go approval was revoked before startup.");
+                    rpc = transport = new(startInfo, Notification, ClientRequest);
+                }
             }
             catch
             {

@@ -12,60 +12,9 @@ public partial class MainWindow
 {
     private readonly Dictionary<TabItem, CancellationTokenSource> pendingAnalysis = [];
     private JsonExtensionClient? jsonExtension;
-    private string jsonDisabledFile = "";
-    private bool jsonEnabled;
-
-    private void InitializeExtensions(string settingsDirectory)
-    {
-        jsonDisabledFile = Path.Combine(settingsDirectory, "json-extension.disabled");
-        jsonEnabled = !File.Exists(jsonDisabledFile);
-        JsonExtensionEnabled.IsChecked = jsonEnabled;
-        JsonExtensionEnabled.Checked += ChangeJsonExtension;
-        JsonExtensionEnabled.Unchecked += ChangeJsonExtension;
-    }
-
-    private void ChangeJsonExtension(object sender, RoutedEventArgs e)
-    {
-        var enable = JsonExtensionEnabled.IsChecked == true;
-        if (enable == jsonEnabled) return;
-        try
-        {
-            StoreExtensionSetting(jsonDisabledFile, enable);
-        }
-        catch (Exception error) when (IsFileError(error))
-        {
-            JsonExtensionEnabled.IsChecked = jsonEnabled;
-            ExtensionSettingsError.Text = "Couldn’t save the JSON extension setting.";
-            return;
-        }
-
-        jsonEnabled = enable;
-        ExtensionSettingsError.Text = "";
-        if (!enable)
-        {
-            foreach (var (path, tab) in fileTabs)
-                if (IsJson(path)) CancelAnalysis(tab);
-            StopJsonWorker();
-        }
-        foreach (var (path, tab) in fileTabs)
-        {
-            if (!IsJson(path) || tab.Content is not FileDocumentView view) continue;
-            if (enable) AnalyzeJson(path, tab, view);
-            else view.ShowLanguage(null);
-        }
-    }
+    private bool jsonEnabled => ExtensionEnabled(WorkspaceLanguage.Json);
 
     private static bool IsJson(string path) => Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase);
-
-    private static void StoreExtensionSetting(string path, bool enable)
-    {
-        if (enable) File.Delete(path);
-        else
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            using var marker = File.Open(path, FileMode.OpenOrCreate, FileAccess.Write);
-        }
-    }
 
     private async void AnalyzeJson(string path, TabItem tab, FileDocumentView view)
     {

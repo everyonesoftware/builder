@@ -35,13 +35,15 @@ public partial class GoSetupDialog : Window
         {
             (null, _) => ("Install the Go SDK and gopls to enable Go features. You can keep editing without them.", "Install Go SDK…"),
             (_, null) => ("The Go SDK is available. Install gopls to enable language features.", "Install gopls"),
-            _ => ("The Go SDK and gopls are available. Go analysis runs only in folders you enable.", ""),
+            _ => ("The Go SDK and gopls are available. Go analysis follows your extension mode and standalone file approvals.", ""),
         };
         Next.Visibility = detected is (not null, not null) ? Visibility.Collapsed : Visibility.Visible;
         if (detected is ({ } go, { } gopls)) toolsReady(configuredGo, go, gopls);
     }
 
-    private void BrowseClick(object sender, RoutedEventArgs e)
+    private void BrowseClick(object sender, RoutedEventArgs e) => ChooseExistingGo();
+
+    internal void ChooseExistingGo()
     {
         var picker = new OpenFileDialog { Title = "Select go.exe", Filter = "Go SDK (go.exe)|go.exe", CheckFileExists = true };
         if (picker.ShowDialog(this) != true) return;

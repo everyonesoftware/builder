@@ -13,57 +13,42 @@ namespace Builder.Windows;
 public partial class MainWindow
 {
     private readonly Dictionary<string, GoLanguageServer> goServers = new(StringComparer.Ordinal);
+    private readonly object goLaunchPolicyLock = new();
     private readonly Dictionary<string, GoSnapshot> goSnapshots = new(StringComparer.Ordinal);
-    private string goDisabledFile = "";
     private string goExecutableFile = "";
     private string? configuredGoExecutable;
-    private string? workspaceGoError;
+    private GoWorkspaceProblem? workspaceGoError;
+    private sealed record GoWorkspaceProblem(string Message, GoWorkspaceAction Action = GoWorkspaceAction.None);
+    private enum GoWorkspaceAction { None, SetUp, Retry }
     private readonly DispatcherTimer workspaceGoApprovalMonitor = new() { Interval = TimeSpan.FromSeconds(1) };
-    private bool goEnabled;
+    private bool goEnabled => ExtensionEnabled(WorkspaceLanguage.Go);
     private int goVersion;
     private sealed record GoSnapshot(GoLanguageServer Server, TextDocument Document, int Version);
-    private sealed record GoApproval(string Root, MsBuildLocalFile.Identity Identity);
+    private sealed record GoApproval(string Root, MsBuildLocalFile.Identity Identity, bool Always);
     internal Func<string?, (string? Go, string? Gopls)> DiscoverGoTools { get; set; } = GoToolchain.Discover;
 
     private static bool IsGo(string path) => Path.GetExtension(path).Equals(".go", StringComparison.OrdinalIgnoreCase);
 
     private void InitializeGo(string settingsDirectory)
     {
-        goDisabledFile = Path.Combine(settingsDirectory, "go-extension.disabled");
         goExecutableFile = Path.Combine(settingsDirectory, "go-executable.txt");
         try
         {
             if (File.Exists(goExecutableFile)) configuredGoExecutable = File.ReadAllText(goExecutableFile).Trim();
         }
         catch (Exception error) when (IsFileError(error)) { }
-        goEnabled = !File.Exists(goDisabledFile);
-        GoExtensionEnabled.IsChecked = goEnabled;
-        GoSetupButton.IsEnabled = goEnabled;
-        GoExtensionEnabled.Checked += ToggleGo;
-        GoExtensionEnabled.Unchecked += ToggleGo;
         workspaceGoApprovalMonitor.Tick += (_, _) => ReconcileWorkspaceGoApproval();
     }
 
-    private void ToggleGo(object sender, RoutedEventArgs e)
+    private void ApplyGoMode()
     {
-        var enabled = GoExtensionEnabled.IsChecked == true;
-        if (enabled == goEnabled) return;
-        try { StoreExtensionSetting(goDisabledFile, enabled); }
-        catch (Exception error) when (IsFileError(error))
-        {
-            GoExtensionEnabled.IsChecked = goEnabled;
-            ExtensionSettingsError.Text = "Couldn’t save the Go extension setting.";
-            return;
-        }
-        goEnabled = enabled;
-        GoSetupButton.IsEnabled = enabled;
-        ExtensionSettingsError.Text = "";
-        if (!enabled) StopGo();
+        if (!goEnabled) StopGo();
         else if (appliedWorkspaceExtensionRoot is { } root)
         {
-            var states = workspaceExtensionStates[root];
-            var approved = HasWorkspaceExtensionApproval(root, WorkspaceLanguage.Go);
-            if (approved || states.ContainsKey(WorkspaceLanguage.Go)) states[WorkspaceLanguage.Go] = approved;
+            workspaceGoApproval = null;
+            workspaceGoError = null;
+            StopGoWorkspace(root);
+            LoadWorkspaceExtensionApprovals(root);
             RestoreWorkspaceGo();
         }
         RefreshGoDocuments();
@@ -94,12 +79,21 @@ public partial class MainWindow
         return module ?? containing;
     }
 
+    private void OpenGoExtensionActions(object sender, RoutedEventArgs e)
+    {
+        var menu = GoExtensionActions.ContextMenu;
+        menu.PlacementTarget = GoExtensionActions;
+        menu.IsOpen = true;
+    }
+
     private void ShowGoSetup(object sender, RoutedEventArgs e)
     {
-        if (!goEnabled) return;
         var setup = CreateGoSetupDialog();
         setup.Owner = this;
-        setup.ShowDialog();
+        if (sender == GoExistingMenuItem)
+            setup.Loaded += (_, _) => setup.Dispatcher.InvokeAsync(setup.ChooseExistingGo, DispatcherPriority.Input);
+        try { setup.ShowDialog(); }
+        finally { GoExtensionActions.Focus(); }
     }
 
     internal GoSetupDialog CreateGoSetupDialog() => new(configuredGoExecutable, GoToolsReady, DiscoverGoTools);
@@ -117,19 +111,18 @@ public partial class MainWindow
             }
             catch (Exception error) when (IsFileError(error))
             {
-                GoToolsStatus.Text = "Couldn’t save the Go executable location.";
+                ExtensionSettingsError.Text = "Couldn’t save the Go executable location.";
+                AnnounceWorkspaceExtensionUpdate(ExtensionSettingsError);
                 return;
             }
             // Retire processes using the old SDK without revoking the folder's approval.
             StopGoSessions();
         }
-        GoToolsStatus.Text = "Go SDK and gopls detected";
         string? startedWorkspace = null;
         if (goEnabled && workspaceGoApproval is { } approval && !goServers.ContainsKey(approval.Root))
         {
             StartApprovedWorkspaceGo(approval, go, gopls);
             if (goServers.ContainsKey(approval.Root)) startedWorkspace = approval.Root;
-            else GoToolsStatus.Text = workspaceGoError ?? "Couldn’t start gopls.";
         }
         if (sdkChanged || startedWorkspace is not null) RefreshGoDocuments(sdkChanged ? null : startedWorkspace);
     }
@@ -137,7 +130,14 @@ public partial class MainWindow
     private void RequestGoForFile(string file)
     {
         if (!goEnabled) return;
-        if (ExtensionFolderFor(file) is not null || DiscoverGoTools(configuredGoExecutable) is not ({ } go, { } gopls))
+        if (ExtensionFolderFor(file) is { } folder)
+        {
+            if (workspaceGoApproval?.Root != folder) return;
+            if (workspaceGoError?.Action == GoWorkspaceAction.Retry) RetryWorkspaceGoSession();
+            else if (workspaceGoError?.Action == GoWorkspaceAction.SetUp) OpenToolTab(ExtensionsTab);
+            return;
+        }
+        if (DiscoverGoTools(configuredGoExecutable) is not ({ } go, { } gopls))
         {
             OpenToolTab(ExtensionsTab);
             return;
@@ -150,6 +150,14 @@ public partial class MainWindow
             StartGoWorkspace(workspace, go, gopls);
     }
 
+    private void RetryWorkspaceGoSession()
+    {
+        if (workspaceGoError?.Action != GoWorkspaceAction.Retry || workspaceGoApproval is not { } approval ||
+            goServers.ContainsKey(approval.Root) || !VerifyWorkspaceGoApproval(approval)) return;
+        DiscoverAndStartWorkspaceGo(approval);
+        RefreshGoDocuments(approval.Root);
+    }
+
     private void StartApprovedWorkspaceGo(GoApproval approval, string go, string gopls)
     {
         if (!VerifyWorkspaceGoApproval(approval)) return;
@@ -157,7 +165,9 @@ public partial class MainWindow
         {
             var grant = WorkspaceExtensionApprovalPath(approval.Identity, WorkspaceLanguage.Go);
             var server = RegisterGoWorkspace(approval.Root, go, gopls, approval.Identity,
-                () => HasWorkspaceExtensionApproval(approval.Root, grant));
+                () => ReferenceEquals(workspaceGoApproval, approval) && (approval.Always
+                    ? ModeFor(WorkspaceLanguage.Go) == ExtensionMode.AlwaysEnabled
+                    : ModeFor(WorkspaceLanguage.Go) == ExtensionMode.FolderApproval && HasWorkspaceExtensionApproval(approval.Root, grant)));
             SetWorkspaceGoError(null);
             _ = WatchApprovedWorkspaceGoAsync(approval.Root, server);
         }
@@ -171,15 +181,17 @@ public partial class MainWindow
     {
         if (approval.Root != appliedWorkspaceExtensionRoot || workspaceFolder != appliedWorkspaceExtensionFolder) return false;
         var saved = HasWorkspaceExtensionApproval(approval.Root, WorkspaceLanguage.Go);
-        if (saved && MsBuildLocalFile.DirectoryIdentity(approval.Root) == approval.Identity) return true;
+        var authorized = approval.Always ? ModeFor(WorkspaceLanguage.Go) == ExtensionMode.AlwaysEnabled
+            : ModeFor(WorkspaceLanguage.Go) == ExtensionMode.FolderApproval && saved;
+        if (authorized && MsBuildLocalFile.DirectoryIdentity(approval.Root) == approval.Identity) return true;
         workspaceGoApproval = null;
         StopGoWorkspace(approval.Root);
-        if (!saved)
+        if (!authorized)
         {
             workspaceGoError = null;
-            UpdateWorkspaceGoApproval(approval.Root, false);
+            UpdateWorkspaceGoApproval(approval.Root, saved);
         }
-        else SetWorkspaceGoError("This folder changed. Reopen it before starting Go.");
+        else SetWorkspaceGoError(new("This folder changed. Reopen it before starting Go."));
         RefreshGoDocuments(approval.Root);
         return false;
     }
@@ -216,31 +228,42 @@ public partial class MainWindow
     {
         StopGoWorkspace(workspace);
         if (workspaceGoApproval?.Root == workspace)
-            SetWorkspaceGoError("The Go language server stopped. Check your Go tools, or turn the switch off and back on to retry.");
+            SetWorkspaceGoError(new("The Go language server stopped. Retry to start it again.", GoWorkspaceAction.Retry));
         RefreshGoDocuments(workspace);
     }
 
     private void RestoreWorkspaceGo()
     {
-        if (!goEnabled || appliedWorkspaceExtensionRoot is not { } root || workspaceFolder != appliedWorkspaceExtensionFolder ||
-            appliedWorkspaceExtensionIdentity is not { } identity || !workspaceExtensionStates[root].GetValueOrDefault(WorkspaceLanguage.Go)) return;
-        var approval = new GoApproval(root, identity);
+        if (!goEnabled || workspaceGoApproval is not null || appliedWorkspaceExtensionRoot is not { } root ||
+            appliedWorkspaceExtensionFolder is null || workspaceFolder != appliedWorkspaceExtensionFolder ||
+            appliedWorkspaceExtensionIdentity is not { } identity) return;
+        var always = ModeFor(WorkspaceLanguage.Go) == ExtensionMode.AlwaysEnabled;
+        if (always ? !workspaceExtensionMatches.ContainsKey(WorkspaceLanguage.Go) &&
+            !fileTabs.Keys.Any(path => IsGo(path) && IsInExtensionFolder(root, path) && IsLocalExtensionDirectory(Path.GetDirectoryName(path)!))
+            : !workspaceExtensionStates[root].GetValueOrDefault(WorkspaceLanguage.Go)) return;
+        if (MsBuildLocalFile.DirectoryIdentity(root) != identity) return;
+        var approval = new GoApproval(root, identity, always);
         workspaceGoApproval = approval;
+        DiscoverAndStartWorkspaceGo(approval);
+    }
+
+    private void DiscoverAndStartWorkspaceGo(GoApproval approval)
+    {
         try
         {
             if (DiscoverGoTools(configuredGoExecutable) is ({ } go, { } gopls))
                 StartApprovedWorkspaceGo(approval, go, gopls);
-            else SetWorkspaceGoError("Go is enabled for this folder. Use Set Up Go in View → Extensions to install the missing tools. Analysis starts when they’re ready.");
+            else SetWorkspaceGoError(new("Open the Go row’s menu in View → Extensions to set up the missing tools.", GoWorkspaceAction.SetUp));
         }
         catch (Exception error) when (GoError(error))
         {
-            GoWorkspaceExited(root);
+            GoWorkspaceExited(approval.Root);
         }
     }
 
-    private void SetWorkspaceGoError(string? message)
+    private void SetWorkspaceGoError(GoWorkspaceProblem? error)
     {
-        workspaceGoError = message;
+        workspaceGoError = error;
         if (WorkspaceExtensionFlyoutOpen) RenderWorkspaceExtensionError();
     }
 
@@ -262,7 +285,7 @@ public partial class MainWindow
         MsBuildLocalFile.Identity? approvedIdentity = null, Func<bool>? isApproved = null)
     {
         var server = new GoLanguageServer(go, gopls, workspace, approvedSessionOnly: approvedIdentity is not null,
-            approvedIdentity: approvedIdentity, isApproved: isApproved);
+            approvedIdentity: approvedIdentity, isApproved: isApproved ?? (() => goEnabled), approvalLock: goLaunchPolicyLock);
         server.Diagnostics += (path, version, issues) => _ = Dispatcher.InvokeAsync(() =>
         {
             if (goSnapshots.TryGetValue(path, out var snapshot) && snapshot.Server == server && snapshot.Version == version &&
@@ -277,14 +300,34 @@ public partial class MainWindow
     private async void AnalyzeGo(string path, TabItem tab, FileDocumentView view)
     {
         if (!IsGo(path) || !goEnabled || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
-        if (ExtensionFolderFor(path) is { } folder &&
-            (workspaceGoApproval?.Root != folder ||
-             !WorkspaceAllows(WorkspaceLanguage.Go, path) || !IsLocalExtensionDirectory(Path.GetDirectoryName(path)!))) return;
+        var folder = ExtensionFolderFor(path);
+        if (folder is not null)
+        {
+            if (folder != appliedWorkspaceExtensionRoot || appliedWorkspaceExtensionFolder is null || workspaceFolder != appliedWorkspaceExtensionFolder ||
+                !WorkspaceAllows(WorkspaceLanguage.Go, path) ||
+                !IsLocalExtensionDirectory(Path.GetDirectoryName(path)!)) return;
+            if (workspaceGoApproval is null && ModeFor(WorkspaceLanguage.Go) == ExtensionMode.AlwaysEnabled) RestoreWorkspaceGo();
+            if (workspaceGoApproval?.Root != folder)
+            {
+                if (workspaceGoError is { Action: GoWorkspaceAction.None } problem) view.ShowSyntax(null, problem.Message);
+                return;
+            }
+        }
         var oversized = document.Text.Length > TreeSitterSyntax.MaxSourceLength;
         if (oversized) CloseGoFile(path);
         if (!goServers.TryGetValue(GoWorkspaceFor(path), out var server))
         {
-            view.SetGoSetup(ExtensionFolderFor(path) is null ? "Go · Enable or set up…" : "Go · Set up…");
+            if (folder is null) view.SetGoSetup("Go · Enable or set up…");
+            else if (workspaceGoError is { } problem)
+            {
+                view.ShowSyntax(null, problem.Message);
+                view.SetGoSetup(problem.Action switch
+                {
+                    GoWorkspaceAction.Retry => "Go · Retry",
+                    GoWorkspaceAction.SetUp => "Go · Set up…",
+                    _ => null
+                });
+            }
             return;
         }
         if (oversized)

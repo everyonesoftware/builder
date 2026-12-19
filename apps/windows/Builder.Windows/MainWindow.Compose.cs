@@ -7,42 +7,7 @@ namespace Builder.Windows;
 
 public partial class MainWindow
 {
-    private string composeDisabledFile = "";
-    private bool composeEnabled;
-
-    private void InitializeCompose(string settingsDirectory)
-    {
-        composeDisabledFile = Path.Combine(settingsDirectory, "compose-extension.disabled");
-        composeEnabled = !File.Exists(composeDisabledFile);
-        ComposeExtensionEnabled.IsChecked = composeEnabled;
-        ComposeExtensionEnabled.Checked += ChangeComposeExtension;
-        ComposeExtensionEnabled.Unchecked += ChangeComposeExtension;
-    }
-
-    private void ChangeComposeExtension(object sender, RoutedEventArgs e)
-    {
-        var enable = ComposeExtensionEnabled.IsChecked == true;
-        if (enable == composeEnabled) return;
-        try { StoreExtensionSetting(composeDisabledFile, enable); }
-        catch (Exception error) when (IsFileError(error))
-        {
-            ComposeExtensionEnabled.IsChecked = composeEnabled;
-            ExtensionSettingsError.Text = "Couldn’t save the Docker Compose extension setting.";
-            return;
-        }
-        composeEnabled = enable;
-        ExtensionSettingsError.Text = "";
-        foreach (var (path, tab) in fileTabs)
-        {
-            if (!ComposeAnalysis.Supports(path) || tab.Content is not FileDocumentView view) continue;
-            if (enable) AnalyzeCompose(path, tab, view);
-            else
-            {
-                CancelAnalysis(tab);
-                view.ShowCompose(null);
-            }
-        }
-    }
+    private bool composeEnabled => ExtensionEnabled(WorkspaceLanguage.Compose);
 
     private async void AnalyzeCompose(string path, TabItem tab, FileDocumentView view)
     {

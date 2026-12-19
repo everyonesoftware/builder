@@ -43,15 +43,11 @@ public partial class MainWindow : Window
         this.readDocumentAsync = readDocumentAsync ?? ((path, token) => Task.Run(() => TextDocument.Open(path, token), token));
         InitializeComponent();
         OpenFileItem.CommandTarget = OpenFolderItem.CommandTarget = this;
-        InitializeExtensions(settingsDirectory);
-        InitializeMarkdown(settingsDirectory);
-        InitializeMsBuild(settingsDirectory);
-        InitializeCSharp(settingsDirectory);
-        InitializePowerShell(settingsDirectory);
-        InitializeStandaloneSyntax(settingsDirectory);
+        InitializeMarkdown();
+        InitializePowerShell();
         InitializeGo(settingsDirectory);
-        InitializeCompose(settingsDirectory);
         InitializeWorkspaceExtensions(settingsDirectory);
+        InitializeExtensionModes(settingsDirectory);
         InitializeRecentItems(settingsDirectory);
         sessionPath = Path.Combine(settingsDirectory, "workspace.json");
         DocumentTabs.Items.Clear();
@@ -118,6 +114,7 @@ public partial class MainWindow : Window
     {
         if (e.Source != DocumentTabs) return;
         var tab = DocumentTabs.SelectedItem as TabItem;
+        if (tab != ExtensionsTab) ExtensionModeHelpPopup.IsOpen = false;
         if (tab?.Content is FileDocumentView) lastFileTab = tab;
         SetValue(ShowNewTerminalButtonPropertyKey, tab?.Content is WorkspaceSearchView or TerminalSessionView);
         RefreshCSharpProjectCommands();

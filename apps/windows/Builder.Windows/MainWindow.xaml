@@ -439,195 +439,295 @@
                 </TabControl.Template>
                 <TabItem x:Name="ExtensionsTab" Header="Extensions" HeaderTemplate="{StaticResource DocumentTabHeader}"
                          AutomationProperties.Name="Extensions">
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <StackPanel Margin="26,23,20,20" MaxWidth="840">
-                            <TextBlock Text="Extensions" FontSize="28" FontWeight="SemiBold"
-                                       AutomationProperties.HeadingLevel="Level1"/>
-                            <TextBlock Text="Manage the tools Builder uses to understand your files." FontSize="13"
-                                       TextWrapping="Wrap" Margin="0,4,0,19"/>
-                            <Border BorderThickness="1" CornerRadius="6" Padding="9,12,13,12"
-                                    Background="{DynamicResource ControlFillColorDefaultBrush}"
-                                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
-                                <DockPanel>
-                                    <CheckBox DockPanel.Dock="Left" x:Name="JsonExtensionEnabled" IsChecked="True"
-                                              Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
-                                              AutomationProperties.Name="Enable JSON extension"
-                                              AutomationProperties.AutomationId="JsonExtensionEnabled"/>
-                                    <Image DockPanel.Dock="Left" x:Name="JsonExtensionIcon" Style="{StaticResource ExtensionIcon}"
+                    <ScrollViewer x:Name="ExtensionsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="ExtensionsPage" Margin="9,20,9,20" MaxWidth="840">
+                            <StackPanel.Resources>
+                                <Style x:Key="ExtensionModeRow" TargetType="Border">
+                                    <Setter Property="Height" Value="58"/>
+                                    <Setter Property="Padding" Value="7,0"/>
+                                    <Setter Property="Margin" Value="0,0,0,6"/>
+                                    <Setter Property="CornerRadius" Value="6"/>
+                                    <Setter Property="BorderThickness" Value="1"/>
+                                    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+                                    <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}"/>
+                                </Style>
+                                <Style x:Key="ExtensionModeAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                    <Setter Property="Width" Value="30"/><Setter Property="Height" Value="30"/>
+                                    <Setter Property="MinWidth" Value="0"/><Setter Property="Padding" Value="0"/>
+                                    <Setter Property="HorizontalAlignment" Value="Right"/><Setter Property="VerticalAlignment" Value="Center"/>
+                                    <Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/>
+                                </Style>
+                            </StackPanel.Resources>
+                            <TextBlock Text="Extensions" FontSize="28" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level1"/>
+                            <TextBlock Text="Choose when Builder uses extensions to understand your files." FontSize="13"
+                                       TextWrapping="Wrap" Margin="0,4,0,14"/>
+                            <Border Style="{StaticResource ExtensionModeRow}" Height="66" Margin="0,0,0,10"
+                                    Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                                        <TextBlock Text="Set all extensions" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock x:Name="ExtensionModeSummary" FontSize="11" TextTrimming="CharacterEllipsis"
+                                                   AutomationProperties.LiveSetting="Polite" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                        <Button x:Name="UndoExtensionModes" Content="Undo" Padding="0" FontSize="11" HorizontalAlignment="Left"
+                                                Background="Transparent" BorderBrush="Transparent" MinHeight="0"
+                                                MinWidth="0" Visibility="Collapsed" Click="UndoExtensionModeChange" AutomationProperties.Name="Undo bulk mode change"/>
+                                    </StackPanel>
+                                    <ComboBox Grid.Column="1" x:Name="ExtensionModeMaster" AutomationProperties.Name="Set all extensions"
+                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="ExtensionModeMixed" Grid.Column="1" Text="Mixed" Margin="10,0,30,0"
+                                               VerticalAlignment="Center" IsHitTestVisible="False"/>
+                                    <Button x:Name="ExtensionModeHelp" Grid.Column="2" Style="{StaticResource ExtensionModeAction}"
+                                            Click="ToggleExtensionModeHelp" AutomationProperties.Name="What do the extension modes mean?">
+                                        <Path Width="15" Height="15" Stretch="Uniform" IsHitTestVisible="False"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                              Data="M8,1 A7,7 0 1 1 8,15 A7,7 0 1 1 8,1 M8,7 L8,12 M8,4 L8,5"/>
+                                    </Button>
+                                    <Popup x:Name="ExtensionModeHelpPopup" PlacementTarget="{Binding ElementName=ExtensionModeHelp}"
+                                           Placement="Custom" AllowsTransparency="True" StaysOpen="True" Opened="ExtensionModeHelpOpened" Closed="ExtensionModeHelpClosed">
+                                        <Border x:Name="ExtensionModeHelpCard" Width="320" BorderThickness="1" CornerRadius="6" Padding="12"
+                                                Background="{DynamicResource SolidBackgroundFillColorBaseBrush}"
+                                                BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                                            <TextBlock x:Name="ExtensionModeDefinitions" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite">
+                                                <Bold>Disabled:</Bold><Run Text=" never active."/><LineBreak/>
+                                                <Bold>Folder approval:</Bold><Run Text=" turn it on in Folder extensions."/><LineBreak/>
+                                                <Bold>Always enabled:</Bold><Run Text=" active for matching files without folder approval."/>
+                                            </TextBlock>
+                                        </Border>
+                                    </Popup>
+                                </Grid>
+                            </Border>
+                            <TextBlock x:Name="ExtensionSettingsError" TextWrapping="Wrap" Margin="7,0,7,8"
+                                       AutomationProperties.LiveSetting="Polite">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Style.Triggers>
+                                            <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <Border x:Name="JsonExtensionRow" Style="{StaticResource ExtensionModeRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
+
+                                    <DockPanel Margin="0,0,8,0" Grid.Column="0" VerticalAlignment="Center">
+                                        <Image DockPanel.Dock="Left" x:Name="JsonExtensionIcon" Style="{StaticResource ExtensionIcon}"
                                            Source="{StaticResource JsonBracePair}"/>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <WrapPanel>
-                                            <TextBlock x:Name="JsonExtensionName" Text="JSON" FontSize="16" FontWeight="SemiBold"
-                                                       VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
-                                            <Border Background="{DynamicResource ControlFillColorSecondaryBrush}"
-                                                    CornerRadius="4" Padding="5,2" Margin="6,0,0,0" VerticalAlignment="Center">
-                                                <TextBlock x:Name="JsonExtensionBadge" Text="Built in" FontSize="11" FontWeight="SemiBold"/>
-                                            </Border>
-                                        </WrapPanel>
-                                        <TextBlock FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0">Highlights JSON syntax and reports errors with their line and column. <Run FontFamily="Cascadia Mono, Consolas">.json</Run></TextBlock>
-                                    </StackPanel>
-                                </DockPanel>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <WrapPanel ClipToBounds="True">
+                                                <TextBlock x:Name="JsonExtensionName" Text="JSON" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                           MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
+                                                           AutomationProperties.HeadingLevel="Level2"/>
+                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
+                                                        Margin="6,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock x:Name="JsonExtensionBadge" Text="Built in" FontSize="11"/>
+                                                </Border>
+                                            </WrapPanel>
+                                            <TextBlock Text="Syntax highlighting and line-by-line diagnostics." TextTrimming="CharacterEllipsis" ToolTip="Syntax highlighting and line-by-line diagnostics."
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <ComboBox Grid.Column="1" x:Name="JsonExtensionMode" AutomationProperties.Name="JSON mode"
+                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                </Grid>
                             </Border>
-                            <Border BorderThickness="1" CornerRadius="6" Padding="9,12,13,12" Margin="0,7,0,0"
-                                    Background="{DynamicResource ControlFillColorDefaultBrush}"
-                                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
-                                <DockPanel>
-                                    <CheckBox DockPanel.Dock="Left" x:Name="MarkdownExtensionEnabled" IsChecked="True"
-                                              Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
-                                              AutomationProperties.Name="Enable Markdown extension" AutomationProperties.AutomationId="MarkdownExtensionEnabled"/>
-                                    <Path DockPanel.Dock="Left" x:Name="MarkdownIconGeometry" Width="36" Height="36" Margin="0,0,12,0"
+                            <Border x:Name="MarkdownExtensionRow" Style="{StaticResource ExtensionModeRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
+
+                                    <DockPanel Margin="0,0,8,0" Grid.Column="0" VerticalAlignment="Center">
+                                        <Path DockPanel.Dock="Left" x:Name="MarkdownIconGeometry" Width="36" Height="36" Margin="0,0,12,0"
                                           VerticalAlignment="Center" Stretch="Uniform" Fill="{DynamicResource TextFillColorPrimaryBrush}"/>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <WrapPanel>
-                                            <TextBlock Text="Markdown" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                       AutomationProperties.HeadingLevel="Level2"/>
-                                            <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,2"
-                                                    Margin="6,0,0,0" VerticalAlignment="Center">
-                                                <TextBlock Text="Built in" FontSize="11" FontWeight="SemiBold"/>
-                                            </Border>
-                                        </WrapPanel>
-                                        <TextBlock FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0">Highlights Markdown, flags likely formatting mistakes, and adds a GitHub-style preview. <Run FontFamily="Cascadia Mono, Consolas">.md .markdown</Run></TextBlock>
-                                    </StackPanel>
-                                </DockPanel>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <WrapPanel ClipToBounds="True">
+                                                <TextBlock Text="Markdown" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                           MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
+                                                           AutomationProperties.HeadingLevel="Level2"/>
+                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
+                                                        Margin="6,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="Built in" FontSize="11"/>
+                                                </Border>
+                                            </WrapPanel>
+                                            <TextBlock Text="Highlighting, formatting hints, and a GitHub-style preview." TextTrimming="CharacterEllipsis" ToolTip="Highlighting, formatting hints, and a GitHub-style preview."
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <ComboBox Grid.Column="1" x:Name="MarkdownExtensionMode" AutomationProperties.Name="Markdown mode"
+                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                </Grid>
                             </Border>
-                            <Border BorderThickness="1" CornerRadius="6" Padding="9,12,13,12" Margin="0,7,0,0"
-                                    Background="{DynamicResource ControlFillColorDefaultBrush}"
-                                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
-                                <DockPanel>
-                                    <CheckBox DockPanel.Dock="Left" x:Name="MsBuildExtensionEnabled" IsChecked="True"
-                                              Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
-                                              AutomationProperties.Name="Enable MSBuild extension" AutomationProperties.AutomationId="MsBuildExtensionEnabled"/>
-                                    <Image DockPanel.Dock="Left" x:Name="MsBuildExtensionIcon" Style="{StaticResource ExtensionIcon}"
+                            <Border x:Name="MsBuildExtensionRow" Style="{StaticResource ExtensionModeRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
+
+                                    <DockPanel Margin="0,0,8,0" Grid.Column="0" VerticalAlignment="Center">
+                                        <Image DockPanel.Dock="Left" x:Name="MsBuildExtensionIcon" Style="{StaticResource ExtensionIcon}"
                                            Source="{StaticResource MsBuildArtwork}"/>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <WrapPanel>
-                                            <TextBlock Text="MSBuild" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                       AutomationProperties.HeadingLevel="Level2"/>
-                                            <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,2"
-                                                    Margin="6,0,0,0" VerticalAlignment="Center">
-                                                <TextBlock Text="Built in" FontSize="11" FontWeight="SemiBold"/>
-                                            </Border>
-                                        </WrapPanel>
-                                        <TextBlock FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0">Highlights MSBuild project files and shows Microsoft Learn documentation when you hover over an element.</TextBlock>
-                                    </StackPanel>
-                                </DockPanel>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <WrapPanel ClipToBounds="True">
+                                                <TextBlock Text="MSBuild" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                           MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
+                                                           AutomationProperties.HeadingLevel="Level2"/>
+                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
+                                                        Margin="6,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="Built in" FontSize="11"/>
+                                                </Border>
+                                            </WrapPanel>
+                                            <TextBlock Text="Project-file highlighting and documentation on hover." TextTrimming="CharacterEllipsis" ToolTip="Project-file highlighting and documentation on hover."
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <ComboBox Grid.Column="1" x:Name="MsBuildExtensionMode" AutomationProperties.Name="MSBuild mode"
+                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                </Grid>
                             </Border>
-                            <Border BorderThickness="1" CornerRadius="6" Padding="9,12,13,12" Margin="0,7,0,0"
-                                    Background="{DynamicResource ControlFillColorDefaultBrush}"
-                                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
-                                <DockPanel>
-                                    <CheckBox DockPanel.Dock="Left" x:Name="CSharpExtensionEnabled" IsChecked="True"
-                                              Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
-                                              AutomationProperties.Name="Enable C#/.NET extension" AutomationProperties.AutomationId="CSharpExtensionEnabled"/>
-                                    <Image DockPanel.Dock="Left" x:Name="CSharpExtensionIcon" Style="{StaticResource ExtensionIcon}"
+                            <Border x:Name="CSharpExtensionRow" Style="{StaticResource ExtensionModeRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
+
+                                    <DockPanel Margin="0,0,8,0" Grid.Column="0" VerticalAlignment="Center">
+                                        <Image DockPanel.Dock="Left" x:Name="CSharpExtensionIcon" Style="{StaticResource ExtensionIcon}"
                                            Source="{StaticResource CSharpArtwork}"/>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <WrapPanel>
-                                            <TextBlock Text="C#/.NET" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                       AutomationProperties.HeadingLevel="Level2"/>
-                                            <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,2"
-                                                    Margin="6,0,0,0" VerticalAlignment="Center">
-                                                <TextBlock Text="Built in" FontSize="11" FontWeight="SemiBold"/>
-                                            </Border>
-                                        </WrapPanel>
-                                        <TextBlock FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0">Highlights C# and underlines syntax issues without loading or building a project. <Run FontFamily="Cascadia Mono, Consolas">.cs</Run></TextBlock>
-                                    </StackPanel>
-                                </DockPanel>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <WrapPanel ClipToBounds="True">
+                                                <TextBlock Text="C#/.NET" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                           MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
+                                                           AutomationProperties.HeadingLevel="Level2"/>
+                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
+                                                        Margin="6,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="Built in" FontSize="11"/>
+                                                </Border>
+                                            </WrapPanel>
+                                            <TextBlock Text="Syntax highlighting and diagnostics without building a project." TextTrimming="CharacterEllipsis" ToolTip="Syntax highlighting and diagnostics without building a project."
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <ComboBox Grid.Column="1" x:Name="CSharpExtensionMode" AutomationProperties.Name="C#/.NET mode"
+                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                </Grid>
                             </Border>
-                            <Border BorderThickness="1" CornerRadius="6" Padding="9,12,13,12" Margin="0,7,0,0"
-                                    Background="{DynamicResource ControlFillColorDefaultBrush}"
-                                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
-                                <DockPanel>
-                                    <CheckBox DockPanel.Dock="Left" x:Name="PowerShellExtensionEnabled" IsChecked="True"
-                                              Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
-                                              AutomationProperties.Name="Enable PowerShell extension" AutomationProperties.AutomationId="PowerShellExtensionEnabled"/>
-                                    <Image DockPanel.Dock="Left" x:Name="PowerShellExtensionIcon" Style="{StaticResource ExtensionIcon}"
+                            <Border x:Name="PowerShellExtensionRow" Style="{StaticResource ExtensionModeRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
+
+                                    <DockPanel Margin="0,0,8,0" Grid.Column="0" VerticalAlignment="Center">
+                                        <Image DockPanel.Dock="Left" x:Name="PowerShellExtensionIcon" Style="{StaticResource ExtensionIcon}"
                                            Source="{StaticResource PowerShellArtwork}"/>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <WrapPanel>
-                                            <TextBlock Text="PowerShell" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                       AutomationProperties.HeadingLevel="Level2"/>
-                                            <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,2"
-                                                    Margin="6,0,0,0" VerticalAlignment="Center">
-                                                <TextBlock Text="Built in" FontSize="11" FontWeight="SemiBold"/>
-                                            </Border>
-                                        </WrapPanel>
-                                        <TextBlock FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0">Highlights PowerShell, underlines syntax issues, and finds same-file functions without running scripts. <Run FontFamily="Cascadia Mono, Consolas">.ps1 .psm1 .psd1</Run></TextBlock>
-                                    </StackPanel>
-                                </DockPanel>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <WrapPanel ClipToBounds="True">
+                                                <TextBlock Text="PowerShell" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                           MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
+                                                           AutomationProperties.HeadingLevel="Level2"/>
+                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
+                                                        Margin="6,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="Built in" FontSize="11"/>
+                                                </Border>
+                                            </WrapPanel>
+                                            <TextBlock Text="Syntax diagnostics and same-file navigation without running scripts." TextTrimming="CharacterEllipsis" ToolTip="Syntax diagnostics and same-file navigation without running scripts."
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <ComboBox Grid.Column="1" x:Name="PowerShellExtensionMode" AutomationProperties.Name="PowerShell mode"
+                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                </Grid>
                             </Border>
-                            <Border BorderThickness="1" CornerRadius="6" Padding="9,12,13,12" Margin="0,7,0,0"
-                                    Background="{DynamicResource ControlFillColorDefaultBrush}"
-                                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
-                                <DockPanel>
-                                    <CheckBox DockPanel.Dock="Left" x:Name="ComposeExtensionEnabled" IsChecked="True"
-                                              Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
-                                              AutomationProperties.Name="Enable Docker Compose extension" AutomationProperties.AutomationId="ComposeExtensionEnabled"/>
-                                    <Image DockPanel.Dock="Left" x:Name="ComposeExtensionIcon" Style="{StaticResource ExtensionIcon}"
+                            <Border x:Name="ComposeExtensionRow" Style="{StaticResource ExtensionModeRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
+
+                                    <DockPanel Margin="0,0,8,0" Grid.Column="0" VerticalAlignment="Center">
+                                        <Image DockPanel.Dock="Left" x:Name="ComposeExtensionIcon" Style="{StaticResource ExtensionIcon}"
                                            Source="{StaticResource ComposeArtwork}"/>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <WrapPanel>
-                                            <TextBlock Text="Docker Compose" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                       AutomationProperties.HeadingLevel="Level2"/>
-                                            <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,2"
-                                                    Margin="6,0,0,0" VerticalAlignment="Center">
-                                                <TextBlock Text="Built in" FontSize="11" FontWeight="SemiBold"/>
-                                            </Border>
-                                        </WrapPanel>
-                                        <TextBlock FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0">Highlights Compose YAML, underlines common mistakes, and explains fields on hover without running Docker.</TextBlock>
-                                    </StackPanel>
-                                </DockPanel>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <WrapPanel ClipToBounds="True">
+                                                <TextBlock Text="Docker Compose" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                           MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
+                                                           AutomationProperties.HeadingLevel="Level2"/>
+                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
+                                                        Margin="6,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="Built in" FontSize="11"/>
+                                                </Border>
+                                            </WrapPanel>
+                                            <TextBlock Text="Compose YAML diagnostics and field help without running Docker." TextTrimming="CharacterEllipsis" ToolTip="Compose YAML diagnostics and field help without running Docker."
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <ComboBox Grid.Column="1" x:Name="ComposeExtensionMode" AutomationProperties.Name="Docker Compose mode"
+                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                </Grid>
                             </Border>
-                            <Border BorderThickness="1" CornerRadius="6" Padding="9,12,13,12" Margin="0,7,0,0"
-                                    Background="{DynamicResource ControlFillColorDefaultBrush}"
-                                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
-                                <DockPanel>
-                                    <CheckBox DockPanel.Dock="Left" x:Name="WebScriptExtensionEnabled" IsChecked="True"
-                                              Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
-                                              AutomationProperties.Name="Enable TypeScript and JavaScript extension" AutomationProperties.AutomationId="WebScriptExtensionEnabled"/>
-                                    <Image DockPanel.Dock="Left" x:Name="WebScriptExtensionIcon" Style="{StaticResource ExtensionIcon}"
+                            <Border x:Name="WebScriptExtensionRow" Style="{StaticResource ExtensionModeRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
+
+                                    <DockPanel Margin="0,0,8,0" Grid.Column="0" VerticalAlignment="Center">
+                                        <Image DockPanel.Dock="Left" x:Name="WebScriptExtensionIcon" Style="{StaticResource ExtensionIcon}"
                                            Source="{StaticResource WebScriptArtwork}"/>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <WrapPanel>
-                                            <TextBlock Text="TypeScript / JavaScript" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                       AutomationProperties.HeadingLevel="Level2"/>
-                                            <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,2"
-                                                    Margin="6,0,0,0" VerticalAlignment="Center">
-                                                <TextBlock Text="Built in" FontSize="11" FontWeight="SemiBold"/>
-                                            </Border>
-                                        </WrapPanel>
-                                        <TextBlock FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0">Highlights TypeScript and JavaScript, including TSX and JSX, and underlines syntax issues without running code or loading a project.</TextBlock>
-                                    </StackPanel>
-                                </DockPanel>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <WrapPanel ClipToBounds="True">
+                                                <TextBlock Text="TypeScript / JavaScript" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                           MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
+                                                           AutomationProperties.HeadingLevel="Level2"/>
+                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
+                                                        Margin="6,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="Built in" FontSize="11"/>
+                                                </Border>
+                                            </WrapPanel>
+                                            <TextBlock Text="Syntax highlighting and diagnostics, including JSX and TSX." TextTrimming="CharacterEllipsis" ToolTip="Syntax highlighting and diagnostics, including JSX and TSX."
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <ComboBox Grid.Column="1" x:Name="WebScriptExtensionMode" AutomationProperties.Name="TypeScript / JavaScript mode"
+                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                </Grid>
                             </Border>
-                            <Border BorderThickness="1" CornerRadius="6" Padding="9,12,13,12" Margin="0,7,0,0"
-                                    Background="{DynamicResource ControlFillColorDefaultBrush}"
-                                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
-                                <DockPanel>
-                                    <CheckBox DockPanel.Dock="Left" x:Name="GoExtensionEnabled" IsChecked="True"
-                                              Style="{StaticResource ExtensionSwitch}" Margin="0,0,10,0"
-                                              AutomationProperties.Name="Enable Go extension" AutomationProperties.AutomationId="GoExtensionEnabled"/>
-                                    <Path DockPanel.Dock="Left" x:Name="GoExtensionIcon" Width="36" Height="36" Margin="0,0,12,0"
+                            <Border x:Name="GoExtensionRow" Style="{StaticResource ExtensionModeRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
+                                    <DockPanel Margin="0,0,8,0" Grid.Column="0" VerticalAlignment="Center">
+                                        <Path DockPanel.Dock="Left" x:Name="GoExtensionIcon" Width="36" Height="36" Margin="0,0,12,0"
                                           VerticalAlignment="Center" Stretch="Uniform" Data="{StaticResource WorkspaceGoMark}"
                                           Fill="{DynamicResource TextFillColorPrimaryBrush}"/>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <WrapPanel>
-                                            <TextBlock Text="Go" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                       AutomationProperties.HeadingLevel="Level2"/>
-                                            <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,2"
-                                                    Margin="6,0,0,0" VerticalAlignment="Center">
-                                                <TextBlock Text="Built in" FontSize="11" FontWeight="SemiBold"/>
-                                            </Border>
-                                        </WrapPanel>
-                                        <TextBlock FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0">Highlighting, diagnostics, and hover documentation from gopls.</TextBlock>
-                                        <WrapPanel Margin="0,8,0,0">
-                                            <Button x:Name="GoSetupButton" Content="Set Up Go" Click="ShowGoSetup" Padding="10,4"/>
-                                            <TextBlock x:Name="GoToolsStatus" VerticalAlignment="Center" Margin="10,0,0,0"/>
-                                        </WrapPanel>
-                                    </StackPanel>
-                                </DockPanel>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <WrapPanel ClipToBounds="True">
+                                                <TextBlock Text="Go" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                           MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
+                                                           AutomationProperties.HeadingLevel="Level2"/>
+                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
+                                                        Margin="6,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="Built in" FontSize="11"/>
+                                                </Border>
+                                            </WrapPanel>
+                                            <TextBlock Text="Highlighting, diagnostics, and hover documentation from gopls." TextTrimming="CharacterEllipsis" ToolTip="Highlighting, diagnostics, and hover documentation from gopls."
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <ComboBox Grid.Column="1" x:Name="GoExtensionMode" AutomationProperties.Name="Go mode"
+                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                    <Button x:Name="GoExtensionActions" Grid.Column="2" Style="{StaticResource ExtensionModeAction}"
+                                            ToolTip="More Go actions" AutomationProperties.Name="More Go actions" Click="OpenGoExtensionActions">
+                                        <Grid Width="18" Height="18" IsHitTestVisible="False">
+                                            <Path Data="M4,9 L4.1,9 M9,9 L9.1,9 M14,9 L14.1,9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        </Grid>
+                                        <Button.ContextMenu>
+                                            <ContextMenu Placement="Bottom">
+                                                <MenuItem x:Name="GoSetupMenuItem" Header="Set up Go…" Click="ShowGoSetup"/>
+                                                <MenuItem x:Name="GoExistingMenuItem" Header="Use existing Go…" Click="ShowGoSetup"/>
+                                            </ContextMenu>
+                                        </Button.ContextMenu>
+                                    </Button>
+                                </Grid>
                             </Border>
-                            <TextBlock x:Name="ExtensionSettingsError" TextWrapping="Wrap" Margin="0,6,0,0"/>
                         </StackPanel>
                     </ScrollViewer>
                 </TabItem>
@@ -745,7 +845,7 @@
                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                             <local:WorkspaceExtensionMasterSwitch x:Name="WorkspaceExtensionMaster" Style="{StaticResource ExtensionSwitch}"
                                    AutomationProperties.Name="All extensions" AutomationProperties.AutomationId="WorkspaceExtensionMaster"
-                                   ToolTip="Toggle all extensions" Margin="3,0,1,0" IsThreeState="True"/>
+                                   Margin="3,0,1,0" IsThreeState="True"/>
                         </StackPanel>
                         <TextBlock x:Name="WorkspaceExtensionTitle" Text="Folder extensions" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"
                                    AutomationProperties.HeadingLevel="Level1"/>
@@ -753,6 +853,8 @@
                 </Border>
                 <TextBlock x:Name="WorkspaceExtensionStatus" DockPanel.Dock="Top" TextWrapping="Wrap" FontSize="13"
                            AutomationProperties.LiveSetting="Polite" Margin="3,12,3,10" Visibility="Collapsed"/>
+                <Button x:Name="RetryWorkspaceGo" DockPanel.Dock="Bottom" Content="Retry Go" AutomationProperties.Name="Retry Go language server"
+                        Margin="3,0,3,6" Visibility="Collapsed" Click="RetryWorkspaceGoClick"/>
                 <TextBlock x:Name="WorkspaceExtensionError" DockPanel.Dock="Bottom" TextWrapping="Wrap" FontSize="12"
                            AutomationProperties.LiveSetting="Polite" Margin="3,6,3,4" Visibility="Collapsed"/>
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">

@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using Builder.Core;
 using Builder.Windows.Extensions;
@@ -22,6 +23,7 @@ public partial class FileDocumentView : UserControl
     internal void SetGoSetup(string? caption)
     {
         GoFileSetup.Content = caption;
+        AutomationProperties.SetName(GoFileSetup, caption ?? "");
         GoFileSetup.Visibility = caption is null ? Visibility.Collapsed : Visibility.Visible;
     }
     internal bool IsDirty => Document is { } current && SavedDocument is { } saved && current.Text != saved.Text;

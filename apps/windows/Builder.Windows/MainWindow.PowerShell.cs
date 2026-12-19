@@ -10,16 +10,10 @@ namespace Builder.Windows;
 
 public partial class MainWindow
 {
-    private string powerShellDisabledFile = "";
-    private bool powerShellEnabled;
+    private bool powerShellEnabled => ExtensionEnabled(WorkspaceLanguage.PowerShell);
 
-    private void InitializePowerShell(string settingsDirectory)
+    private void InitializePowerShell()
     {
-        powerShellDisabledFile = Path.Combine(settingsDirectory, "powershell-extension.disabled");
-        powerShellEnabled = !File.Exists(powerShellDisabledFile);
-        PowerShellExtensionEnabled.IsChecked = powerShellEnabled;
-        PowerShellExtensionEnabled.Checked += ChangePowerShellExtension;
-        PowerShellExtensionEnabled.Unchecked += ChangePowerShellExtension;
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key != Key.F12 || Keyboard.Modifiers != ModifierKeys.None || SelectedPowerShellView() is null) return;
@@ -47,32 +41,6 @@ public partial class MainWindow
             view.Viewport.PlaceCaret(definition.Destination);
             view.Viewport.Focus();
             return;
-        }
-    }
-
-    private void ChangePowerShellExtension(object sender, RoutedEventArgs e)
-    {
-        var enable = PowerShellExtensionEnabled.IsChecked == true;
-        if (enable == powerShellEnabled) return;
-        try { StoreExtensionSetting(powerShellDisabledFile, enable); }
-        catch (Exception error) when (IsFileError(error))
-        {
-            PowerShellExtensionEnabled.IsChecked = powerShellEnabled;
-            ExtensionSettingsError.Text = "Couldn’t save the PowerShell extension setting.";
-            return;
-        }
-        powerShellEnabled = enable;
-        RefreshPowerShellCommands();
-        ExtensionSettingsError.Text = "";
-        foreach (var (path, tab) in fileTabs)
-        {
-            if (!PowerShellAnalysis.Supports(path) || tab.Content is not FileDocumentView view) continue;
-            if (enable) AnalyzePowerShell(path, tab, view);
-            else
-            {
-                CancelAnalysis(tab);
-                view.ShowPowerShell(null);
-            }
         }
     }
 

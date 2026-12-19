@@ -12,16 +12,10 @@ namespace Builder.Windows;
 
 public partial class MainWindow
 {
-    private string markdownDisabledFile = "";
-    private bool markdownEnabled;
+    private bool markdownEnabled => ExtensionEnabled(WorkspaceLanguage.Markdown);
 
-    private void InitializeMarkdown(string settingsDirectory)
+    private void InitializeMarkdown()
     {
-        markdownDisabledFile = Path.Combine(settingsDirectory, "markdown-extension.disabled");
-        markdownEnabled = !File.Exists(markdownDisabledFile);
-        MarkdownExtensionEnabled.IsChecked = markdownEnabled;
-        MarkdownExtensionEnabled.Checked += ChangeMarkdownExtension;
-        MarkdownExtensionEnabled.Unchecked += ChangeMarkdownExtension;
         // Read only the bundled geometry; never load SVG from a document or the network.
         using var asset = Application.GetResourceStream(new Uri("/Builder;component/Extensions/Markdown/markdown-mark.svg", UriKind.Relative)).Stream;
         var outline = new GeometryGroup { FillRule = FillRule.EvenOdd };
@@ -32,32 +26,6 @@ public partial class MainWindow
     }
 
     private static bool IsMarkdown(string path) => Path.GetExtension(path).ToLowerInvariant() is ".md" or ".markdown";
-
-    private void ChangeMarkdownExtension(object sender, RoutedEventArgs e)
-    {
-        var enable = MarkdownExtensionEnabled.IsChecked == true;
-        if (enable == markdownEnabled) return;
-        try { StoreExtensionSetting(markdownDisabledFile, enable); }
-        catch (Exception error) when (IsFileError(error))
-        {
-            MarkdownExtensionEnabled.IsChecked = markdownEnabled;
-            ExtensionSettingsError.Text = "Couldn’t save the Markdown extension setting.";
-            return;
-        }
-        markdownEnabled = enable;
-        ExtensionSettingsError.Text = "";
-        foreach (var (path, tab) in fileTabs)
-        {
-            if (!IsMarkdown(path) || tab.Content is not FileDocumentView view) continue;
-            if (enable) AnalyzeMarkdown(path, tab, view);
-            else
-            {
-                CancelAnalysis(tab);
-                view.ShowMarkdown(null);
-            }
-        }
-        RefreshMarkdownModes();
-    }
 
     private async void AnalyzeMarkdown(string path, TabItem tab, FileDocumentView view)
     {

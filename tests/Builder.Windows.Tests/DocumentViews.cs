@@ -29,7 +29,7 @@ internal static class DocumentViews
             try
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
-                if (languageOnly is "--workspace-extensions" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork") LoadFluentTheme();
+                if (languageOnly is "--workspace-extensions" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native") LoadFluentTheme();
                 var settings = Path.Combine(root, "settings");
                 var window = new MainWindow(settings);
                 try
@@ -42,6 +42,13 @@ internal static class DocumentViews
                         else if (languageOnly == "--markdown-icon") CheckMarkdownIcon(window);
                         else if (languageOnly == "--terminal-selection") TerminalSelectionTests.Run();
                         else if (languageOnly == "--extension-artwork") CheckExtensionArtwork(window, root);
+                        else if (languageOnly is "--extension-modes" or "--extension-modes-native")
+                        {
+                            CheckExtensionModes(root, languageOnly == "--extension-modes-native");
+                            CheckExtensionModeScope(root);
+                            CheckGoModeLaunchGate(root);
+                            CheckAlwaysGoProcessRetry(root);
+                        }
                         else CheckWebScript(window, root, settings);
                         return;
                     }
@@ -71,6 +78,10 @@ internal static class DocumentViews
                 window = new MainWindow(settings);
                 try
                 {
+                    CheckExtensionModes(root);
+                    CheckExtensionModeScope(root);
+                    CheckGoModeLaunchGate(root);
+                    CheckAlwaysGoProcessRetry(root);
                     CheckLiveExplorer(window, root);
                     CheckSearchTabs(window, root);
                     CheckTerminalTab(window);
@@ -102,6 +113,152 @@ internal static class DocumentViews
         failure?.Throw();
     }
 
+    private static void CheckExtensionModes(string root, bool showNativeWindow = false)
+    {
+        var settings = Directory.CreateDirectory(Path.Combine(root, "extension-mode-settings")).FullName;
+        File.WriteAllText(Path.Combine(settings, "powershell-extension.disabled"), "");
+        var window = new MainWindow(settings);
+        try
+        {
+            if (window.FindName("ExtensionModeMaster") is not ComboBox master ||
+                window.FindName("ExtensionModeHelp") is not Button help ||
+                window.FindName("JsonExtensionMode") is not ComboBox json ||
+                window.FindName("PowerShellExtensionMode") is not ComboBox powerShell ||
+                window.FindName("GoExtensionMode") is not ComboBox go)
+                throw new InvalidOperationException("Extensions needs a bulk dropdown, individual dropdowns and a separate mode-help button.");
+            if (master.SelectedIndex != -1 || powerShell.SelectedIndex != 0 || go.SelectedIndex != 1)
+                throw new InvalidOperationException("Legacy disabled settings must migrate without implicitly enabling Go everywhere.");
+            var languages = new[] { "Json", "Markdown", "MsBuild", "CSharp", "PowerShell", "Compose", "WebScript", "Go" };
+            var modes = languages.Select(id => (ComboBox)window.FindName($"{id}ExtensionMode")).ToArray();
+            string[] labels = ["Disabled", "Folder approval", "Always enabled"];
+            if (modes.Append(master).Any(mode => !mode.Items.Cast<string>().SequenceEqual(labels)))
+                throw new InvalidOperationException("Use the same three selectable choices for all eight extensions and the bulk dropdown.");
+
+            if (showNativeWindow) window.Show();
+            var menu = (MenuItem)window.FindName("ExtensionsItem");
+            menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
+            var rows = languages.Select(id => (Border)window.FindName($"{id}ExtensionRow")).ToArray();
+            var goActions = (Button)window.FindName("GoExtensionActions");
+            var popup = (Popup)window.FindName("ExtensionModeHelpPopup");
+            if (popup.IsOpen || AutomationProperties.GetItemStatus(master) != "Mixed")
+                throw new InvalidOperationException("Mode help starts hidden and Mixed must be exposed to assistive technology.");
+            var page = (FrameworkElement)window.FindName("ExtensionsPage");
+            foreach (var width in new[] { 1000, 600 })
+            {
+                if (showNativeWindow) window.Width = width;
+                WaitFor(window, () => master.ActualWidth > 0, width);
+                CheckGeometry();
+                if (!showNativeWindow) continue;
+                var peer = new ButtonAutomationPeer(help);
+                ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+                WaitFor(window, () => popup.IsOpen && popup.Child.IsVisible, width);
+                CheckGeometry();
+                var copy = new TextRange(((TextBlock)window.FindName("ExtensionModeDefinitions")).ContentStart,
+                    ((TextBlock)window.FindName("ExtensionModeDefinitions")).ContentEnd).Text.TrimEnd();
+                if (copy.Replace("\r\n", "\n") != "Disabled: never active.\nFolder approval: turn it on in Folder extensions.\nAlways enabled: active for matching files without folder approval.")
+                    throw new InvalidOperationException($"Unexpected mode definitions: {copy}");
+                help.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(help), 0, Key.Escape)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+                if (popup.IsOpen) throw new InvalidOperationException("Escape should dismiss mode help.");
+                help.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, help));
+                master.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    { RoutedEvent = Mouse.PreviewMouseDownEvent });
+                if (popup.IsOpen) throw new InvalidOperationException("Clicking the neighboring dropdown should dismiss mode help.");
+            }
+            void CheckGeometry()
+            {
+                double Left(FrameworkElement element) => element.TranslatePoint(new Point(), page).X;
+                if (modes.Any(mode => Math.Abs(Left(mode) - Left(master)) > 0.5 || Math.Abs(mode.ActualWidth - master.ActualWidth) > 0.5) ||
+                    rows.Any(row => Math.Abs(row.ActualHeight - rows[0].ActualHeight) > 0.5 || row.ActualHeight < 32) ||
+                    Left(help) < Left(master) + master.ActualWidth || Left(goActions) < Left(go) + go.ActualWidth)
+                    throw new InvalidOperationException("Mode dropdowns must align and their adjacent actions must not change row height.");
+            }
+
+            var confirmations = 0;
+            var discoveries = 0;
+            window.ConfirmAlwaysEnabledGo = () => { confirmations++; return false; };
+            window.DiscoverGoTools = _ => { discoveries++; return (null, null); };
+            master.SelectedIndex = 2;
+            if (confirmations != 1 || discoveries != 0 || master.SelectedIndex != -1 ||
+                File.Exists(Path.Combine(settings, "extension-modes.json")))
+                throw new InvalidOperationException("Declining Go's broader trust must leave every mode and the settings file untouched.");
+            window.ConfirmAlwaysEnabledGo = () => { confirmations++; return true; };
+            master.SelectedIndex = 2;
+            if (confirmations != 2 || discoveries != 0 || modes.Any(mode => mode.SelectedIndex != 2))
+                throw new InvalidOperationException("Confirmed bulk Always enabled must update all eight without setting up tools.");
+            var undo = (Button)window.FindName("UndoExtensionModes");
+            undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, undo));
+            if (master.SelectedIndex != -1 || powerShell.SelectedIndex != 0 || go.SelectedIndex != 1)
+                throw new InvalidOperationException("Undo must restore each previous mode independently.");
+            master.SelectedIndex = 0;
+            if (modes.Any(mode => mode.SelectedIndex != 0))
+                throw new InvalidOperationException("Selecting Disabled in the bulk dropdown must set all extension modes.");
+            json.SelectedIndex = 2;
+            if (master.SelectedIndex != -1 || go.SelectedIndex != 0)
+                throw new InvalidOperationException("An individual change must leave other extensions unchanged and show Mixed.");
+            var reopened = new MainWindow(settings);
+            try
+            {
+                if (((ComboBox)reopened.FindName("JsonExtensionMode")).SelectedIndex != 2 ||
+                    ((ComboBox)reopened.FindName("GoExtensionMode")).SelectedIndex != 0)
+                    throw new InvalidOperationException("The exact extension modes must survive restart.");
+            }
+            finally { reopened.Close(); }
+            if (showNativeWindow) CheckGoSetupDialog(window);
+            CheckSaveFailure();
+
+            void CheckSaveFailure()
+            {
+                if (showNativeWindow)
+                {
+                    window.Width = window.MinWidth;
+                    window.Height = window.MinHeight;
+                }
+                var scroll = (ScrollViewer)window.FindName("ExtensionsScroll");
+                var error = (TextBlock)window.FindName("ExtensionSettingsError");
+                master.SelectedIndex = 1;
+                var modesFile = Path.Combine(settings, "extension-modes.json");
+                var saved = File.ReadAllText(modesFile);
+                using (File.Open(modesFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, undo));
+                    CheckVisibleError("Undo");
+                    master.SelectedIndex = 0;
+                    CheckVisibleError("bulk");
+                    if (File.ReadAllText(modesFile) != saved || master.SelectedIndex != 1 || undo.Visibility != Visibility.Visible)
+                        throw new InvalidOperationException("Failed mode writes must preserve the saved modes and leave Undo available.");
+                }
+                undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, undo));
+                if (master.SelectedIndex != -1 || go.SelectedIndex != 0 || error.Text != "")
+                    throw new InvalidOperationException("Undo should succeed after the storage failure is resolved and clear the error.");
+
+                void CheckVisibleError(string action)
+                {
+                    window.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+                    if (showNativeWindow) window.UpdateLayout();
+                    else
+                    {
+                        var surface = (FrameworkElement)window.Content;
+                        var minimum = new Size(window.MinWidth, window.MinHeight);
+                        surface.Measure(minimum);
+                        surface.Arrange(new Rect(minimum));
+                        surface.UpdateLayout();
+                    }
+                    var viewport = (ScrollContentPresenter)scroll.Template.FindName("PART_ScrollContentPresenter", scroll);
+                    var bounds = error.TransformToAncestor(viewport).TransformBounds(new Rect(error.RenderSize));
+                    var peer = new TextBlockAutomationPeer(error);
+                    if (bounds.Width <= 0 || bounds.Height <= 0 || bounds.Top < 0 || bounds.Bottom > viewport.ActualHeight ||
+                        peer.GetName() != "Couldn’t save the extension modes." || peer.GetLiveSetting() != AutomationLiveSetting.Polite ||
+                        showNativeWindow && peer.IsOffscreen())
+                        throw new InvalidOperationException($"The {action} save error must be visible and accessible at minimum size ({bounds}, viewport height {viewport.ActualHeight}).");
+                }
+            }
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS all eight mode controls, aligned rows, legacy migration, Go trust, bulk/Undo, Mixed and persistence");
+        if (showNativeWindow) Console.WriteLine("PASS native anchored help popup, Escape/outside dismissal, and Go menu opening the real setup dialog");
+    }
+
     private static void LoadFluentTheme()
     {
         // Load the production theme without running Builder's startup or showing a window.
@@ -112,6 +269,165 @@ internal static class DocumentViews
         {
             Source = new Uri("/Builder;component/Scrollbars.xaml", UriKind.Relative)
         });
+    }
+
+    private static void CheckExtensionModeScope(string root)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "extension-mode-workspace")).FullName;
+        var jsonPath = Path.Combine(folder, "invalid.json");
+        var goPath = Path.Combine(folder, "main.go");
+        var standaloneGo = Path.Combine(root, "standalone-mode.go");
+        File.WriteAllText(jsonPath, "{\n\"port\": }\n");
+        File.WriteAllText(goPath, "package main\n");
+        File.WriteAllText(standaloneGo, "package main\n");
+        var settings = Path.Combine(root, "extension-mode-scope-settings");
+        var window = new MainWindow(settings);
+        try
+        {
+            var tabs = (TabControl)window.FindName("DocumentTabs");
+            var discoveries = 0;
+            window.ConfirmAlwaysEnabledGo = () => true;
+            window.DiscoverGoTools = _ => { discoveries++; return (null, null); };
+            Open(folder);
+            WaitForWorkspaceExtensionScan(window);
+            var view = Open(jsonPath)!;
+            var jsonTab = tabs.SelectedItem;
+            var goView = Open(goPath)!;
+            var json = (ComboBox)window.FindName("JsonExtensionMode");
+            var go = (ComboBox)window.FindName("GoExtensionMode");
+            if (HasDiagnostic(view) || discoveries != 0 || GoSetupVisible(goView))
+                throw new InvalidOperationException("Folder approval must not analyze an unapproved workspace.");
+            json.SelectedIndex = 2;
+            tabs.SelectedItem = jsonTab;
+            WaitFor(window, () => HasDiagnostic(view));
+            go.SelectedIndex = 2;
+            if (discoveries != 1 || !GoSetupVisible(goView) || Directory.Exists(Path.Combine(settings, "workspace-extension-approvals")))
+                throw new InvalidOperationException("Always enabled must bypass only the folder grant, not Go's installed tools gate, and must not persist a folder grant.");
+            var standaloneView = Open(standaloneGo)!;
+            if (!GoSetupVisible(standaloneView) || discoveries != 1)
+                throw new InvalidOperationException("Always enabled must not discover or launch tools for a standalone Go file without its explicit action.");
+            Open(Directory.CreateDirectory(Path.Combine(root, "extension-mode-empty-workspace")).FullName);
+            WaitForWorkspaceExtensionScan(window);
+            if (discoveries != 1 || GoSetupVisible(goView))
+                throw new InvalidOperationException("Leaving an Always enabled Go workspace must retire it without restarting tool discovery.");
+            Open(folder);
+            WaitForWorkspaceExtensionScan(window);
+            if (discoveries != 2 || !GoSetupVisible(goView))
+                throw new InvalidOperationException("Reopening an eligible Go workspace should recheck its installed tools once.");
+            json.SelectedIndex = 1;
+            go.SelectedIndex = 1;
+            if (HasDiagnostic(view) || GoSetupVisible(goView) || !GoSetupVisible(standaloneView))
+                throw new InvalidOperationException("Returning to Folder approval must reapply the original folder gate and retain standalone Go consent.");
+            if (tabs.Items.Count != 3) throw new InvalidOperationException("Mode changes must not close affected files.");
+
+            FileDocumentView? Open(string path)
+            {
+                var open = window.OpenStartupPath(path);
+                WaitFor(window, () => open.IsCompleted);
+                open.GetAwaiter().GetResult();
+                return tabs.SelectedContent as FileDocumentView;
+            }
+            static bool HasDiagnostic(FileDocumentView view) => Enumerable.Range(45, 200)
+                .Any(x => view.Viewport.WarningAt(new Point(x, 34)) is not null);
+            static bool GoSetupVisible(FileDocumentView view) => view.FindName("GoFileSetup") is Button { Visibility: Visibility.Visible };
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS workspace analysis follows modes, Always retains Go tool/standalone gates, and no folder grants are created");
+    }
+
+    private static void CheckGoModeLaunchGate(string root)
+    {
+        foreach (var (bulk, destination) in new[] { (false, 0), (false, 1), (true, 0), (true, 1) })
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(root, $"go-launch-gate-{bulk}-{destination}")).FullName;
+            File.WriteAllText(Path.Combine(folder, "main.go"), "package main\n");
+            var window = new MainWindow(Path.Combine(folder, "settings"));
+            try
+            {
+                window.ConfirmAlwaysEnabledGo = () => true;
+                var missing = Path.Combine(folder, "not-a-real-tool.exe");
+                window.DiscoverGoTools = _ => (missing, missing);
+                var open = window.OpenStartupPath(folder);
+                WaitFor(window, () => open.IsCompleted);
+                open.GetAwaiter().GetResult();
+                WaitForWorkspaceExtensionScan(window);
+                var go = (ComboBox)window.FindName("GoExtensionMode");
+                var master = (ComboBox)window.FindName("ExtensionModeMaster");
+                master.SelectedIndex = 2;
+                const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+                var servers = (Dictionary<string, GoLanguageServer>)typeof(MainWindow).GetField("goServers", fields)!.GetValue(window)!;
+                var finalApproval = (Func<bool>)typeof(GoLanguageServer).GetField("isApproved", fields)!.GetValue(servers[folder])!;
+                if (!finalApproval()) throw new InvalidOperationException("The final launch gate should accept an eligible Always-enabled workspace before switching modes.");
+
+                // Probe the worker's exact final predicate reentrantly while the new mode is published
+                // to the controls, with no dispatcher pump or dependency on process scheduling.
+                bool? allowedDuringPublication = null;
+                var observer = bulk ? go : master;
+                observer.SelectionChanged += (_, _) => allowedDuringPublication = finalApproval();
+                (bulk ? master : go).SelectedIndex = destination;
+                if (allowedDuringPublication != false || finalApproval() || servers.ContainsKey(folder))
+                    throw new InvalidOperationException($"The final Go launch gate must reject the previous session at mode publication (bulk={bulk}, destination={destination}, allowed={allowedDuringPublication}).");
+            }
+            finally { window.Close(); }
+        }
+        Console.WriteLine("PASS Go launch gate revokes old workspace authorization at individual and bulk mode publication");
+    }
+
+    private static void CheckAlwaysGoProcessRetry(string root)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "go-always-retry")).FullName;
+        var file = Path.Combine(folder, "main.go");
+        File.WriteAllText(file, "package main\n");
+        var settings = Path.Combine(root, "go-always-retry-settings");
+        var window = new MainWindow(settings);
+        try
+        {
+            int discoveries = 0;
+            window.ConfirmAlwaysEnabledGo = () => true;
+            window.DiscoverGoTools = _ => { discoveries++; return (GoProcessFixture(), GoProcessFixture()); };
+            Open(folder);
+            WaitForWorkspaceExtensionScan(window);
+            Open(file);
+            var view = (FileDocumentView)((TabControl)window.FindName("DocumentTabs")).SelectedContent;
+            var action = (Button)view.FindName("GoFileSetup");
+            var status = (TextBlock)view.FindName("LanguageStatus");
+            var servers = (System.Collections.IDictionary)typeof(MainWindow)
+                .GetField("goServers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+            ((ComboBox)window.FindName("GoExtensionMode")).SelectedIndex = 2;
+            var first = servers[folder];
+            if (first is null) throw new InvalidOperationException("Always Go should start with detected tools and no saved grant.");
+            WaitFor(window, () => !servers.Contains(folder));
+            OpenWorkspaceExtensionFlyout(window);
+            var error = (TextBlock)window.FindName("WorkspaceExtensionError");
+            if (error.Visibility != Visibility.Visible || !error.Text.Contains("Go language server stopped", StringComparison.Ordinal))
+                throw new InvalidOperationException("An exited Always Go worker must report its failure in Folder extensions even without a saved grant.");
+            if (status.Visibility != Visibility.Visible || status.Text != error.Text ||
+                action is not { Visibility: Visibility.Visible, Content: "Go · Retry" })
+                throw new InvalidOperationException("The affected document must show the server failure and offer retry, not tool setup.");
+            if (window.FindName("RetryWorkspaceGo") is not Button { Visibility: Visibility.Visible } retry)
+                throw new InvalidOperationException("Folder extensions must offer retry without showing a Go approval switch in Always mode.");
+            retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            CheckNewAttempt(first, 2);
+            var second = servers[folder];
+            WaitFor(window, () => !servers.Contains(folder));
+            action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            CheckNewAttempt(second, 3);
+
+            void CheckNewAttempt(object? previous, int expectedDiscoveries)
+            {
+                if (servers[folder] is not GoLanguageServer current || ReferenceEquals(current, previous) || discoveries != expectedDiscoveries ||
+                    Directory.Exists(Path.Combine(settings, "workspace-extension-approvals")))
+                    throw new InvalidOperationException("Retry must start a new worker in the same Always folder without saving a grant.");
+            }
+            void Open(string path)
+            {
+                var open = window.OpenStartupPath(path);
+                WaitFor(window, () => open.IsCompleted);
+                open.GetAwaiter().GetResult();
+            }
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS Always Go process exit shows the failure and both retry actions start a fresh worker without a grant");
     }
 
     private static void CheckWorkspaceExtensions(MainWindow window, string root, string settings)
@@ -132,9 +448,8 @@ internal static class DocumentViews
         var intermediate = Directory.CreateDirectory(Path.Combine(root, "superseded-project"));
         var caseAlias = Path.Combine(folder.Parent!.FullName, folder.Name.ToUpperInvariant(), "src", "settings.json");
         var tabs = (TabControl)window.FindName("DocumentTabs");
-        var webScript = (CheckBox)window.FindName("WebScriptExtensionEnabled");
-        webScript.IsChecked = false;
-        window.ConfirmWorkspaceGo = _ => true;
+        var webScript = (ComboBox)window.FindName("WebScriptExtensionMode");
+        webScript.SelectedIndex = 0;
         var processFixture = GoProcessFixture();
         var standalone = window.StartGoWorkspace(folder.FullName, processFixture, processFixture);
         if (window.FindName("WorkspaceExtensionLayout") is not null)
@@ -197,6 +512,11 @@ internal static class DocumentViews
         var toggle = WorkspaceExtensionSwitch(window, "Go");
         var masterProvider = ToggleProvider(master);
         CheckSwitches(false, false, false, ToggleState.Off, "0 of 2");
+        const string trustHint = "Go runs your Go toolchain. Only enable it in folders you trust.";
+        if (!Equals(toggle.ToolTip, trustHint) || AutomationProperties.GetHelpText(toggle) != trustHint ||
+            !Equals(master.ToolTip, $"Enable all extensions. {trustHint}") ||
+            !AutomationProperties.GetHelpText(master).EndsWith(trustHint, StringComparison.Ordinal))
+            throw new InvalidOperationException("Both switches must explain Go toolchain trust without a dialog.");
         Capture("folder-extensions-off");
         var opened = window.OpenStartupPath(json);
         WaitFor(window, () => opened.IsCompleted);
@@ -208,32 +528,25 @@ internal static class DocumentViews
         var originalTab = (TabItem)tabs.SelectedItem;
         OpenWorkspaceExtensionFlyout(window);
         var discoverTools = window.DiscoverGoTools;
-        var confirmations = 0;
-        window.ConfirmWorkspaceGo = confirmedFolder =>
-        {
-            if (confirmedFolder != folder.FullName) throw new InvalidOperationException("Bulk Go approval must name the active folder.");
-            confirmations++;
-            return false;
-        };
-        window.DiscoverGoTools = _ => throw new InvalidOperationException("Declining bulk Go approval must not discover tools.");
+        window.DiscoverGoTools = _ => (null, null);
         try
         {
             masterProvider.Toggle();
+            CheckSwitches(true, true, true, ToggleState.On, "2 of 2");
+            masterProvider.Toggle();
             CheckSwitches(false, false, false, ToggleState.Off, "0 of 2");
-            if (confirmations != 1 || HasDiagnostic(view))
-                throw new InvalidOperationException("Declining one bulk Go confirmation must leave every extension off.");
 
             var jsonProvider = ToggleProvider(jsonSwitch);
             jsonProvider.Toggle();
             WaitFor(window, () => HasDiagnostic(view));
             CheckSwitches(true, false, null, ToggleState.Indeterminate, "1 of 2");
             Capture("folder-extensions-mixed");
-            window.ConfirmWorkspaceGo = _ => true;
-            window.DiscoverGoTools = _ => (null, null);
             masterProvider.Toggle();
             CheckSwitches(true, true, true, ToggleState.On, "2 of 2");
             var jsonGrant = Directory.GetFiles(Path.Combine(settings, "workspace-extension-approvals"), "*.Json").Single();
             var goGrant = Directory.GetFiles(Path.Combine(settings, "workspace-extension-approvals"), "*.Go").Single();
+            if (File.ReadAllText(goGrant) != folder.FullName || !Equals(master.ToolTip, "Disable all extensions"))
+                throw new InvalidOperationException("Enable all must save Go approval for the active folder and offer Disable all.");
             var jsonApproval = File.ReadAllText(jsonGrant);
             File.Delete(jsonGrant);
             Directory.CreateDirectory(jsonGrant);
@@ -260,11 +573,7 @@ internal static class DocumentViews
             if (HasDiagnostic(view)) throw new InvalidOperationException("Disabling JSON individually must clear its annotations.");
             jsonProvider.Toggle();
         }
-        finally
-        {
-            window.ConfirmWorkspaceGo = _ => true;
-            window.DiscoverGoTools = discoverTools;
-        }
+        finally { window.DiscoverGoTools = discoverTools; }
         WaitFor(window, () => HasDiagnostic(view));
         ((Button)window.FindName("WorkspaceExtensionClose")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (((Border)window.FindName("WorkspaceExtensionPopup")).Visibility != Visibility.Collapsed)
@@ -285,7 +594,7 @@ internal static class DocumentViews
             window.DiscoverGoTools = configured => (configured ?? processFixture, detectedServer);
             provider.Toggle();
             if (toggle.IsChecked != true || window.FindName("WorkspaceExtensionError") is not TextBlock { Visibility: Visibility.Visible } error ||
-                !error.Text.Contains("Set Up Go", StringComparison.Ordinal) || servers.Contains(folder.FullName))
+                !error.Text.Contains("Open the Go row’s menu in View → Extensions", StringComparison.Ordinal) || servers.Contains(folder.FullName))
                 throw new InvalidOperationException("Missing Go tools must retain folder approval and offer a setup instruction.");
             var setup = window.CreateGoSetupDialog();
             try
@@ -374,7 +683,6 @@ internal static class DocumentViews
         var reopened = new MainWindow(settings);
         try
         {
-            reopened.ConfirmWorkspaceGo = _ => true;
             var discoveries = 0;
             reopened.DiscoverGoTools = _ => { discoveries++; return (processFixture, processFixture); };
             OpenFolder(other.FullName);
@@ -396,11 +704,11 @@ internal static class DocumentViews
             OpenFolder(folder.FullName);
             if (restoredSwitch.IsChecked != true || discoveries != 2)
                 throw new InvalidOperationException("Returning to an approved folder must restore the Go session.");
-            var globalGo = (CheckBox)reopened.FindName("GoExtensionEnabled");
-            globalGo.IsChecked = false;
+            var globalGo = (ComboBox)reopened.FindName("GoExtensionMode");
+            globalGo.SelectedIndex = 0;
             if (reopenedServers.Contains(folder.FullName))
                 throw new InvalidOperationException("A global disable must stop the approved Go session.");
-            globalGo.IsChecked = true;
+            globalGo.SelectedIndex = 1;
             OpenWorkspaceExtensionFlyout(reopened);
             if (restoredSwitch.IsChecked != true || discoveries != 3)
                 throw new InvalidOperationException("Global re-enable must honor the remembered folder approval.");
@@ -459,8 +767,8 @@ internal static class DocumentViews
                 restoredSwitch.IsChecked = false;
                 WaitFor(second, () => secondGoRow.Visibility == Visibility.Visible && secondSwitch.IsChecked == false);
 
-                var pausedGo = (CheckBox)second.FindName("GoExtensionEnabled");
-                pausedGo.IsChecked = false;
+                var pausedGo = (ComboBox)second.FindName("GoExtensionMode");
+                pausedGo.SelectedIndex = 0;
                 OpenWorkspaceExtensionFlyout(second);
                 if (secondGoRow.Visibility != Visibility.Collapsed || VisibleWorkspaceExtensionRows(second).Count() != 1)
                     throw new InvalidOperationException("Paused Go must be hidden unless it has a saved approval.");
@@ -473,14 +781,14 @@ internal static class DocumentViews
                     if (secondServers.Contains(folder.FullName))
                         throw new InvalidOperationException("A paused window must track approvals without starting Go.");
                 }
-                finally { pausedGo.IsChecked = true; }
+                finally { pausedGo.SelectedIndex = 1; }
             }
             finally { second.Close(); }
 
             restoredSwitch.IsChecked = true;
             OpenFolder(other.FullName);
             File.Delete(goFile);
-            globalGo.IsChecked = false;
+            globalGo.SelectedIndex = 0;
             OpenFolder(folder.FullName);
             var goRow = VisibleWorkspaceExtensionRows(reopened).SingleOrDefault(row => ReferenceEquals(RowSwitch(row), restoredSwitch));
             if (goRow is null || RowMatchText(goRow) != "Approval saved for this folder" || restoredSwitch.IsChecked != true)
@@ -493,12 +801,12 @@ internal static class DocumentViews
             if (goRow.Visibility != Visibility.Collapsed || restoredSwitch.IsChecked != false)
                 throw new InvalidOperationException("Reopening must not restore the revoked approval.");
             File.WriteAllText(goFile, "package main\n");
-            globalGo.IsChecked = true;
+            globalGo.SelectedIndex = 1;
 
             void OpenFolder(string path) => OpenFolderIn(reopened, path);
         }
         finally { reopened.Close(); }
-        webScript.IsChecked = true;
+        webScript.SelectedIndex = 1;
         CheckApprovedGoProcessBoundary(folder.FullName, goFile);
         Console.WriteLine("PASS unified workspace extension flyout, scan state, bulk toggle, scoped activation, remembered approvals, folder replacement, and revocation");
 
@@ -874,17 +1182,17 @@ internal static class DocumentViews
         var tabs = (TabControl)window.FindName("DocumentTabs");
         foreach (var (extension, toggleName, source, typed, expected) in new[]
         {
-            ("json", "JsonExtensionEnabled", "{\n  \"items\": ", "[", "\n    "),
-            ("json", "JsonExtensionEnabled", "{\n\t\"items\": ", "[", "\n\t\t"),
-            ("json", "JsonExtensionEnabled", "{\n  \"items\": ", "{", "\n    "),
-            ("json", "JsonExtensionEnabled", "{\n  \"value\": \"", "[", "\n  "),
-            ("csproj", "MsBuildExtensionEnabled", "<Project>\n  <ItemGroup", " Condition='x > y'>", "\n    "),
-            ("csproj", "MsBuildExtensionEnabled", "<Project>\n  <ItemGroup", " />", "\n  "),
-            ("csproj", "MsBuildExtensionEnabled", "<Project>\n  <!-- ", "<ItemGroup>", "\n  "),
-            ("csproj", "MsBuildExtensionEnabled", "<Project>\n  <ItemGroup>", "</ItemGroup>", "\n  "),
-            ("cs", "CSharpExtensionEnabled", "class C\n{\n    void M() ", "{", "\n        "),
-            ("cs", "CSharpExtensionEnabled", "class C\n{\n    // ", "{", "\n    "),
-            ("cs", "CSharpExtensionEnabled", "class C\n{\n    string s = @\"x\n", "{", "\n"),
+            ("json", "JsonExtensionMode", "{\n  \"items\": ", "[", "\n    "),
+            ("json", "JsonExtensionMode", "{\n\t\"items\": ", "[", "\n\t\t"),
+            ("json", "JsonExtensionMode", "{\n  \"items\": ", "{", "\n    "),
+            ("json", "JsonExtensionMode", "{\n  \"value\": \"", "[", "\n  "),
+            ("csproj", "MsBuildExtensionMode", "<Project>\n  <ItemGroup", " Condition='x > y'>", "\n    "),
+            ("csproj", "MsBuildExtensionMode", "<Project>\n  <ItemGroup", " />", "\n  "),
+            ("csproj", "MsBuildExtensionMode", "<Project>\n  <!-- ", "<ItemGroup>", "\n  "),
+            ("csproj", "MsBuildExtensionMode", "<Project>\n  <ItemGroup>", "</ItemGroup>", "\n  "),
+            ("cs", "CSharpExtensionMode", "class C\n{\n    void M() ", "{", "\n        "),
+            ("cs", "CSharpExtensionMode", "class C\n{\n    // ", "{", "\n    "),
+            ("cs", "CSharpExtensionMode", "class C\n{\n    string s = @\"x\n", "{", "\n"),
         })
         {
             var path = Path.Combine(root, $"indent-{Guid.NewGuid():N}.{extension}");
@@ -910,14 +1218,14 @@ internal static class DocumentViews
             if (view.Document?.Text != beforeEnter)
                 throw new InvalidOperationException("One Undo must remove the smart newline and indentation together.");
 
-            var toggle = (CheckBox)window.FindName(toggleName);
-            toggle.IsChecked = false;
+            var toggle = (ComboBox)window.FindName(toggleName);
+            toggle.SelectedIndex = 0;
             viewport.HandleEditingKey(Key.Enter, ModifierKeys.None);
             var baseline = "\n" + string.Concat(beforeEnter.Split('\n')[^1].TakeWhile(c => c is ' ' or '\t'));
             if (view.Document?.Text != beforeEnter + baseline)
                 throw new InvalidOperationException($"Disabling {extension} must immediately fall back to plain auto-indent in an open tab.");
             viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
-            toggle.IsChecked = true;
+            toggle.SelectedIndex = 1;
             viewport.HandleEditingKey(Key.Enter, ModifierKeys.None);
             if (view.Document?.Text != beforeEnter + expected)
                 throw new InvalidOperationException($"Re-enabling {extension} must immediately restore smart indentation.");
@@ -1299,14 +1607,14 @@ internal static class DocumentViews
     {
         var cases = new (string Extension, string File, string Icon, string Toggle)[]
         {
-            ("Json", "settings.json", "JsonExtensionIcon", "JsonExtensionEnabled"),
-            ("Markdown", "README.md", "MarkdownIconGeometry", "MarkdownExtensionEnabled"),
-            ("MsBuild", "project.csproj", "MsBuildExtensionIcon", "MsBuildExtensionEnabled"),
-            ("CSharp", "Program.cs", "CSharpExtensionIcon", "CSharpExtensionEnabled"),
-            ("PowerShell", "setup.ps1", "PowerShellExtensionIcon", "PowerShellExtensionEnabled"),
-            ("Compose", "compose.yml", "ComposeExtensionIcon", "ComposeExtensionEnabled"),
-            ("WebScript", "site.ts", "WebScriptExtensionIcon", "WebScriptExtensionEnabled"),
-            ("Go", "main.go", "GoExtensionIcon", "GoExtensionEnabled"),
+            ("Json", "settings.json", "JsonExtensionIcon", "JsonExtensionMode"),
+            ("Markdown", "README.md", "MarkdownIconGeometry", "MarkdownExtensionMode"),
+            ("MsBuild", "project.csproj", "MsBuildExtensionIcon", "MsBuildExtensionMode"),
+            ("CSharp", "Program.cs", "CSharpExtensionIcon", "CSharpExtensionMode"),
+            ("PowerShell", "setup.ps1", "PowerShellExtensionIcon", "PowerShellExtensionMode"),
+            ("Compose", "compose.yml", "ComposeExtensionIcon", "ComposeExtensionMode"),
+            ("WebScript", "site.ts", "WebScriptExtensionIcon", "WebScriptExtensionMode"),
+            ("Go", "main.go", "GoExtensionIcon", "GoExtensionMode"),
         };
         var folder = Directory.CreateDirectory(Path.Combine(root, "extension-artwork"));
         foreach (var entry in cases) File.WriteAllText(Path.Combine(folder.FullName, entry.File), "");
@@ -1330,11 +1638,10 @@ internal static class DocumentViews
                 var icon = pageIcons[entry.Extension];
                 if (icon.Width != 36 || icon.Height != 36 || icon.ActualWidth <= 0 || icon.ActualHeight <= 0)
                     throw new InvalidOperationException($"Expected {entry.Extension} artwork in the 36-DIP slot at width {width}.");
-                if (VisualTreeHelper.GetParent(icon) is not DockPanel row || row.Children.Count != 3 ||
-                    window.FindName(entry.Toggle) is not CheckBox toggle || row.Children[0] != toggle || row.Children[1] != icon || Asset(icon) is null ||
-                    toggle.TranslatePoint(new Point(toggle.ActualWidth, 0), row).X > icon.TranslatePoint(new Point(), row).X ||
-                    icon.TranslatePoint(new Point(icon.ActualWidth, 0), row).X > ((FrameworkElement)row.Children[2]).TranslatePoint(new Point(), row).X)
-                    throw new InvalidOperationException($"Expected {entry.Extension} artwork between its switch and copy at width {width}.");
+                var row = (Border)window.FindName($"{entry.Extension}ExtensionRow");
+                var mode = (ComboBox)window.FindName(entry.Toggle);
+                if (Asset(icon) is null || icon.TranslatePoint(new Point(icon.ActualWidth, 0), row).X > mode.TranslatePoint(new Point(), row).X)
+                    throw new InvalidOperationException($"Expected {entry.Extension} artwork before its mode dropdown at width {width}.");
             }
         }
         var desktop = new Size(1100, 1100);
@@ -1698,13 +2005,12 @@ internal static class DocumentViews
         var menu = (MenuItem)window.FindName("ExtensionsItem");
         menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
         if (modes.Visibility != Visibility.Collapsed) throw new InvalidOperationException("Tool tabs should hide Markdown view controls.");
-        var toggle = (CheckBox)window.FindName("MarkdownExtensionEnabled");
-        var toggleProvider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
-        toggleProvider.Toggle();
+        var toggle = (ComboBox)window.FindName("MarkdownExtensionMode");
+        toggle.SelectedIndex = 0;
         var second = new MainWindow(settings);
         try
         {
-            if (((CheckBox)second.FindName("MarkdownExtensionEnabled")).IsChecked != false)
+            if (((ComboBox)second.FindName("MarkdownExtensionMode")).SelectedIndex != 0)
                 throw new InvalidOperationException("The disabled Markdown extension setting should survive a new window.");
         }
         finally { second.Close(); }
@@ -1712,7 +2018,7 @@ internal static class DocumentViews
         WaitFor(window, () => VisibleText(tabs) == source);
         if (modes.Visibility != Visibility.Collapsed || preview.Visibility != Visibility.Collapsed || PaintsColor(viewport) || PaintsWarning(viewport, 10))
             throw new InvalidOperationException("Disabling Markdown should return already-open files to plain source.");
-        toggle.IsChecked = true;
+        toggle.SelectedIndex = 1;
         WaitFor(window, () => modes.Visibility == Visibility.Visible && preview.Visibility == Visibility.Visible);
         while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
         Console.WriteLine("PASS Markdown source colors, inline diagnostic pixels, safe GFM preview, tab modes and persistent toggle");
@@ -1727,8 +2033,8 @@ internal static class DocumentViews
         _ = window.OpenStartupPath(path);
         var tabs = (TabControl)window.FindName("DocumentTabs");
         WaitFor(window, () => VisibleText(tabs) == source);
-        if (window.FindName("PowerShellExtensionEnabled") is not CheckBox { IsChecked: true } toggle ||
-            AutomationProperties.GetName(toggle) != "Enable PowerShell extension")
+        if (window.FindName("PowerShellExtensionMode") is not ComboBox { SelectedIndex: 1 } toggle ||
+            AutomationProperties.GetName(toggle) != "PowerShell mode")
             throw new InvalidOperationException("Extensions should expose an accessible PowerShell toggle.");
         var file = (TabItem)tabs.SelectedItem;
         var viewport = ((FileDocumentView)file.Content).Viewport;
@@ -1757,19 +2063,18 @@ internal static class DocumentViews
         }
         finally { viewport.HandleEditingKey(Key.Z, ModifierKeys.Control); }
         WaitFor(window, () => VisibleText(tabs) == source && Diagnostic());
-        var provider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
-        provider.Toggle();
+        toggle.SelectedIndex = 0;
         var second = new MainWindow(settings);
         try
         {
-            if (second.FindName("PowerShellExtensionEnabled") is not CheckBox { IsChecked: false })
+            if (second.FindName("PowerShellExtensionMode") is not ComboBox { SelectedIndex: 0 })
                 throw new InvalidOperationException("The disabled PowerShell setting must persist.");
         }
         finally { second.Close(); }
         WaitFor(window, () => VisibleText(tabs) == source);
         if (Diagnostic() || PaintsColor(viewport))
             throw new InvalidOperationException("Disabling PowerShell must clear annotations without closing the source.");
-        provider.Toggle();
+        toggle.SelectedIndex = 1;
         WaitFor(window, Diagnostic);
         CloseTab(window, file);
         Console.WriteLine("PASS PowerShell colors, inline syntax errors, same-file definition and persistent toggle");
@@ -1806,8 +2111,8 @@ internal static class DocumentViews
         _ = window.OpenStartupPath(path);
         var tabs = (TabControl)window.FindName("DocumentTabs");
         WaitFor(window, () => VisibleText(tabs) == source);
-        if (window.FindName("GoExtensionEnabled") is not CheckBox { IsChecked: true } toggle ||
-            AutomationProperties.GetName(toggle) != "Enable Go extension")
+        if (window.FindName("GoExtensionMode") is not ComboBox { SelectedIndex: 1 } toggle ||
+            AutomationProperties.GetName(toggle) != "Go mode")
             throw new InvalidOperationException("Extensions should expose an accessible Go toggle.");
         var file = (TabItem)tabs.SelectedItem;
         var viewport = ((FileDocumentView)file.Content).Viewport;
@@ -1857,20 +2162,19 @@ internal static class DocumentViews
             if (File.ReadAllText(path) != source) throw new InvalidOperationException("Live analysis must not save the editor buffer.");
             Console.WriteLine("PASS gopls semantic color, FlagSet hover, versioned diagnostics and unsaved buffers");
         }
-        var provider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
-        provider.Toggle();
-        WaitFor(window, () => toggle.IsChecked == false);
+        toggle.SelectedIndex = 0;
+        WaitFor(window, () => toggle.SelectedIndex == 0);
         if (setup.Visibility != Visibility.Collapsed || viewport.RequestHover is not null || PaintsColor(viewport) || VisibleText(tabs) != source)
             throw new InvalidOperationException("Disabling Go must clear annotations without closing the file.");
         var second = new MainWindow(settings);
         try
         {
-            if (second.FindName("GoExtensionEnabled") is not CheckBox { IsChecked: false } ||
-                second.FindName("WebScriptExtensionEnabled") is not CheckBox { IsChecked: true })
+            if (second.FindName("GoExtensionMode") is not ComboBox { SelectedIndex: 0 } ||
+                second.FindName("WebScriptExtensionMode") is not ComboBox { SelectedIndex: 1 })
                 throw new InvalidOperationException("The Go setting must persist independently of the TypeScript and JavaScript toggle.");
         }
         finally { second.Close(); }
-        provider.Toggle();
+        toggle.SelectedIndex = 1;
         WaitFor(window, () => setup.Visibility == Visibility.Visible);
         CloseTab(window, file);
         Console.WriteLine("PASS Go plain-text fallback, setup entry point and independent persistent toggle");
@@ -1947,7 +2251,10 @@ internal static class DocumentViews
 
     private static void CheckGoSetupDialog(MainWindow window)
     {
-        var launch = (Button)window.FindName("GoSetupButton");
+        var launch = (Button)window.FindName("GoExtensionActions");
+        var extensions = (MenuItem)window.FindName("ExtensionsItem");
+        extensions.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, extensions));
+        WaitFor(window, () => launch.ActualWidth > 0);
         _ = new WindowInteropHelper(window).EnsureHandle();
         var openedSetup = false;
         var watchSetup = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
@@ -1963,6 +2270,11 @@ internal static class DocumentViews
         try
         {
             ((IInvokeProvider)new ButtonAutomationPeer(launch).GetPattern(PatternInterface.Invoke)).Invoke();
+            WaitFor(window, () => launch.ContextMenu.IsOpen);
+            var setup = (MenuItem)launch.ContextMenu.Items[0];
+            if (!Equals(setup.Header, "Set up Go…") || !Equals(((MenuItem)launch.ContextMenu.Items[1]).Header, "Use existing Go…"))
+                throw new InvalidOperationException("The Go menu should expose both supported setup paths.");
+            ((IInvokeProvider)new MenuItemAutomationPeer(setup).GetPattern(PatternInterface.Invoke)).Invoke();
             WaitFor(window, () => openedSetup);
         }
         finally { watchSetup.Stop(); }
@@ -1978,8 +2290,8 @@ internal static class DocumentViews
         _ = window.OpenStartupPath(path);
         var tabs = (TabControl)window.FindName("DocumentTabs");
         WaitFor(window, () => VisibleText(tabs) == source);
-        if (window.FindName("WebScriptExtensionEnabled") is not CheckBox { IsChecked: true } toggle ||
-            AutomationProperties.GetName(toggle) != "Enable TypeScript and JavaScript extension")
+        if (window.FindName("WebScriptExtensionMode") is not ComboBox { SelectedIndex: 1 } toggle ||
+            AutomationProperties.GetName(toggle) != "TypeScript / JavaScript mode")
             throw new InvalidOperationException("Extensions should expose an accessible TypeScript and JavaScript toggle.");
         var file = (TabItem)tabs.SelectedItem;
         var viewport = ((FileDocumentView)file.Content).Viewport;
@@ -2021,19 +2333,18 @@ internal static class DocumentViews
         finally { viewport.HandleEditingKey(Key.Z, ModifierKeys.Control); }
         WaitFor(window, () => VisibleText(tabs) == source && ErrorAt(3) is not null);
 
-        var provider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
-        provider.Toggle();
-        WaitFor(window, () => toggle.IsChecked == false);
+        toggle.SelectedIndex = 0;
+        WaitFor(window, () => toggle.SelectedIndex == 0);
         if (ErrorAt(3) is not null || ScriptDoc(6, "Partial") is not null || PaintsColor(viewport) || VisibleText(tabs) != source)
             throw new InvalidOperationException("Disabling TypeScript and JavaScript must clear annotations without closing the file.");
         var second = new MainWindow(settings);
         try
         {
-            if (second.FindName("WebScriptExtensionEnabled") is not CheckBox { IsChecked: false })
+            if (second.FindName("WebScriptExtensionMode") is not ComboBox { SelectedIndex: 0 })
                 throw new InvalidOperationException("The disabled TypeScript and JavaScript setting must persist.");
         }
         finally { second.Close(); }
-        provider.Toggle();
+        toggle.SelectedIndex = 1;
         WaitFor(window, () => ErrorAt(3) is not null && ScriptDoc(6, "Partial") is not null);
         CloseTab(window, file);
         Console.WriteLine("PASS TSX worker colors, diagnostic pixels, utility types, built-ins, JSDoc and persistent toggle");
@@ -2086,8 +2397,8 @@ internal static class DocumentViews
         _ = window.OpenStartupPath(path);
         var tabs = (TabControl)window.FindName("DocumentTabs");
         WaitFor(window, () => VisibleText(tabs) == source);
-        if (window.FindName("ComposeExtensionEnabled") is not CheckBox { IsChecked: true } toggle ||
-            AutomationProperties.GetName(toggle) != "Enable Docker Compose extension")
+        if (window.FindName("ComposeExtensionMode") is not ComboBox { SelectedIndex: 1 } toggle ||
+            AutomationProperties.GetName(toggle) != "Docker Compose mode")
             throw new InvalidOperationException("Extensions should expose an accessible Docker Compose toggle.");
         var file = (TabItem)tabs.SelectedItem;
         var viewport = ((FileDocumentView)file.Content).Viewport;
@@ -2120,19 +2431,18 @@ internal static class DocumentViews
         }
         finally { viewport.HandleEditingKey(Key.Z, ModifierKeys.Control); }
         WaitFor(window, () => VisibleText(tabs) == source && Warning(6) is not null);
-        var provider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
-        provider.Toggle();
-        WaitFor(window, () => toggle.IsChecked == false);
+        toggle.SelectedIndex = 0;
+        WaitFor(window, () => toggle.SelectedIndex == 0);
         if (Warning(0) is not null || Doc(3, "image") is not null || PaintsColor(viewport) || VisibleText(tabs) != source)
             throw new InvalidOperationException("Disabling Compose must clear annotations without closing the source.");
         var second = new MainWindow(settings);
         try
         {
-            if (second.FindName("ComposeExtensionEnabled") is not CheckBox { IsChecked: false })
+            if (second.FindName("ComposeExtensionMode") is not ComboBox { SelectedIndex: 0 })
                 throw new InvalidOperationException("The disabled Compose setting must persist.");
         }
         finally { second.Close(); }
-        provider.Toggle();
+        toggle.SelectedIndex = 1;
         WaitFor(window, () => Doc(3, "image") is not null && Warning(6) is not null);
         Uri? opened = null;
         var card = DocumentationHover.CreateContent(Doc(3, "image")!.Value.Documentation, uri => opened = uri);
@@ -2220,8 +2530,8 @@ internal static class DocumentViews
         _ = window.OpenStartupPath(path);
         var tabs = (TabControl)window.FindName("DocumentTabs");
         WaitFor(window, () => VisibleText(tabs) == source);
-        if (window.FindName("CSharpExtensionEnabled") is not CheckBox { IsChecked: true } toggle ||
-            AutomationProperties.GetName(toggle) != "Enable C#/.NET extension")
+        if (window.FindName("CSharpExtensionMode") is not ComboBox { SelectedIndex: 1 } toggle ||
+            AutomationProperties.GetName(toggle) != "C#/.NET mode")
             throw new InvalidOperationException("Extensions should include an accessible, enabled-by-default C#/.NET toggle.");
 
         var file = (TabItem)tabs.SelectedItem;
@@ -2250,12 +2560,11 @@ internal static class DocumentViews
 
         var menu = (MenuItem)window.FindName("ExtensionsItem");
         menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
-        var provider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
-        provider.Toggle();
+        toggle.SelectedIndex = 0;
         var second = new MainWindow(settings);
         try
         {
-            if (second.FindName("CSharpExtensionEnabled") is not CheckBox { IsChecked: false })
+            if (second.FindName("CSharpExtensionMode") is not ComboBox { SelectedIndex: 0 })
                 throw new InvalidOperationException("The C# extension toggle should persist across windows.");
         }
         finally { second.Close(); }
@@ -2263,7 +2572,7 @@ internal static class DocumentViews
         WaitFor(window, () => VisibleText(tabs) == source);
         if (PaintsColor(viewport) || Diagnostic() is not null || PaintsWarning(viewport, 4))
             throw new InvalidOperationException("Disabling C# should clear syntax colors and diagnostics without changing the open source.");
-        provider.Toggle();
+        toggle.SelectedIndex = 1;
         WaitFor(window, () => Diagnostic() is not null && (SystemParameters.HighContrast || PaintsColor(viewport)));
         var insertion = source.IndexOf("=> ;", StringComparison.Ordinal) + 3;
         viewport.PlaceCaret(insertion);
@@ -2387,7 +2696,7 @@ internal static class DocumentViews
         var viewport = (TextViewport)view.FindName("Viewport");
         TextElement.SetForeground(viewport, Brushes.Black);
         WaitFor(window, () => VisibleText(tabs) == source);
-        if (window.FindName("MsBuildExtensionEnabled") is not CheckBox { IsChecked: true } toggle)
+        if (window.FindName("MsBuildExtensionMode") is not ComboBox { SelectedIndex: 1 } toggle)
             throw new InvalidOperationException("Extensions should include an enabled-by-default MSBuild extension.");
         var file = (TabItem)tabs.SelectedItem;
         var projectPoint = new Point(60, 12);
@@ -2420,11 +2729,11 @@ internal static class DocumentViews
         CheckMsBuildPropertySources(window, tabs, root);
         var menu = (MenuItem)window.FindName("ExtensionsItem");
         menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
-        ((IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)).Toggle();
+        toggle.SelectedIndex = 0;
         var second = new MainWindow(settings);
         try
         {
-            if (((CheckBox)second.FindName("MsBuildExtensionEnabled")).IsChecked != false)
+            if (((ComboBox)second.FindName("MsBuildExtensionMode")).SelectedIndex != 0)
                 throw new InvalidOperationException("The MSBuild toggle should persist.");
         }
         finally { second.Close(); }
@@ -2432,7 +2741,7 @@ internal static class DocumentViews
         WaitFor(window, () => VisibleText(tabs) == source);
         if (PaintsColor(viewport) || viewport.DocumentationAt(projectPoint) is not null)
             throw new InvalidOperationException("Disabling MSBuild should restore plain source and clear the documentation ranges.");
-        toggle.IsChecked = true;
+        toggle.SelectedIndex = 1;
         WaitFor(window, () => viewport.DocumentationAt(projectPoint) is not null &&
             (SystemParameters.HighContrast || PaintsColor(viewport)));
         while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
@@ -2549,15 +2858,14 @@ internal static class DocumentViews
         var file = (TabItem)tabs.SelectedItem;
         var menu = (MenuItem)window.FindName("ExtensionsItem");
         menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
-        var toggle = (CheckBox)window.FindName("JsonExtensionEnabled");
-        var toggleProvider = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
-        toggleProvider.Toggle();
+        var toggle = (ComboBox)window.FindName("JsonExtensionMode");
+        toggle.SelectedIndex = 0;
         if (status.Visibility != Visibility.Collapsed)
             throw new InvalidOperationException("Disabling JSON should immediately remove diagnostics from open documents.");
         var second = new MainWindow(settings);
         try
         {
-            if (((CheckBox)second.FindName("JsonExtensionEnabled")).IsChecked != false)
+            if (((ComboBox)second.FindName("JsonExtensionMode")).SelectedIndex != 0)
                 throw new InvalidOperationException("The disabled JSON extension setting should survive a new window.");
         }
         finally { second.Close(); }
@@ -2567,7 +2875,7 @@ internal static class DocumentViews
             throw new InvalidOperationException("Disabled JSON should paint plain text without diagnostics.");
 
         menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
-        toggleProvider.Toggle();
+        toggle.SelectedIndex = 1;
         file.IsSelected = true;
         WaitFor(window, () => Diagnostic(2) is not null &&
             (SystemParameters.HighContrast || PaintsWarning(viewport, 2, error: true)));
@@ -2930,10 +3238,10 @@ internal static class DocumentViews
             explorer.Visibility != Visibility.Visible)
             throw new InvalidOperationException("Extensions should open as a tab alongside the files and keep Explorer visible.");
 
-        if (window.FindName("JsonExtensionEnabled") is not CheckBox { IsChecked: true } toggle)
-            throw new InvalidOperationException("Extensions should offer an enabled-by-default JSON extension toggle.");
-        if (toggle.Content is not null || new CheckBoxAutomationPeer(toggle).GetName() != "Enable JSON extension")
-            throw new InvalidOperationException("The JSON switch should have an accessible name but no visible text.");
+        if (window.FindName("JsonExtensionMode") is not ComboBox { SelectedIndex: 1 } toggle)
+            throw new InvalidOperationException("Expected the JSON mode dropdown to preserve folder approvals by default.");
+        if (new ComboBoxAutomationPeer(toggle).GetName() != "JSON mode")
+            throw new InvalidOperationException("The JSON mode must have an accessible name.");
 
         var page = (FrameworkElement)extensions.Content;
         var icon = (Image)window.FindName("JsonExtensionIcon");
@@ -2944,24 +3252,16 @@ internal static class DocumentViews
             WaitFor(window, () => toggle.ActualWidth > 0, width);
             double Left(FrameworkElement element) => element.TranslatePoint(new Point(), page).X;
             if (icon.Source is null || name.Text != "JSON" || badge.Text != "Built in" ||
-                Left(toggle) + toggle.ActualWidth > Left(icon) || Left(icon) + icon.ActualWidth > Left(name) ||
-                Left(badge) + badge.ActualWidth > page.ActualWidth)
-                throw new InvalidOperationException("Expected a visible switch, Brace Pair icon, and JSON title with its badge in that order.");
+                Left(icon) + icon.ActualWidth > Left(name) || Left(badge) + badge.ActualWidth > Left(toggle))
+                throw new InvalidOperationException("Expected the Brace Pair icon, name, badge, and mode in that order.");
         }
-        var switchPeer = (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
-        var thumb = (FrameworkElement)toggle.Template.FindName("Thumb", toggle);
-        var enabledPosition = thumb.TranslatePoint(new Point(), toggle).X;
-        switchPeer.Toggle();
-        WaitFor(window, () => switchPeer.ToggleState == ToggleState.Off && thumb.TranslatePoint(new Point(), toggle).X < enabledPosition, 600);
-        switchPeer.Toggle();
-        WaitFor(window, () => switchPeer.ToggleState == ToggleState.On && thumb.TranslatePoint(new Point(), toggle).X == enabledPosition, 600);
 
         var iconSource = icon.Source;
         var originalNameLeft = name.TranslatePoint(new Point(), page).X;
         icon.SetCurrentValue(Image.SourceProperty, null);
         WaitFor(window, () => icon.Visibility == Visibility.Collapsed && name.TranslatePoint(new Point(), page).X < originalNameLeft, 600);
         icon.SetCurrentValue(Image.SourceProperty, iconSource);
-        Console.WriteLine("PASS Extensions list layout, accessible icon-only switch, and collapsed artwork slot");
+        Console.WriteLine("PASS Extensions list layout, accessible mode dropdown, and collapsed artwork slot");
 
         CloseTab(window, extensions);
         if (tabs.Items.Count != 2 || tabs.SelectedItem != secondTab || !tabs.Items.Contains(firstTab))
