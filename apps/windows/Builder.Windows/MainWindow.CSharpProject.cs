@@ -36,7 +36,7 @@ public partial class MainWindow
     }
 
     private bool CanQueryCSharp() => csharpEnabled && DocumentTabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { Document: not null } }
-        && CSharpAnalysis.Supports(path);
+        && CSharpAnalysis.Supports(path) && WorkspaceAllows(WorkspaceLanguage.CSharp, path);
 
     private void RefreshCSharpProjectCommands()
     {
@@ -128,7 +128,10 @@ public partial class MainWindow
         {
             if (e.ChangedButton == MouseButton.Right) contextOffset = viewport.CSharpSourceOffsetAt(e.GetPosition(viewport));
         };
-        viewport.ContextMenuOpening += (_, e) => { if (!csharpEnabled || view.Document is null) e.Handled = true; };
+        viewport.ContextMenuOpening += (_, e) =>
+        {
+            if (!csharpEnabled || view.Document is null || !WorkspaceAllows(WorkspaceLanguage.CSharp, path)) e.Handled = true;
+        };
         viewport.ContextMenuClosing += (_, _) => contextOffset = null;
         return;
 

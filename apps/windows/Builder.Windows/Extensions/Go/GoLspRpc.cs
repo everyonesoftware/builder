@@ -23,10 +23,11 @@ internal sealed class GoLspRpc
         wire = new(process.Input, process.Output);
         this.notification = notification;
         this.clientRequest = clientRequest;
-        _ = Task.Run(PumpAsync);
+        Completion = Task.Run(PumpAsync);
     }
 
     internal bool IsStopped => stopped.IsCancellationRequested;
+    internal Task Completion { get; }
 
     internal void Stop()
     {

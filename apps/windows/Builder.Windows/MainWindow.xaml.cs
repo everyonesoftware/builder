@@ -51,6 +51,7 @@ public partial class MainWindow : Window
         InitializeStandaloneSyntax(settingsDirectory);
         InitializeGo(settingsDirectory);
         InitializeCompose(settingsDirectory);
+        InitializeWorkspaceExtensions(settingsDirectory);
         InitializeRecentItems(settingsDirectory);
         sessionPath = Path.Combine(settingsDirectory, "workspace.json");
         DocumentTabs.Items.Clear();
@@ -213,6 +214,7 @@ public partial class MainWindow : Window
     {
         try { path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); }
         catch (Exception error) when (IsFileError(error)) { }
+        ResetWorkspaceExtensionDiscovery();
         workspaceFolder?.Dispose();
         selectedContainer = null;
         workspacePath = path;
@@ -228,6 +230,7 @@ public partial class MainWindow : Window
         if (workspaceFolder != folder) return;
         if (loadError is null)
         {
+            ApplyWorkspaceExtensionScope(path);
             if (!restoring) RememberRecent(path, folder: true);
         }
         else if (restoring && loadError is DirectoryNotFoundException)
@@ -240,6 +243,7 @@ public partial class MainWindow : Window
             Explorer.DataContext = null;
             RefreshSearchScope();
         }
+        if (loadError is not null) ApplyWorkspaceExtensionScope(null);
     }
 
     private void ExplorerExpanded(object sender, RoutedEventArgs e)
@@ -423,6 +427,8 @@ public partial class MainWindow : Window
         foreach (var tab in DocumentTabs.Items.OfType<TabItem>())
             if (tab.Content is WorkspaceSearchView search) search.DisposeSearch();
         StopExtensions();
+        StopRequest(ref workspaceExtensionDiscovery);
+        CloseWorkspaceExtensionPopup();
         StopGo();
         foreach (var tab in pendingEditAnalysis.Keys.ToArray()) CancelEditAnalysis(tab);
         ReleaseCSharpProject();

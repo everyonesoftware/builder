@@ -19,6 +19,7 @@ internal sealed class GoLanguageServer : IDisposable
     private readonly string workspace;
     private readonly string workspaceUri;
     private readonly string workspacePrefix;
+    private readonly bool approvedSessionOnly;
     private readonly object sync = new();
     private readonly SemaphoreSlim documentOrder = new(1);
     private readonly Dictionary<string, Snapshot> documents = new(StringComparer.Ordinal);
@@ -27,10 +28,11 @@ internal sealed class GoLanguageServer : IDisposable
     private Task<Session>? startup;
     private GoLspRpc? transport;
 
-    internal GoLanguageServer(string go, string gopls, string workspace)
+    internal GoLanguageServer(string go, string gopls, string workspace, bool approvedSessionOnly = false)
     {
         this.go = RequireAbsolute(go);
         this.gopls = RequireAbsolute(gopls);
+        this.approvedSessionOnly = approvedSessionOnly;
         this.workspace = Path.TrimEndingDirectorySeparator(RequireAbsolute(workspace));
         workspaceUri = new Uri(this.workspace).AbsoluteUri;
         workspacePrefix = NormalizeDriveLetter(Path.EndsInDirectorySeparator(this.workspace)
@@ -39,6 +41,18 @@ internal sealed class GoLanguageServer : IDisposable
 
     // Raised on the read pump; subscribers must post UI work, never wait on it.
     internal event Action<string, int, SourceDiagnostic[]>? Diagnostics;
+
+    internal async Task RunApprovedSessionAsync()
+    {
+        Task<Session> initial;
+        lock (sync)
+        {
+            lifetime.Token.ThrowIfCancellationRequested();
+            initial = startup ??= Task.Run(StartAsync);
+        }
+        var session = await initial.ConfigureAwait(false);
+        await session.Rpc.Completion.ConfigureAwait(false);
+    }
 
     internal async Task<HighlightSpan[]> AnalyzeAsync(string path, string source, int version, CancellationToken cancellation)
     {
@@ -169,6 +183,11 @@ internal sealed class GoLanguageServer : IDisposable
         lock (sync)
         {
             lifetime.Token.ThrowIfCancellationRequested();
+            if (approvedSessionOnly)
+            {
+                if (startup is null || transport is { IsStopped: true }) throw new IOException("The approved Go session is no longer available.");
+                return startup;
+            }
             // An exited server can be restarted by the next analysis; do not start a second server while booting.
             if (startup is null || (startup.IsCompleted && transport is { IsStopped: true }))
             {
@@ -314,8 +333,13 @@ internal sealed class GoLanguageServer : IDisposable
     {
         if (!Path.IsPathFullyQualified(path)) return null;
         var full = NormalizeDriveLetter(Path.GetFullPath(path));
-        return full.StartsWith(workspacePrefix, StringComparison.Ordinal) &&
-            Path.GetExtension(full).Equals(".go", StringComparison.OrdinalIgnoreCase) ? full : null;
+        if (!Path.GetExtension(full).Equals(".go", StringComparison.OrdinalIgnoreCase)) return null;
+        if (full.StartsWith(workspacePrefix, StringComparison.Ordinal)) return full;
+        if (approvedSessionOnly && full.StartsWith(workspacePrefix, StringComparison.OrdinalIgnoreCase) &&
+            MsBuildLocalFile.DirectoryIdentity(workspace) is { } id &&
+            MsBuildLocalFile.DirectoryIdentity(Path.TrimEndingDirectorySeparator(full[..workspacePrefix.Length])) == id)
+            return workspacePrefix + full[workspacePrefix.Length..];
+        return null;
     }
 
     // gopls may canonicalize the drive letter in a response URI, but directory and file names must match exactly.

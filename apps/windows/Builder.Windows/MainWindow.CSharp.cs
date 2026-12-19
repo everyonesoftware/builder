@@ -52,7 +52,7 @@ public partial class MainWindow
 
     private async void AnalyzeCSharp(string path, TabItem tab, FileDocumentView view)
     {
-        if (!csharpEnabled || !CSharpAnalysis.Supports(path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+        if (!csharpEnabled || !CSharpAnalysis.Supports(path) || !WorkspaceAllows(WorkspaceLanguage.CSharp, path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
         if (document.Text.Length > CSharpAnalysis.MaxSourceLength)
         {
             view.ShowCSharp(null, "This file exceeds the C# syntax analysis limit.");

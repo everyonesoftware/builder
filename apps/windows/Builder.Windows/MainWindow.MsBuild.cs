@@ -48,7 +48,7 @@ public partial class MainWindow
 
     private async void AnalyzeMsBuild(string path, TabItem tab, FileDocumentView view)
     {
-        if (!msBuildEnabled || !MsBuildAnalysis.Supports(path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+        if (!msBuildEnabled || !MsBuildAnalysis.Supports(path) || !WorkspaceAllows(WorkspaceLanguage.MsBuild, path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
         var request = new CancellationTokenSource();
         pendingAnalysis.Add(tab, request);
         var cancellation = request.Token;

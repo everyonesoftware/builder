@@ -65,7 +65,7 @@ public partial class MainWindow
 
     private async void AnalyzeStandaloneSyntax(string path, TabItem tab, FileDocumentView view)
     {
-        if (StandaloneSyntaxFor(path) is not { Enabled: true } extension ||
+        if (StandaloneSyntaxFor(path) is not { Enabled: true } extension || !WorkspaceAllows(WorkspaceLanguage.WebScript, path) ||
             view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
         if (document.Text.Length > TreeSitterSyntax.MaxSourceLength)
         {

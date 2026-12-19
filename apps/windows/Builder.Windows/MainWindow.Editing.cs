@@ -33,9 +33,9 @@ public partial class MainWindow
     private void EnableDocumentEditing(string path, TabItem tab, FileDocumentView view)
     {
         view.Viewport.ReplaceText = (start, length, text) => ApplyEdit(path, tab, view, start, length, text);
-        view.Viewport.SuggestIndentation = IsJson(path) ? context => jsonEnabled ? SmartIndentation.Json(context) : null
-            : MsBuildAnalysis.Supports(path) ? context => msBuildEnabled ? SmartIndentation.MsBuild(context) : null
-            : CSharpAnalysis.Supports(path) ? context => csharpEnabled ? SmartIndentation.CSharp(context) : null
+        view.Viewport.SuggestIndentation = IsJson(path) ? context => jsonEnabled && WorkspaceAllows(WorkspaceLanguage.Json, path) ? SmartIndentation.Json(context) : null
+            : MsBuildAnalysis.Supports(path) ? context => msBuildEnabled && WorkspaceAllows(WorkspaceLanguage.MsBuild, path) ? SmartIndentation.MsBuild(context) : null
+            : CSharpAnalysis.Supports(path) ? context => csharpEnabled && WorkspaceAllows(WorkspaceLanguage.CSharp, path) ? SmartIndentation.CSharp(context) : null
             : null;
         view.RefreshFileStatus();
     }

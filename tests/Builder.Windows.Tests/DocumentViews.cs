@@ -1,4 +1,5 @@
 using System.Collections.Specialized;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
@@ -28,6 +29,7 @@ internal static class DocumentViews
             try
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+                if (languageOnly == "--workspace-extensions") LoadFluentTheme();
                 var settings = Path.Combine(root, "settings");
                 var window = new MainWindow(settings);
                 try
@@ -35,6 +37,7 @@ internal static class DocumentViews
                     if (languageOnly is not null)
                     {
                         if (languageOnly == "--go") CheckGo(window, root, settings, nativeDialog: true);
+                        else if (languageOnly == "--workspace-extensions") CheckWorkspaceExtensions(window, root, settings);
                         else CheckWebScript(window, root, settings);
                         return;
                     }
@@ -49,6 +52,7 @@ internal static class DocumentViews
                     CheckWebScript(window, root, settings);
                     CheckGo(window, root, settings);
                     CheckCompose(window, root, settings);
+                    CheckWorkspaceExtensions(window, root, settings);
                     CheckSmartIndentation(window, root);
                     CheckCSharpProjectCommands(window, root);
                     CheckRetry(window, root);
@@ -59,14 +63,7 @@ internal static class DocumentViews
                     CheckSaveEditing(window, root);
                 }
                 finally { window.Close(); }
-                // Load the production theme without running Builder's startup or showing a window.
-#pragma warning disable WPF0001 // Match App.xaml's Fluent theme in the render host.
-                var app = new Application { ThemeMode = ThemeMode.System };
-#pragma warning restore WPF0001
-                app.Resources.MergedDictionaries.Add(new ResourceDictionary
-                {
-                    Source = new Uri("/Builder;component/Scrollbars.xaml", UriKind.Relative)
-                });
+                LoadFluentTheme();
                 window = new MainWindow(settings);
                 try
                 {
@@ -96,6 +93,204 @@ internal static class DocumentViews
         thread.Start();
         thread.Join();
         failure?.Throw();
+    }
+
+    private static void LoadFluentTheme()
+    {
+        // Load the production theme without running Builder's startup or showing a window.
+#pragma warning disable WPF0001 // Match App.xaml's Fluent theme in the render host.
+        var app = new Application { ThemeMode = ThemeMode.System };
+#pragma warning restore WPF0001
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/Builder;component/Scrollbars.xaml", UriKind.Relative)
+        });
+    }
+
+    private static void CheckWorkspaceExtensions(MainWindow window, string root, string settings)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "discovered-project"));
+        var nested = folder.CreateSubdirectory("src");
+        var json = Path.Combine(nested.FullName, "settings.json");
+        File.WriteAllText(json, "{\n\"port\": }\n");
+        var goFile = Path.Combine(nested.FullName, "main.go");
+        File.WriteAllText(goFile, "package main\n");
+        File.WriteAllText(Path.Combine(nested.FullName, "globally-off.ts"), "const id = 1;\n");
+        File.WriteAllText(Path.Combine(folder.CreateSubdirectory(".git").FullName, "ignored.md"), "# Hidden\n");
+        File.WriteAllText(Path.Combine(folder.FullName, "ignore.txt"), "text");
+        var other = Directory.CreateDirectory(Path.Combine(root, "other-project"));
+        var otherJson = Path.Combine(other.FullName, "settings.json");
+        File.Copy(json, otherJson);
+        var intermediate = Directory.CreateDirectory(Path.Combine(root, "superseded-project"));
+        var caseAlias = Path.Combine(folder.Parent!.FullName, folder.Name.ToUpperInvariant(), "src", "settings.json");
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        var webScript = (CheckBox)window.FindName("WebScriptExtensionEnabled");
+        webScript.IsChecked = false;
+        var processFixture = GoProcessFixture();
+        var standalone = window.StartGoWorkspace(folder.FullName, processFixture, processFixture);
+        var open = window.OpenStartupPath(folder.FullName);
+        WaitFor(window, () => open.IsCompleted);
+        open.GetAwaiter().GetResult();
+        try
+        {
+            standalone.RunApprovedSessionAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            throw new InvalidOperationException("A standalone session survived conversion to a scoped workspace.");
+        }
+        catch (OperationCanceledException) { }
+        if (window.FindName("WorkspaceExtensionButtons") is not Panel buttons ||
+            window.FindName("WorkspaceExtensionLayout") is not ComboBox layout ||
+            window.FindName("WorkspaceExtensionPopup") is not Border popup ||
+            window.FindName("WorkspaceExtensionSwitch") is not ToggleButton toggle)
+            throw new InvalidOperationException("Missing workspace extension controls and layout setting.");
+        WaitFor(window, () => buttons.Children.Count == 1);
+        var grouped = (Button)buttons.Children[0];
+        if (!AutomationProperties.GetName(grouped).Contains("2 need attention", StringComparison.Ordinal))
+            throw new InvalidOperationException("Only detected, globally enabled extensions should contribute to the grouped badge.");
+        var captures = Environment.GetEnvironmentVariable("BUILDER_WORKSPACE_EXTENSION_CAPTURES");
+        Capture("grouped");
+        var opened = window.OpenStartupPath(json);
+        WaitFor(window, () => opened.IsCompleted);
+        opened.GetAwaiter().GetResult();
+        static bool HasDiagnostic(FileDocumentView file) => Enumerable.Range(45, 200)
+            .Any(x => file.Viewport.WarningAt(new Point(x, 34)) is not null);
+        if (tabs.SelectedContent is not FileDocumentView view || HasDiagnostic(view))
+            throw new InvalidOperationException("A discovered workspace extension should start off.");
+        var originalTab = (TabItem)tabs.SelectedItem;
+        layout.SelectedIndex = 1;
+        if (buttons.Children.Count != 2) throw new InvalidOperationException("Individual layout should show both matching icons.");
+        Capture("individual");
+        Button GetButton(string name) => buttons.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b).StartsWith(name, StringComparison.Ordinal));
+        GetButton("JSON").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (toggle.IsChecked != false || popup.Visibility != Visibility.Visible || HasDiagnostic(view))
+            throw new InvalidOperationException("Viewing JSON must clear its attention state without enabling it.");
+        if (AutomationProperties.GetName(GetButton("JSON")).Contains("attention", StringComparison.Ordinal))
+            throw new InvalidOperationException("Opening a flyout must clear only that extension’s attention dot.");
+        var provider = (IToggleProvider)new CheckBoxAutomationPeer((CheckBox)toggle).GetPattern(PatternInterface.Toggle);
+        provider.Toggle();
+        WaitFor(window, () => HasDiagnostic(view));
+        var switchPosition = toggle.TranslatePoint(new Point(), popup);
+        if (switchPosition.Y > 21 || popup.ActualWidth - switchPosition.X - toggle.ActualWidth is < 12 or > 20)
+            throw new InvalidOperationException("The workspace switch must sit in the upper-right corner of the flyout.");
+        Capture("individual-json-on");
+        toggle.IsChecked = false;
+        if (HasDiagnostic(view)) throw new InvalidOperationException("Disabling JSON must clear annotations.");
+        toggle.IsChecked = true;
+        WaitFor(window, () => HasDiagnostic(view));
+        layout.SelectedIndex = 0;
+        if (!HasDiagnostic(view) || buttons.Children.Count != 1)
+            throw new InvalidOperationException("Switching layouts must preserve the active extension.");
+        ((Button)buttons.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (window.FindName("WorkspaceExtensionChoices") is not Panel choices || choices.Children.Count != 2)
+            throw new InvalidOperationException("The grouped picker must show both matching icons.");
+        choices.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b).StartsWith("JSON", StringComparison.Ordinal))
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (toggle.IsChecked != true) throw new InvalidOperationException("Grouped and individual layouts must show the same folder state.");
+        var openGo = window.OpenStartupPath(goFile);
+        WaitFor(window, () => openGo.IsCompleted);
+        openGo.GetAwaiter().GetResult();
+        ((Button)window.FindName("WorkspaceExtensionBack")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        choices.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b).StartsWith("Go,", StringComparison.Ordinal))
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (toggle.IsChecked != false || tabs.SelectedContent is not FileDocumentView goView || goView.Viewport.RequestHover is not null ||
+            !AutomationProperties.GetHelpText(toggle).Contains("trust this folder", StringComparison.Ordinal))
+            throw new InvalidOperationException("Reviewing Go must not approve or start the toolchain.");
+        Capture("grouped-go-off");
+        if (GoToolchain.Discover(null) is not (not null, not null))
+        {
+            provider.Toggle();
+            if (toggle.IsChecked != false || window.FindName("WorkspaceExtensionError") is not TextBlock { Visibility: Visibility.Visible } error ||
+                !error.Text.Contains("Set Up Go", StringComparison.Ordinal))
+                throw new InvalidOperationException("Missing Go tools must leave the switch off and offer a setup instruction.");
+        }
+        var changeFolder = window.OpenStartupPath(other.FullName);
+        WaitFor(window, () => changeFolder.IsCompleted);
+        changeFolder.GetAwaiter().GetResult();
+        var openOther = window.OpenStartupPath(otherJson);
+        WaitFor(window, () => openOther.IsCompleted);
+        openOther.GetAwaiter().GetResult();
+        if (tabs.SelectedContent is not FileDocumentView otherView || HasDiagnostic(otherView))
+            throw new InvalidOperationException("One folder’s enable decision must not activate another folder.");
+        var child = window.OpenStartupPath(nested.FullName);
+        WaitFor(window, () => child.IsCompleted && buttons.Children.Count == 1);
+        if (HasDiagnostic(view)) throw new InvalidOperationException("The newly opened child’s default must supersede its enabled parent.");
+        if (File.Exists(caseAlias))
+        {
+            var alias = window.OpenStartupPath(caseAlias);
+            WaitFor(window, () => alias.IsCompleted);
+            if (tabs.SelectedContent is not FileDocumentView aliasView) throw new InvalidOperationException("Could not open the case alias.");
+            var timer = Stopwatch.StartNew();
+            WaitFor(window, () => HasDiagnostic(aliasView) || timer.ElapsedMilliseconds >= 700);
+            if (HasDiagnostic(aliasView)) throw new InvalidOperationException("A casing alias must still use the active folder’s disabled state.");
+        }
+        var parent = window.OpenStartupPath(folder.FullName);
+        tabs.SelectedItem = originalTab;
+        WaitFor(window, () => parent.IsCompleted && HasDiagnostic(view));
+        var aliasRoot = Path.GetDirectoryName(Path.GetDirectoryName(caseAlias))!;
+        if (Directory.Exists(aliasRoot) && MsBuildLocalFile.DirectoryIdentity(aliasRoot) is { } aliasId &&
+            MsBuildLocalFile.DirectoryIdentity(folder.FullName) == aliasId)
+        {
+            var reopenAlias = window.OpenStartupPath(aliasRoot);
+            WaitFor(window, () => reopenAlias.IsCompleted && HasDiagnostic(view));
+        }
+        _ = window.OpenStartupPath(intermediate.FullName);
+        var winningOpen = window.OpenStartupPath(other.FullName);
+        WaitFor(window, () => winningOpen.IsCompleted);
+        if (HasDiagnostic(view)) throw new InvalidOperationException("A superseded open must not replace the last applied folder when refreshing surviving tabs.");
+        layout.SelectedIndex = 1;
+        var reopened = new MainWindow(settings);
+        try
+        {
+            if (reopened.FindName("WorkspaceExtensionLayout") is not ComboBox { SelectedIndex: 1 })
+                throw new InvalidOperationException("The layout setting must survive a new Builder window.");
+        }
+        finally { reopened.Close(); }
+        layout.SelectedIndex = 0;
+        webScript.IsChecked = true;
+        CheckApprovedGoProcessBoundary(folder.FullName, goFile);
+        Console.WriteLine("PASS workspace extension discovery, grouped and individual routes, scoped JSON activation, and saved layout");
+
+        void Capture(string name)
+        {
+            if (string.IsNullOrEmpty(captures)) return;
+            var surface = (FrameworkElement)window.Content;
+            WaitFor(window, () => true);
+            var bitmap = new RenderTargetBitmap((int)surface.ActualWidth, (int)surface.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(surface);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var stream = File.Create(Path.Combine(captures, name + ".png"));
+            encoder.Save(stream);
+        }
+    }
+
+    private static string GoProcessFixture() => Path.Combine(Environment.SystemDirectory, "whoami.exe");
+
+    private static void CheckApprovedGoProcessBoundary(string folder, string goFile)
+    {
+        // A known local executable that exits without speaking LSP. The real
+        // launcher must start it from approval (no open buffer) exactly once.
+        var exitsImmediately = GoProcessFixture();
+        using var server = new GoLanguageServer(exitsImmediately, exitsImmediately, folder, approvedSessionOnly: true);
+        ExpectNoSession();
+        try
+        {
+            server.RunApprovedSessionAsync().WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+            throw new InvalidOperationException("The protocol fixture unexpectedly initialized.");
+        }
+        catch (IOException error) when (error.Message.StartsWith("The Go language server", StringComparison.Ordinal) &&
+                                       !error.Message.Contains("approved", StringComparison.Ordinal)) { }
+        ExpectNoSession();
+        Console.WriteLine("PASS scoped Go analysis cannot launch or restart the explicitly approved one-shot process");
+
+        void ExpectNoSession()
+        {
+            try
+            {
+                server.AnalyzeAsync(goFile, "package main", 1, default).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                throw new InvalidOperationException("Analysis unexpectedly proceeded without a live, explicitly approved session.");
+            }
+            catch (IOException error) when (error.Message.Contains("approved Go session", StringComparison.Ordinal)) { }
+        }
     }
 
     private static void CheckTerminalTab(MainWindow window)

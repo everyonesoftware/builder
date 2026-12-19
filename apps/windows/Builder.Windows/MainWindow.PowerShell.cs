@@ -30,7 +30,7 @@ public partial class MainWindow
 
     private FileDocumentView? SelectedPowerShellView() => powerShellEnabled &&
         DocumentTabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { Document: not null } view } &&
-        PowerShellAnalysis.Supports(path) ? view : null;
+        PowerShellAnalysis.Supports(path) && WorkspaceAllows(WorkspaceLanguage.PowerShell, path) ? view : null;
 
     private void RefreshPowerShellCommands() => GoToPowerShellDefinitionItem.IsEnabled = SelectedPowerShellView() is not null;
 
@@ -78,7 +78,7 @@ public partial class MainWindow
 
     private async void AnalyzePowerShell(string path, TabItem tab, FileDocumentView view)
     {
-        if (!powerShellEnabled || !PowerShellAnalysis.Supports(path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+        if (!powerShellEnabled || !PowerShellAnalysis.Supports(path) || !WorkspaceAllows(WorkspaceLanguage.PowerShell, path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
         if (document.Text.Length > PowerShellAnalysis.MaxSourceLength)
         {
             view.ShowPowerShell(null, "This file exceeds the PowerShell syntax analysis limit.");

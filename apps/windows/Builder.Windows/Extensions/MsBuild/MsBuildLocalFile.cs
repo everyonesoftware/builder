@@ -22,8 +22,26 @@ internal static class MsBuildLocalFile
 
     internal static FileStream? TryOpen(string path, out Identity? identity, bool ignoreCase = true)
     {
+        var handle = TryOpenHandle(path, directory: false, out identity, ignoreCase);
+        if (handle is null) return null;
+        try { return new FileStream(handle, FileAccess.Read); }
+        catch (Exception error) when (error is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException)
+        {
+            handle.Dispose();
+            return null;
+        }
+    }
+
+    internal static Identity? DirectoryIdentity(string path)
+    {
+        using var handle = TryOpenHandle(path, directory: true, out var identity, ignoreCase: false);
+        return identity;
+    }
+
+    private static SafeFileHandle? TryOpenHandle(string path, bool directory, out Identity? identity, bool ignoreCase)
+    {
         identity = null;
-        if (!IsLocalPath(path) || path.Length > 32760) return null;
+        if ((!IsLocalPath(path) && !(directory && path.Length == 3 && Path.IsPathFullyQualified(path))) || path.Length > 32760) return null;
         try
         {
             var root = Path.GetPathRoot(path)!;
@@ -31,6 +49,7 @@ internal static class MsBuildLocalFile
             using var volume = CreateFileW(root, 0x80 /* FILE_READ_ATTRIBUTES */, ShareAll, 0, 3 /* OPEN_EXISTING */,
                 0x02200000 /* BACKUP_SEMANTICS | OPEN_REPARSE_POINT */, 0);
             if (volume.IsInvalid || !Regular(volume, directory: true)) return null;
+            if (directory && path.Length == root.Length) { identity = GetIdentity(volume); return null; }
 
             // Resolve relative to an already opened root. OBJ_DONT_REPARSE rejects a redirect at any
             // component inside the volume, so validation and reading refer to the very same open file.
@@ -42,17 +61,16 @@ internal static class MsBuildLocalFile
                 var length = checked((ushort)(relative.Length * 2));
                 Marshal.StructureToPtr(new UnicodeName(length, characters), name, false);
                 var attributes = new ObjectAttributes(volume.DangerousGetHandle(), name, ignoreCase);
-                var result = NtOpenFile(out var handle, 0x00100081 /* SYNCHRONIZE | READ_ATTRIBUTES | READ_DATA */,
-                    ref attributes, out _, ShareAll, 0x60 /* SYNCHRONOUS_IO_NONALERT | NON_DIRECTORY_FILE */);
-                if (result != 0 || handle.IsInvalid || !Regular(handle, directory: false))
+                var result = NtOpenFile(out var handle, directory ? 0x00100080u : 0x00100081u /* SYNCHRONIZE | READ_ATTRIBUTES [| READ_DATA] */,
+                    ref attributes, out _, ShareAll, directory ? 0x21u : 0x60u /* SYNCHRONOUS_IO_NONALERT | DIRECTORY or NON_DIRECTORY */);
+                if (result != 0 || handle.IsInvalid || !Regular(handle, directory))
                 {
                     handle.Dispose();
                     return null;
                 }
                 GC.KeepAlive(volume);
-                if (GetFileId(handle, 18 /* FileIdInfo */, out var id, 24)) identity = new(id.Volume, id.Low, id.High);
-                try { return new FileStream(handle, FileAccess.Read); }
-                catch { handle.Dispose(); throw; }
+                identity = GetIdentity(handle);
+                return handle;
             }
             finally { Marshal.FreeHGlobal(name); Marshal.FreeHGlobal(characters); }
         }
@@ -61,6 +79,9 @@ internal static class MsBuildLocalFile
             return null;
         }
     }
+
+    private static Identity? GetIdentity(SafeFileHandle handle) => GetFileId(handle, 18 /* FileIdInfo */, out var id, 24) &&
+        (id.Low != 0 || id.High != 0) ? new(id.Volume, id.Low, id.High) : null;
 
     private const uint ShareAll = 7;
     private static bool Regular(SafeFileHandle file, bool directory) => GetFileFlags(file, 9 /* FileAttributeTagInfo */, out var info, 8) &&

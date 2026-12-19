@@ -46,7 +46,7 @@ public partial class MainWindow
 
     private async void AnalyzeCompose(string path, TabItem tab, FileDocumentView view)
     {
-        if (!composeEnabled || !ComposeAnalysis.Supports(path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+        if (!composeEnabled || !ComposeAnalysis.Supports(path) || !WorkspaceAllows(WorkspaceLanguage.Compose, path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
         if (document.Text.Length > ComposeAnalysis.MaxSourceLength)
         {
             view.ShowCompose(null, "This file exceeds the Docker Compose analysis limit.");
