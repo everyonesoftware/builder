@@ -33,7 +33,7 @@ public partial class MainWindow
     private string workspaceExtensionLayoutFile = "";
     private string? appliedWorkspaceExtensionRoot;
     private ExplorerFolder? appliedWorkspaceExtensionFolder;
-    private string? workspaceGoApproval;
+    private GoApproval? workspaceGoApproval;
     private bool useIndividualExtensionButtons;
     private bool syncingWorkspaceSwitch;
     private bool WorkspaceExtensionFlyoutOpen => WorkspaceExtensionPopup.Visibility == Visibility.Visible;
@@ -120,9 +120,9 @@ public partial class MainWindow
         if (workspaceGoApproval is { } approved)
         {
             workspaceGoApproval = null;
-            workspaceExtensionStates[approved][WorkspaceLanguage.Go] = false;
-            StopGoWorkspace(approved);
-            RefreshWorkspaceExtensionDocuments(workspaceLanguages.Single(entry => entry.Language == WorkspaceLanguage.Go), approved);
+            workspaceExtensionStates[approved.Root][WorkspaceLanguage.Go] = false;
+            StopGoWorkspace(approved.Root);
+            RefreshWorkspaceExtensionDocuments(workspaceLanguages.Single(entry => entry.Language == WorkspaceLanguage.Go), approved.Root);
         }
     }
 
@@ -351,6 +351,8 @@ public partial class MainWindow
         WorkspaceExtensionNote.Visibility = WorkspaceExtensionNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetHelpText(WorkspaceExtensionSwitch, WorkspaceExtensionNote.Text);
         WorkspaceExtensionError.Visibility = Visibility.Collapsed;
+        if (extension.Language == WorkspaceLanguage.Go && workspaceGoApproval?.Root == root && !goServers.ContainsKey(root))
+            ShowMissingWorkspaceGoTools();
         AutomationProperties.SetName(WorkspaceExtensionSwitch, $"{extension.Name} for this folder");
         SetWorkspaceSwitch(states[extension.Language]);
         WorkspaceExtensionPicker.Visibility = Visibility.Collapsed;

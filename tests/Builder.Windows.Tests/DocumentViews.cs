@@ -195,13 +195,62 @@ internal static class DocumentViews
             !AutomationProperties.GetHelpText(toggle).Contains("trust this folder", StringComparison.Ordinal))
             throw new InvalidOperationException("Reviewing Go must not approve or start the toolchain.");
         Capture("grouped-go-off");
-        if (GoToolchain.Discover(null) is not (not null, not null))
+        var discoverTools = window.DiscoverGoTools;
+        var servers = (System.Collections.IDictionary)typeof(MainWindow)
+            .GetField("goServers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+        try
         {
+            string? detectedServer = null;
+            window.DiscoverGoTools = configured => (configured ?? processFixture, detectedServer);
             provider.Toggle();
-            if (toggle.IsChecked != false || window.FindName("WorkspaceExtensionError") is not TextBlock { Visibility: Visibility.Visible } error ||
-                !error.Text.Contains("Set Up Go", StringComparison.Ordinal))
-                throw new InvalidOperationException("Missing Go tools must leave the switch off and offer a setup instruction.");
+            if (toggle.IsChecked != true || window.FindName("WorkspaceExtensionError") is not TextBlock { Visibility: Visibility.Visible } error ||
+                !error.Text.Contains("Set Up Go", StringComparison.Ordinal) || servers.Contains(folder.FullName))
+                throw new InvalidOperationException("Missing Go tools must retain folder approval and offer a setup instruction.");
+            var setup = window.CreateGoSetupDialog();
+            try
+            {
+                if (setup.FindName("Next") is not Button { Visibility: Visibility.Visible, Content: "Install gopls" })
+                    throw new InvalidOperationException("Go setup must still offer installation when gopls is missing.");
+                detectedServer = processFixture;
+                // Refresh through the same path that runs after installation or selecting an SDK.
+                const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+                var refreshTools = typeof(GoSetupDialog).GetMethod("RefreshTools", privateInstance)!;
+                refreshTools.Invoke(setup, null);
+                if (setup.FindName("Next") is not Button { Visibility: Visibility.Collapsed } || !servers.Contains(folder.FullName))
+                    throw new InvalidOperationException("Tools becoming ready must start the approved workspace without another action.");
+
+                var firstServer = servers[folder.FullName];
+                var alternateSdk = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "alternate-sdk")).FullName, "go.exe");
+                File.Copy(processFixture, alternateSdk);
+                typeof(GoSetupDialog).GetField("configuredGo", privateInstance)!.SetValue(setup, alternateSdk);
+                refreshTools.Invoke(setup, null);
+                if (toggle.IsChecked != true || servers[folder.FullName] is not GoLanguageServer replacement ||
+                    ReferenceEquals(replacement, firstServer) || !Equals(typeof(GoLanguageServer).GetField("go", privateInstance)!.GetValue(replacement), alternateSdk))
+                    throw new InvalidOperationException("Changing Go SDK must rebind the existing folder approval to the new SDK.");
+                refreshTools.Invoke(setup, null);
+                if (!ReferenceEquals(servers[folder.FullName], replacement))
+                    throw new InvalidOperationException("Detecting the same SDK again must not interrupt the approved session.");
+            }
+            finally { setup.Close(); }
+            WaitFor(window, () => toggle.IsChecked == false && !servers.Contains(folder.FullName));
+            provider.Toggle();
+            if (!servers.Contains(folder.FullName))
+                throw new InvalidOperationException("With tools ready, the folder switch alone must start the server.");
+            WaitFor(window, () => toggle.IsChecked == false && !servers.Contains(folder.FullName));
+            window.DiscoverGoTools = _ => (null, null);
+            provider.Toggle();
+            provider.Toggle();
+            window.DiscoverGoTools = _ => (processFixture, processFixture);
+            var afterDisable = window.CreateGoSetupDialog();
+            try
+            {
+                if (toggle.IsChecked != false || servers.Contains(folder.FullName))
+                    throw new InvalidOperationException("Tool setup must not start Go after folder approval is revoked.");
+            }
+            finally { afterDisable.Close(); }
         }
+        finally { window.DiscoverGoTools = discoverTools; }
+        Console.WriteLine("PASS Go folder switch starts Go directly or after tools become available, without Continue");
         var changeFolder = window.OpenStartupPath(other.FullName);
         WaitFor(window, () => changeFolder.IsCompleted);
         changeFolder.GetAwaiter().GetResult();
@@ -1317,6 +1366,25 @@ internal static class DocumentViews
 
     private static void CheckGo(MainWindow window, string root, string settings, bool nativeDialog = false)
     {
+        var toolsPath = Directory.CreateDirectory(Path.Combine(root, "go-setup-tools")).FullName;
+        var sdk = Path.Combine(toolsPath, "go.exe");
+        File.Copy(GoProcessFixture(), sdk);
+        File.Copy(GoProcessFixture(), Path.Combine(toolsPath, "gopls.exe"));
+        var previousPath = Environment.GetEnvironmentVariable("PATH");
+        Environment.SetEnvironmentVariable("PATH", toolsPath + Path.PathSeparator + previousPath);
+        try
+        {
+            var dialog = new GoSetupDialog(sdk, (_, _, _) => { }, GoToolchain.Discover);
+            try
+            {
+                if (dialog.FindName("SdkState") is not TextBlock { Text.Length: > 0 } ||
+                    dialog.FindName("Next") is not Button { Visibility: Visibility.Collapsed })
+                    throw new InvalidOperationException("With tools ready, Go setup must not offer a Continue action.");
+            }
+            finally { dialog.Close(); }
+        }
+        finally { Environment.SetEnvironmentVariable("PATH", previousPath); }
+
         const string source = "package main\r\nimport \"flag\"\r\nfunc main() {\r\n\tflags := flag.NewFlagSet(\"Roost 🏔\", flag.ContinueOnError)\r\n" +
             "\tport := flags.Int(\"port\", 0, \"loopback port\")\r\n\t_ = *port == \"3000\"\r\n}\r\n";
         var fixture = Path.Combine(root, "go-workspace");
@@ -1336,8 +1404,14 @@ internal static class DocumentViews
         if (((FileDocumentView)file.Content).FindName("GoFileSetup") is not Button { Visibility: Visibility.Visible } setup ||
             viewport.RequestHover is not null || PaintsColor(viewport))
             throw new InvalidOperationException("A Go file must expose setup without starting a parser or language server before consent.");
-        ((IInvokeProvider)new ButtonAutomationPeer(setup).GetPattern(PatternInterface.Invoke)).Invoke();
-        WaitFor(window, () => tabs.SelectedItem == window.FindName("ExtensionsTab"));
+        var discoverTools = window.DiscoverGoTools;
+        try
+        {
+            window.DiscoverGoTools = _ => (null, null);
+            ((IInvokeProvider)new ButtonAutomationPeer(setup).GetPattern(PatternInterface.Invoke)).Invoke();
+            WaitFor(window, () => tabs.SelectedItem == window.FindName("ExtensionsTab"));
+        }
+        finally { window.DiscoverGoTools = discoverTools; }
         if (nativeDialog) CheckGoSetupDialog(window);
         tabs.SelectedItem = file;
         CheckGoApprovalScope(window, fixture, path, setup);

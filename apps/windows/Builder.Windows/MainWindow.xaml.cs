@@ -330,7 +330,7 @@ public partial class MainWindow : Window
         var view = new FileDocumentView { DefinitionLine = definition?.Line ?? sourceLine, MsBuildProject = msBuildProject,
             DefinitionOnly = isSourceLink, CSharpDefinitionColumn = sourceColumn };
         ConfigureCSharpSource(path, view);
-        if (IsGo(path)) view.GoSetupRequested += () => OpenToolTab(ExtensionsTab);
+        if (IsGo(path)) view.GoSetupRequested += () => RequestGoForFile(path);
         view.Viewport.DocumentationRequested += uri => OpenInBrowser(uri.AbsoluteUri);
         view.Viewport.DefinitionRequested += async (source, project) =>
             await OpenFileAsync(source.Path, definition: source, msBuildProject: project);

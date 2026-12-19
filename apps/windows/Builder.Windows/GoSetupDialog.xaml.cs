@@ -10,19 +10,23 @@ public partial class GoSetupDialog : Window
 {
     private (string? Go, string? Gopls) detected;
     private bool busy;
-    internal string? ConfiguredGo { get; private set; }
-    internal (string Go, string Gopls)? Tools => detected is ({ } go, { } gopls) ? (go, gopls) : null;
+    private string? configuredGo;
+    private readonly Action<string?, string, string> toolsReady;
+    private readonly Func<string?, (string? Go, string? Gopls)> discoverTools;
 
-    internal GoSetupDialog(string? configuredGo)
+    internal GoSetupDialog(string? configuredGo, Action<string?, string, string> toolsReady,
+        Func<string?, (string? Go, string? Gopls)> discoverTools)
     {
-        ConfiguredGo = configuredGo;
+        this.configuredGo = configuredGo;
+        this.toolsReady = toolsReady;
+        this.discoverTools = discoverTools;
         InitializeComponent();
         RefreshTools();
     }
 
     private void RefreshTools()
     {
-        detected = GoToolchain.Discover(ConfiguredGo);
+        detected = discoverTools(configuredGo);
         SdkState.Text = detected.Go ?? "Not found";
         SdkState.ToolTip = detected.Go;
         ServerState.Text = detected.Gopls ?? "Not installed";
@@ -31,8 +35,10 @@ public partial class GoSetupDialog : Window
         {
             (null, _) => ("Install the Go SDK and gopls to enable Go features. You can keep editing without them.", "Install Go SDK…"),
             (_, null) => ("The Go SDK is available. Install gopls to enable language features.", "Install gopls"),
-            _ => ("The Go SDK and gopls are available. Enable language features for a trusted workspace.", "Continue"),
+            _ => ("The Go SDK and gopls are available. Go analysis runs only in folders you enable.", ""),
         };
+        Next.Visibility = detected is (not null, not null) ? Visibility.Collapsed : Visibility.Visible;
+        if (detected is ({ } go, { } gopls)) toolsReady(configuredGo, go, gopls);
     }
 
     private void BrowseClick(object sender, RoutedEventArgs e)
@@ -44,15 +50,14 @@ public partial class GoSetupDialog : Window
             ShowFailure("Choose the Go SDK’s go.exe executable.");
             return;
         }
-        ConfiguredGo = picker.FileName;
+        configuredGo = picker.FileName;
         Failure.Visibility = Visibility.Collapsed;
         RefreshTools();
     }
 
     private async void NextClick(object sender, RoutedEventArgs e)
     {
-        if (busy) return;
-        if (Tools is not null) { DialogResult = true; return; }
+        if (busy || detected is (not null, not null)) return;
         var go = detected.Go;
         if (go is null)
         {

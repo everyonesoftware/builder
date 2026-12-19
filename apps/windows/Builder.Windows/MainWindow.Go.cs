@@ -19,6 +19,8 @@ public partial class MainWindow
     private bool goEnabled;
     private int goVersion;
     private sealed record GoSnapshot(GoLanguageServer Server, TextDocument Document, int Version);
+    private sealed record GoApproval(string Root, MsBuildLocalFile.Identity Identity);
+    internal Func<string?, (string? Go, string? Gopls)> DiscoverGoTools { get; set; } = GoToolchain.Discover;
 
     private static bool IsGo(string path) => Path.GetExtension(path).Equals(".go", StringComparison.OrdinalIgnoreCase);
 
@@ -84,62 +86,78 @@ public partial class MainWindow
     private void ShowGoSetup(object sender, RoutedEventArgs e)
     {
         if (!goEnabled) return;
-        var origin = lastFileTab is { Tag: string path } && IsGo(path) ? lastFileTab : null;
-        var setup = new GoSetupDialog(configuredGoExecutable) { Owner = this };
-        if (setup.ShowDialog() != true || setup.Tools is not { } tools) return;
-        if (setup.ConfiguredGo != configuredGoExecutable)
+        var setup = CreateGoSetupDialog();
+        setup.Owner = this;
+        setup.ShowDialog();
+    }
+
+    internal GoSetupDialog CreateGoSetupDialog() => new(configuredGoExecutable, GoToolsReady, DiscoverGoTools);
+
+    private void GoToolsReady(string? configuredGo, string go, string gopls)
+    {
+        var sdkChanged = configuredGo != configuredGoExecutable;
+        if (sdkChanged)
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(goExecutableFile)!);
-                File.WriteAllText(goExecutableFile, setup.ConfiguredGo ?? "");
-                configuredGoExecutable = setup.ConfiguredGo;
-                StopGo();
-                RefreshGoDocuments();
+                File.WriteAllText(goExecutableFile, configuredGo ?? "");
+                configuredGoExecutable = configuredGo;
             }
             catch (Exception error) when (IsFileError(error))
             {
                 GoToolsStatus.Text = "Couldn’t save the Go executable location.";
                 return;
             }
+            // Retire processes using the old SDK without revoking the folder's approval.
+            StopGoSessions();
         }
         GoToolsStatus.Text = "Go SDK and gopls detected";
-        if (origin?.Tag is not string file) return;
-        var workspace = GoWorkspaceFor(file);
-        var scoped = ExtensionFolderFor(file) is not null;
-        var folder = workspaceFolder;
-        if (scoped && (!string.Equals(workspace, appliedWorkspaceExtensionRoot, StringComparison.Ordinal) ||
-            folder != appliedWorkspaceExtensionFolder || !IsLocalExtensionDirectory(workspace))) return;
-        if (!goServers.ContainsKey(workspace) || scoped && workspaceGoApproval != workspace)
+        string? startedWorkspace = null;
+        if (goEnabled && workspaceGoApproval is { } approval && !goServers.ContainsKey(approval.Root))
         {
-            if (MessageBox.Show(this, $"Enable Go language features for this trusted workspace?\n\n{workspace}\n\ngopls reads the workspace and invokes your Go toolchain. Builder does not request dependency downloads. Continue only if you trust the workspace.",
-                "Go workspace", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             try
             {
-                if (scoped)
+                if (approval.Root != appliedWorkspaceExtensionRoot || workspaceFolder != appliedWorkspaceExtensionFolder ||
+                    MsBuildLocalFile.DirectoryIdentity(approval.Root) != approval.Identity)
                 {
-                    if (workspaceFolder != folder || !IsLocalExtensionDirectory(workspace)) return;
-                    ApproveWorkspaceGo(workspace, tools.Go, tools.Gopls);
-                    RefreshGoDocuments(workspace);
+                    GoWorkspaceExited(approval.Root);
                 }
-                else StartGoWorkspace(workspace, tools.Go, tools.Gopls);
+                else
+                {
+                    StartApprovedWorkspaceGo(approval.Root, go, gopls);
+                    WorkspaceExtensionError.Visibility = Visibility.Collapsed;
+                    startedWorkspace = approval.Root;
+                }
             }
             catch (Exception error) when (GoError(error))
             {
+                GoWorkspaceExited(approval.Root);
                 GoToolsStatus.Text = "Couldn’t start gopls. Check your Go tools and try again.";
-                return;
             }
         }
-        RenderWorkspaceExtensionButtons();
-        ActivateTab(origin);
+        if (sdkChanged || startedWorkspace is not null) RefreshGoDocuments(sdkChanged ? null : startedWorkspace);
     }
 
-    private void ApproveWorkspaceGo(string workspace, string go, string gopls)
+    private void RequestGoForFile(string file)
     {
-        StopGoWorkspace(workspace);
+        if (!goEnabled) return;
+        if (ExtensionFolderFor(file) is not null || DiscoverGoTools(configuredGoExecutable) is not ({ } go, { } gopls))
+        {
+            OpenToolTab(ExtensionsTab);
+            return;
+        }
+        var workspace = GoWorkspaceFor(file);
+        if (!goServers.ContainsKey(workspace) && IsLocalExtensionDirectory(workspace) &&
+            MessageBox.Show(this, $"Enable Go language features for this folder?\n\n{workspace}\n\ngopls reads this folder and invokes your Go toolchain. Enable only if you trust this folder.",
+            "Go workspace", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes &&
+            goEnabled && ExtensionFolderFor(file) is null && !goServers.ContainsKey(workspace) && IsLocalExtensionDirectory(workspace))
+            StartGoWorkspace(workspace, go, gopls);
+    }
+
+    private void StartApprovedWorkspaceGo(string workspace, string go, string gopls)
+    {
         var server = RegisterGoWorkspace(workspace, go, gopls, approvedSessionOnly: true);
-        workspaceGoApproval = workspace;
-        workspaceExtensionStates[workspace][WorkspaceLanguage.Go] = true;
         _ = WatchApprovedWorkspaceGoAsync(workspace, server);
     }
 
@@ -156,7 +174,7 @@ public partial class MainWindow
     private void GoWorkspaceExited(string workspace)
     {
         StopGoWorkspace(workspace);
-        if (string.Equals(workspaceGoApproval, workspace, StringComparison.Ordinal))
+        if (workspaceGoApproval?.Root == workspace)
         {
             workspaceGoApproval = null;
             workspaceExtensionStates[workspace][WorkspaceLanguage.Go] = false;
@@ -179,16 +197,26 @@ public partial class MainWindow
             StopGoWorkspace(workspace);
             return true;
         }
-        if (!IsLocalExtensionDirectory(workspace)) return GoFailure("Go tools can’t be enabled for this folder.");
+        if (MsBuildLocalFile.DirectoryIdentity(workspace) is not { } identity)
+            return GoFailure("Go tools can’t be enabled for this folder.");
         try
         {
-            if (GoToolchain.Discover(configuredGoExecutable) is not ({ } go, { } gopls))
-                return GoFailure("Go SDK and gopls are required. Use Set Up Go in View → Extensions, then try again.");
-            ApproveWorkspaceGo(workspace, go, gopls);
+            workspaceGoApproval = new(workspace, identity);
+            if (DiscoverGoTools(configuredGoExecutable) is ({ } go, { } gopls))
+                StartApprovedWorkspaceGo(workspace, go, gopls);
+            else ShowMissingWorkspaceGoTools();
             return true;
         }
-        catch (Exception error) when (GoError(error)) { return GoFailure("Couldn’t start gopls. Check your Go tools and try again."); }
+        catch (Exception error) when (GoError(error))
+        {
+            workspaceGoApproval = null;
+            StopGoWorkspace(workspace);
+            return GoFailure("Couldn’t start gopls. Check your Go tools and try again.");
+        }
     }
+
+    private void ShowMissingWorkspaceGoTools() =>
+        GoFailure("Go is enabled for this folder. Use Set Up Go in View → Extensions to install the missing tools. Analysis starts when they’re ready.");
 
     private bool GoFailure(string message)
     {
@@ -229,13 +257,13 @@ public partial class MainWindow
     {
         if (!IsGo(path) || !goEnabled || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
         if (ExtensionFolderFor(path) is { } folder &&
-            (!string.Equals(workspaceGoApproval, folder, StringComparison.Ordinal) ||
+            (workspaceGoApproval?.Root != folder ||
              !WorkspaceAllows(WorkspaceLanguage.Go, path) || !IsLocalExtensionDirectory(Path.GetDirectoryName(path)!))) return;
         var oversized = document.Text.Length > TreeSitterSyntax.MaxSourceLength;
         if (oversized) CloseGoFile(path);
         if (!goServers.TryGetValue(GoWorkspaceFor(path), out var server))
         {
-            view.SetGoSetup("Go · Set up…");
+            view.SetGoSetup(ExtensionFolderFor(path) is null ? "Go · Enable or set up…" : "Go · Set up…");
             return;
         }
         if (oversized)
@@ -290,8 +318,13 @@ public partial class MainWindow
 
     private void StopGo()
     {
-        if (workspaceGoApproval is { } approved) workspaceExtensionStates[approved][WorkspaceLanguage.Go] = false;
+        if (workspaceGoApproval is { } approved) workspaceExtensionStates[approved.Root][WorkspaceLanguage.Go] = false;
         workspaceGoApproval = null;
+        StopGoSessions();
+    }
+
+    private void StopGoSessions()
+    {
         goSnapshots.Clear();
         foreach (var server in goServers.Values) server.Dispose();
         goServers.Clear();
