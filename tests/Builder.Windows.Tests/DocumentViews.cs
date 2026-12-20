@@ -1475,9 +1475,6 @@ internal static class DocumentViews
             ("csproj", "MsBuildExtensionMode", "<Project>\n  <ItemGroup", " />", "\n  "),
             ("csproj", "MsBuildExtensionMode", "<Project>\n  <!-- ", "<ItemGroup>", "\n  "),
             ("csproj", "MsBuildExtensionMode", "<Project>\n  <ItemGroup>", "</ItemGroup>", "\n  "),
-            ("cs", "CSharpExtensionMode", "class C\n{\n    void M() ", "{", "\n        "),
-            ("cs", "CSharpExtensionMode", "class C\n{\n    // ", "{", "\n    "),
-            ("cs", "CSharpExtensionMode", "class C\n{\n    string s = @\"x\n", "{", "\n"),
         })
         {
             var path = Path.Combine(root, $"indent-{Guid.NewGuid():N}.{extension}");
@@ -1532,7 +1529,7 @@ internal static class DocumentViews
             throw new InvalidOperationException("Pressing Enter repeatedly must not change indentation as later lines move.");
         boundaryView.Viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
         boundaryView.Viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
-        Console.WriteLine("PASS JSON, MSBuild and C# smart Enter uses current syntax, respects toggles and undoes in one step");
+        Console.WriteLine("PASS JSON and MSBuild smart Enter uses current syntax, respects toggles and undoes in one step");
     }
 
     private static void CheckSaveEditing(MainWindow window, string root)
@@ -2810,7 +2807,6 @@ internal static class DocumentViews
     {
         var path = Path.Combine(root, "Hike.CS");
         const string source = "namespace Trails;\r\npublic record Hike(string Name)\r{\n    public string Label => $\"🏔 {Name}\";\r\n\tint Km => ;\n\tint Mi => ;\n}";
-        CheckCSharpRanges(source);
         File.WriteAllText(path, source);
         _ = window.OpenStartupPath(path);
         var tabs = (TabControl)window.FindName("DocumentTabs");
@@ -2822,26 +2818,11 @@ internal static class DocumentViews
         var file = (TabItem)tabs.SelectedItem;
         var viewport = ((FileDocumentView)file.Content).Viewport;
         TextElement.SetForeground(viewport, Brushes.Black);
-        Point? DiagnosticPoint(int row) => Enumerable.Range(45, 400).Select(x => (Point?)new Point(x, row * 22 + 12))
-            .FirstOrDefault(point => viewport.WarningAt(point!.Value) is not null);
-        string? Diagnostic() => DiagnosticPoint(4) is { } point ? viewport.WarningAt(point) : null;
-        WaitFor(window, () => Diagnostic() is not null && (SystemParameters.HighContrast || PaintsColor(viewport)));
-        if (!(Diagnostic() ?? "").StartsWith("CS1525:", StringComparison.Ordinal) || viewport.WarningAt(new Point(60, 12)) is not null ||
-            (!SystemParameters.HighContrast && !PaintsWarning(viewport, 4)))
-            throw new InvalidOperationException($"C# should paint an inline squiggle and show the parser diagnostic at the affected range only: {Diagnostic()}");
-
-        var firstPoint = DiagnosticPoint(4)!.Value;
-        var secondPoint = DiagnosticPoint(5)!.Value;
-        if (viewport.WarningAt(firstPoint) != viewport.WarningAt(secondPoint))
-            throw new InvalidOperationException("The C# hover fixture needs two identical messages on separate ranges.");
-        var hoverTimer = (DispatcherTimer)typeof(TextViewport).GetField("warningHoverTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(viewport)!;
-        viewport.UpdateWarningHover(firstPoint);
-        if (!hoverTimer.IsEnabled) throw new InvalidOperationException("Entering a diagnostic should start the hover timer.");
-        hoverTimer.Stop(); // Model an elapsed timer without showing a tooltip on the desktop.
-        viewport.UpdateWarningHover(firstPoint);
-        if (hoverTimer.IsEnabled) throw new InvalidOperationException("Staying on one diagnostic should not restart the hover timer.");
-        viewport.UpdateWarningHover(secondPoint);
-        if (!hoverTimer.IsEnabled) throw new InvalidOperationException("Moving to a diagnostic with the same text should restart the hover timer.");
+        var pending = (System.Collections.IDictionary)typeof(MainWindow).GetField("pendingAnalysis", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+        WaitFor(window, () => !pending.Contains(file));
+        if (PaintsColor(viewport) || Enumerable.Range(45, 400).Any(x => viewport.WarningAt(new Point(x, 4 * 22 + 12)) is not null) ||
+            viewport.RequestHover is not null || ((MenuItem)window.FindName("GoToCSharpDefinitionItem")).IsEnabled)
+            throw new InvalidOperationException("Standalone C# must be plain text with no C# diagnostics, hover, or navigation.");
 
         var menu = (MenuItem)window.FindName("ExtensionsItem");
         menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
@@ -2855,24 +2836,12 @@ internal static class DocumentViews
         finally { second.Close(); }
         file.IsSelected = true;
         WaitFor(window, () => VisibleText(tabs) == source);
-        if (PaintsColor(viewport) || Diagnostic() is not null || PaintsWarning(viewport, 4))
-            throw new InvalidOperationException("Disabling C# should clear syntax colors and diagnostics without changing the open source.");
         toggle.SelectedIndex = 1;
-        WaitFor(window, () => Diagnostic() is not null && (SystemParameters.HighContrast || PaintsColor(viewport)));
-        var insertion = source.IndexOf("=> ;", StringComparison.Ordinal) + 3;
-        viewport.PlaceCaret(insertion);
-        viewport.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
-            new TextComposition(InputManager.Current, viewport, "42")) { RoutedEvent = TextCompositionManager.TextInputEvent });
-        if (((FileDocumentView)file.Content).Document?.Text != source.Insert(insertion, "42") ||
-            (!SystemParameters.HighContrast && !PaintsColor(viewport)) || Diagnostic() is not null)
-            throw new InvalidOperationException("A C# edit must retain existing colors but invalidate stale diagnostics before reanalysis.");
-        WaitFor(window, () => DiagnosticPoint(5) is not null);
-        if (Diagnostic() is not null)
-            throw new InvalidOperationException("Updated analysis must replace the diagnostics for the previous buffer.");
-        viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
-        WaitFor(window, () => VisibleText(tabs) == source && Diagnostic() is not null);
+        WaitFor(window, () => !pending.Contains(file));
+        if (PaintsColor(viewport) || viewport.RequestHover is not null)
+            throw new InvalidOperationException("Re-enabling C# without a workspace must not activate language services.");
         while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
-        Console.WriteLine("PASS C# source colors during edits, refreshed inline diagnostics and persistent toggle");
+        Console.WriteLine("PASS standalone C# stays plain text and extension mode persists");
     }
 
     private static void CheckCSharpProjectCommands(MainWindow window, string root, string? roslynExecutable = null)
@@ -2902,9 +2871,13 @@ internal static class DocumentViews
             WaitFor(window, () => opened.IsCompleted);
             opened.GetAwaiter().GetResult();
             _ = window.OpenStartupPath(unapprovedFile);
-            WaitFor(window, () => tabs.SelectedContent is FileDocumentView { Document: not null } current &&
-                Equals(((TabItem)tabs.SelectedItem).Tag, unapprovedFile) && Enumerable.Range(45, 350).Any(x =>
-                    current.Viewport.WarningAt(new Point(x, 12)) is not null));
+            WaitFor(window, () => tabs.SelectedContent is FileDocumentView { Document: not null } &&
+                Equals(((TabItem)tabs.SelectedItem).Tag, unapprovedFile));
+            AssertNoCSharpSupport(window, (FileDocumentView)tabs.SelectedContent);
+            WaitForWorkspaceExtensionScan(window);
+            OpenWorkspaceExtensionFlyout(window);
+            ToggleProvider(WorkspaceExtensionSwitch(window, "CSharp")).Toggle();
+            AssertNoCSharpSupport(window, (FileDocumentView)tabs.SelectedContent);
             while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
             Console.WriteLine("PASS C# commands preserve raw hit tests and block project loading until setup and folder approval");
             return;
@@ -2937,7 +2910,8 @@ internal static class DocumentViews
         var appTab = (TabItem)tabs.SelectedItem;
         var appView = (FileDocumentView)appTab.Content;
         var sourceView = appView.Viewport;
-        WaitFor(window, () => sourceView.RequestHover is not null, timeoutMs: 30000);
+        TextElement.SetForeground(sourceView, Brushes.Black);
+        WaitFor(window, () => sourceView.RequestHover is not null && (SystemParameters.HighContrast || PaintsColor(sourceView)), timeoutMs: 30000);
         var symbol = appText.IndexOf("Value()", StringComparison.Ordinal);
         var hover = sourceView.RequestHover!(symbol + 1, default);
         WaitFor(window, () => hover.IsCompleted, timeoutMs: 15000);
@@ -2985,6 +2959,9 @@ internal static class DocumentViews
         ToggleProvider(folderApproval).Toggle();
         WaitFor(window, () => !unload.IsEnabled && locations.Items.Count == 0);
         if (!tabs.Items.Contains(appTab)) throw new InvalidOperationException("Revoking C#/.NET must leave source tabs open.");
+        appTab.IsSelected = true;
+        WaitFor(window, () => VisibleText(tabs) == appText);
+        AssertNoCSharpSupport(window, appView);
         ToggleProvider(folderApproval).Toggle();
         WaitFor(window, () => message.Text.StartsWith("Loaded Fixture.slnx", StringComparison.Ordinal), timeoutMs: 60_000);
         var restored = new MainWindow(Path.Combine(root, "installed-roslyn"));
@@ -3008,32 +2985,15 @@ internal static class DocumentViews
         Console.WriteLine("PASS Roslyn setup does not grant trust; folder approval starts Roslyn, supports exact navigation, revokes, and persists across windows");
     }
 
-    private static void CheckCSharpRanges(string source)
+    private static void AssertNoCSharpSupport(MainWindow window, FileDocumentView view)
     {
-        var parsed = CSharpAnalysis.Parse(source, default);
-        if (parsed.Diagnostics is not [{ Length: 1 } first, { Length: 1 } second] ||
-            first.Start != source.IndexOf("=> ;", StringComparison.Ordinal) + 3 || second.Start != source.LastIndexOf(';'))
-            throw new InvalidOperationException("C# diagnostics must preserve offsets through tabs, Unicode and mixed line endings.");
-
-        const string valid = "// Headline\r\n#if DEBUG\r\ninvalid )\r\n#endif\r\npublic record Hike(string Name) { public MissingType Map => Unknown(); public string Notes => \"\"\"Trail\"\"\"; }";
-        var analyzed = CSharpAnalysis.Parse(valid, default);
-        var tokens = analyzed.Highlights.Select(span => (valid.Substring(span.Start, span.Length).TrimEnd(), span.Kind)).ToArray();
-        if (analyzed.Diagnostics.Length != 0 || !tokens.Contains(("record", 0)) || !tokens.Contains(("Hike", 3)) ||
-            !tokens.Contains(("\"\"\"Trail\"\"\"", 1)) || !tokens.Contains(("// Headline", 2)) ||
-            !tokens.Contains(("#if DEBUG", 3)) || !tokens.Contains(("invalid )", 4)))
-            throw new InvalidOperationException("C# should color parsed tokens and inactive text without reporting unresolved symbols.");
-        foreach (var pair in analyzed.Highlights.Zip(analyzed.Highlights.Skip(1)))
-            if (pair.First.Start + pair.First.Length > pair.Second.Start)
-                throw new InvalidOperationException("C# highlights must be ordered and non-overlapping.");
-        const string missing = "class Hike {\r\n";
-        if (CSharpAnalysis.Parse(missing, default).Diagnostics is not [{ Length: 1 } endError] || missing[endError.Start] != '{')
-            throw new InvalidOperationException("A missing token at end of file should have a visible diagnostic anchor.");
-
-        const string overlapping = "class Hike { int \\u000; }";
-        var escapedName = CSharpAnalysis.Parse(overlapping, default).Diagnostics.Single(d => d.Start == overlapping.IndexOf('\\'));
-        if (escapedName.Length != 5 || !escapedName.Message.Contains("CS1009:", StringComparison.Ordinal) ||
-            !escapedName.Message.Contains("CS1056:", StringComparison.Ordinal))
-            throw new InvalidOperationException("Overlapping diagnostics should underline the full range and retain both messages.");
+        var viewport = view.Viewport;
+        TextElement.SetForeground(viewport, Brushes.Black);
+        if (PaintsColor(viewport) || viewport.RequestHover is not null ||
+            Enumerable.Range(0, view.Document!.LineCount).Any(row => Enumerable.Range(45, 400).Any(x =>
+                viewport.WarningAt(new Point(x, row * 22 + 12)) is not null)) ||
+            ((MenuItem)window.FindName("GoToCSharpDefinitionItem")).IsEnabled)
+            throw new InvalidOperationException("Inactive or unconfigured C# must not provide highlighting, diagnostics, hover, or navigation.");
     }
 
     private static void CheckMsBuild(MainWindow window, string root, string settings)

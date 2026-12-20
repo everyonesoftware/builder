@@ -16,7 +16,7 @@ public partial class MainWindow
         public volatile bool WarmupRejected;
     }
 
-    private static bool MatchesCSharpWorkspace(string path) => CSharpAnalysis.Supports(path) ||
+    private static bool MatchesCSharpWorkspace(string path) => IsCSharp(path) ||
         Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".sln" or ".slnx";
 
     private string? CSharpFolderFor(string path) => appliedWorkspaceExtensionRoot is { } root &&
@@ -36,7 +36,7 @@ public partial class MainWindow
         appliedWorkspaceExtensionFolder is { WatchersReady: true } folder && workspaceFolder == folder &&
         workspaceExtensionScanStatus == ExtensionScanStatus.Complete && workspaceExtensionRevision == folder.InventoryRevision &&
         !workspaceExtensionMatches.ContainsKey(WorkspaceLanguage.CSharp) &&
-        !fileTabs.Any(entry => CSharpAnalysis.Supports(entry.Key) && IsInExtensionFolder(root, entry.Key) &&
+        !fileTabs.Any(entry => IsCSharp(entry.Key) && IsInExtensionFolder(root, entry.Key) &&
             (entry.Value.Content is FileDocumentView { Document: not null } || pendingFiles.ContainsKey(entry.Value)));
 
     private void UpdateCSharpIdle()
@@ -196,7 +196,7 @@ public partial class MainWindow
 
     private async void CloseCSharpFile(string path)
     {
-        if (csharpServer is not { } server || !CSharpAnalysis.Supports(path) || CSharpFolderFor(path) is null) return;
+        if (csharpServer is not { } server || !IsCSharp(path) || CSharpFolderFor(path) is null) return;
         try { await server.CloseAsync(path); }
         catch (Exception error) when (GoError(error)) { System.Diagnostics.Debug.WriteLine(error); }
     }

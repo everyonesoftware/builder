@@ -85,10 +85,10 @@ public partial class FileDocumentView : UserControl
         Viewport.ShowInlays(MsBuildInlaysVisible ? msBuildInlays : []);
     }
 
-    internal void ShowCSharp(CSharpAnalysis? analysis, string? status = null)
+    internal void ShowCSharp(HighlightSpan[] highlights, SourceDiagnostic[] diagnostics, string? status = null)
     {
-        Viewport.ShowHighlights(analysis?.Highlights ?? []);
-        Viewport.ShowWarnings(analysis?.Diagnostics ?? []);
+        Viewport.ShowHighlights(highlights);
+        Viewport.ShowWarnings(diagnostics);
         LanguageStatus.Text = status ?? "";
         LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
     }

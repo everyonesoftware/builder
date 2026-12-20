@@ -603,7 +603,7 @@
                                                     <TextBlock Text="Built in" FontSize="11"/>
                                                 </Border>
                                             </WrapPanel>
-                                            <TextBlock Text="Syntax support plus project analysis with the Roslyn Language Server." TextTrimming="CharacterEllipsis" ToolTip="Syntax support plus project analysis with the Roslyn Language Server."
+                                            <TextBlock Text="Highlighting, diagnostics, and navigation from the Roslyn Language Server." TextTrimming="CharacterEllipsis" ToolTip="Highlighting, diagnostics, and navigation from the Roslyn Language Server."
                                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </DockPanel>

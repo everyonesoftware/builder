@@ -10,7 +10,7 @@ internal sealed record CSharpLanguageLocation(string Path, int Line, int Column)
 // One approved folder and one worker. Only RunApprovedSessionAsync can start it.
 internal sealed class CSharpLanguageServer : IDisposable
 {
-    private const int MaxSourceLength = 1024 * 1024;
+    internal const int MaxSourceLength = 1024 * 1024;
     private readonly string executable, root, rootPrefix, rootUri;
     private readonly MsBuildLocalFile.Identity identity;
     private readonly Func<bool> canStart;

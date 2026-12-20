@@ -83,61 +83,57 @@ public partial class MainWindow
             catch (Exception error) when (IsFileError(error)) { }
         }
         RestoreCSharpFolder(useInventory: true, retry: true);
+        RefreshCSharpServerDocuments();
         RefreshCSharpProjectCommands();
         RenderWorkspaceExtensions();
     }
 
+    private static bool IsCSharp(string path) => Path.GetExtension(path).Equals(".cs", StringComparison.OrdinalIgnoreCase);
+
+    private CSharpLanguageServer? CSharpServerFor(string path) => csharpEnabled && csharpServer is { } server &&
+        CSharpFolderFor(path) is { } root && CSharpProjectAllowed(root) ? server : null;
+
     private async void AnalyzeCSharp(string path, TabItem tab, FileDocumentView view)
     {
-        if (!csharpEnabled || !CSharpAnalysis.Supports(path) || !WorkspaceAllows(WorkspaceLanguage.CSharp, path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
-        if (document.Text.Length > CSharpAnalysis.MaxSourceLength)
+        if (!csharpEnabled || !IsCSharp(path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab) ||
+            CSharpFolderFor(path) is not { } root || !CSharpProjectAllowed(root)) return;
+        if (csharpServer is null) RestoreCSharpFolder(documentDemand: true);
+        if (csharpServer is not { } server) return;
+        if (document.Text.Length > CSharpLanguageServer.MaxSourceLength)
         {
             CloseCSharpFile(path);
-            view.ShowCSharp(null, "This file exceeds the C# syntax analysis limit.");
+            ClearCSharp(view);
+            view.ShowCSharp([], [], "This file exceeds the C# language server’s analysis limit.");
             return;
         }
 
         var request = new CancellationTokenSource();
         pendingAnalysis.Add(tab, request);
         var cancellation = request.Token;
-        var scoped = CSharpFolderFor(path) is not null;
-        if (scoped && csharpServer is null) RestoreCSharpFolder(documentDemand: true);
-        var server = scoped ? csharpServer : null;
         var version = ++csharpVersion;
-        if (server is not null) TryLoadDefaultCSharpProject(server);
+        TryLoadDefaultCSharpProject(server);
         try
         {
-            var analysis = await Task.Run(() => CSharpAnalysis.Parse(document.Text, cancellation), cancellation);
-            if (!cancellation.IsCancellationRequested) view.ShowCSharp(analysis);
-            if (server is null || cancellation.IsCancellationRequested) return;
-            try
+            var tokens = await server.AnalyzeAsync(path, document.Text, version, cancellation);
+            if (!IsCurrent()) return;
+            view.ShowCSharp(tokens, []);
+            view.Viewport.SetHoverProvider(async (offset, token) =>
             {
-                var tokens = await server.AnalyzeAsync(path, document.Text, version, cancellation);
-                var diagnostics = csharpProjectPath is not null
-                    ? await server.DiagnosticsAsync(path, document.Text, version, cancellation) : analysis.Diagnostics;
-                if (!cancellation.IsCancellationRequested && ReferenceEquals(server, csharpServer) && ReferenceEquals(view.Document, document))
+                if (!IsCurrent()) return null;
+                try
                 {
-                    view.ShowCSharp(new CSharpAnalysis(tokens.Length == 0 ? analysis.Highlights : tokens, diagnostics));
-                    view.Viewport.SetHoverProvider(async (offset, token) =>
-                    {
-                        if (view.Document != document || server != csharpServer) return null;
-                        try
-                        {
-                            var hover = await server.HoverAsync(path, document.Text, offset, token);
-                            return view.Document == document && server == csharpServer ? hover : null;
-                        }
-                        catch (Exception error) when (GoError(error)) { return null; }
-                    });
+                    var hover = await server.HoverAsync(path, document.Text, offset, token);
+                    return IsCurrent() ? hover : null;
                 }
-            }
-            catch (Exception error) when (GoError(error) && !cancellation.IsCancellationRequested)
-            {
-                // Keep syntax analysis available when Roslyn cannot analyze the document.
-                System.Diagnostics.Debug.WriteLine(error);
-            }
+                catch (Exception error) when (GoError(error)) { return null; }
+            });
+            var diagnostics = await server.DiagnosticsAsync(path, document.Text, version, cancellation);
+            if (IsCurrent()) view.ShowCSharp(tokens, diagnostics);
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        catch (Exception error) when (cancellation.IsCancellationRequested && GoError(error)) { }
+        catch (Exception error) when (GoError(error))
+        {
+            if (!cancellation.IsCancellationRequested) System.Diagnostics.Debug.WriteLine(error);
+        }
         finally
         {
             if (pendingAnalysis.TryGetValue(tab, out var current) && ReferenceEquals(current, request))
@@ -146,12 +142,14 @@ public partial class MainWindow
                 request.Dispose();
             }
         }
+
+        bool IsCurrent() => !cancellation.IsCancellationRequested && server == csharpServer && view.Document == document;
     }
 
     private static void ClearCSharp(FileDocumentView view)
     {
         view.Viewport.SetHoverProvider(null);
         view.SetCSharpProjectStatus(null);
-        view.ShowCSharp(null);
+        view.ShowCSharp([], []);
     }
 }

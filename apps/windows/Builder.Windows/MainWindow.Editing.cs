@@ -35,7 +35,7 @@ public partial class MainWindow
         view.Viewport.ReplaceText = (start, length, text) => ApplyEdit(path, tab, view, start, length, text);
         view.Viewport.SuggestIndentation = IsJson(path) ? context => jsonEnabled && WorkspaceAllows(WorkspaceLanguage.Json, path) ? SmartIndentation.Json(context) : null
             : MsBuildAnalysis.Supports(path) ? context => msBuildEnabled && WorkspaceAllows(WorkspaceLanguage.MsBuild, path) ? SmartIndentation.MsBuild(context) : null
-            : CSharpAnalysis.Supports(path) ? context => csharpEnabled && WorkspaceAllows(WorkspaceLanguage.CSharp, path) ? SmartIndentation.CSharp(context) : null
+            : IsCSharp(path) ? context => CSharpServerFor(path) is not null ? SmartIndentation.CSharp(context) : null
             : null;
         view.RefreshFileStatus();
     }
@@ -61,7 +61,7 @@ public partial class MainWindow
 
     private async Task ReanalyzeAfterEditAsync(string path, TabItem tab, FileDocumentView view)
     {
-        if (!IsJson(path) && !IsMarkdown(path) && !CSharpAnalysis.Supports(path) && !MsBuildAnalysis.Supports(path) &&
+        if (!IsJson(path) && !IsMarkdown(path) && !IsCSharp(path) && !MsBuildAnalysis.Supports(path) &&
             !PowerShellAnalysis.Supports(path) && !ComposeAnalysis.Supports(path) && !IsGo(path) && WebScriptAnalysis.GrammarFor(path) is null) return;
         CancelEditAnalysis(tab);
         var request = new CancellationTokenSource();

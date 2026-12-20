@@ -36,8 +36,8 @@ public partial class MainWindow
         RefreshCSharpProjectCommands();
     }
 
-    private bool CanQueryCSharp() => csharpEnabled && DocumentTabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { Document: not null } }
-        && CSharpAnalysis.Supports(path) && WorkspaceAllows(WorkspaceLanguage.CSharp, path);
+    private bool CanQueryCSharp() => DocumentTabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { Document: not null } }
+        && IsCSharp(path) && CSharpServerFor(path) is not null;
 
     private void RefreshCSharpProjectCommands()
     {
@@ -134,7 +134,7 @@ public partial class MainWindow
 
     private void ConfigureCSharpSource(string path, FileDocumentView view)
     {
-        if (!CSharpAnalysis.Supports(path)) return;
+        if (!IsCSharp(path)) return;
         var viewport = view.Viewport;
         int? contextOffset = null;
         OpenContext("Go to Definition", CSharpProjectAction.Definition, "F12");
@@ -147,7 +147,7 @@ public partial class MainWindow
         };
         viewport.ContextMenuOpening += (_, e) =>
         {
-            if (!csharpEnabled || view.Document is null || !WorkspaceAllows(WorkspaceLanguage.CSharp, path)) e.Handled = true;
+            if (view.Document is null || CSharpServerFor(path) is null) e.Handled = true;
         };
         viewport.ContextMenuClosing += (_, _) => contextOffset = null;
         return;
@@ -177,12 +177,7 @@ public partial class MainWindow
             _ => "C# File Diagnostics"
         };
         var offset = contextOffset ?? view.CSharpOffset;
-        if (CSharpFolderFor(path) is not { } root || !CSharpProjectAllowed(root) || csharpServer is not { } server)
-        {
-            ShowCSharpResult(title, csharpServerProblem ?? "Open a folder and enable C#/.NET in Folder extensions. Install Roslyn from View → Extensions if needed.", []);
-            OpenToolTab(CSharpResultsTab);
-            return;
-        }
+        if (CSharpServerFor(path) is not { } server) return;
         if (csharpQuery is not null) return;
         var token = ReplaceRequest(ref csharpQuery);
         view.SetCSharpProjectStatus($"{title}…");

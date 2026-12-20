@@ -99,8 +99,6 @@ public partial class MainWindow
     {
         ExtensionMode.Disabled => false,
         ExtensionMode.AlwaysEnabled => true,
-        // C# syntax remains inert. Only its Roslyn process requires a folder grant.
-        _ when language == WorkspaceLanguage.CSharp => true,
         // The legacy approval boundary applies to opened workspaces. Outside them, offline
         // analysis is still available and Go still has its independent standalone consent.
         _ => ExtensionFolderFor(path) is not { } folder || workspaceExtensionStates[folder].GetValueOrDefault(language)
@@ -619,7 +617,7 @@ public partial class MainWindow
     {
         foreach (var (path, tab) in fileTabs.ToArray())
         {
-            if (!(extension.Language == WorkspaceLanguage.CSharp ? CSharpAnalysis.Supports(path) : extension.Matches(path)) ||
+            if (!(extension.Language == WorkspaceLanguage.CSharp ? IsCSharp(path) : extension.Matches(path)) ||
                 scope is not null && !IsInExtensionFolder(scope, path) || except is not null && IsInExtensionFolder(except, path) ||
                 tab.Content is not FileDocumentView { Document: not null } view) continue;
             CancelAnalysis(tab);
