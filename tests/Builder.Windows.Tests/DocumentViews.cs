@@ -3754,6 +3754,17 @@ internal static class DocumentViews
     private static void CheckFileMenuOrder(MainWindow window)
     {
         var menu = (MenuItem)window.FindName("FileMenu");
+        var view = (MenuItem)window.FindName("ViewMenu");
+        if (ItemsControl.ItemsControlFromItemContainer(menu) is not Menu titleMenu ||
+            !titleMenu.Items.Cast<object>().SequenceEqual(new object[] { menu, view }))
+            throw new InvalidOperationException("Expected only File and View in the title-bar menu.");
+        if (view.Items.OfType<MenuItem>().SingleOrDefault(item => AutomationProperties.GetAutomationId(item) == "CodeMenu")
+                is not MenuItem code ||
+            !new[] { "LoadCSharpProjectItem", "UnloadCSharpProjectItem", "GoToCSharpDefinitionItem",
+                     "FindCSharpReferencesItem", "ShowCSharpInfoItem", "ShowCSharpDiagnosticsItem",
+                     "GoToPowerShellDefinitionItem" }.All(name => code.Items.Contains(window.FindName(name))))
+            throw new InvalidOperationException("Expected the existing code commands under View > Code.");
+        Console.WriteLine("PASS File and View are the only top-level menus; code commands remain under View");
         var commands = menu.Items.OfType<MenuItem>().Take(2).ToArray();
         if (commands.Length != 2 || AutomationProperties.GetAutomationId(commands[0]) != "OpenFileItem" ||
             commands[0].Command != MainWindow.OpenFileCommand || commands[0].InputGestureText != "Ctrl+O" ||

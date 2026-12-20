@@ -300,18 +300,19 @@
                                   Command="{x:Static local:MainWindow.NewSearchTabCommand}"/>
                         <MenuItem x:Name="TerminalItem" Header="New _Terminal" InputGestureText="Ctrl+`"
                                   Command="{x:Static local:MainWindow.NewTerminalCommand}"/>
-                    </MenuItem>
-                    <MenuItem Header="_Code" AutomationProperties.AutomationId="CodeMenu">
-                        <MenuItem x:Name="LoadCSharpProjectItem" AutomationProperties.AutomationId="LoadCSharpProjectItem" Header="Load C# Project or Solution…" Click="PickCSharpProject"/>
-                        <MenuItem x:Name="UnloadCSharpProjectItem" AutomationProperties.AutomationId="UnloadCSharpProjectItem" Header="Unload C# Project" Click="UnloadCSharpProject" IsEnabled="False"/>
                         <Separator/>
-                        <MenuItem x:Name="GoToCSharpDefinitionItem" Header="Go to Definition" InputGestureText="F12" Click="GoToCSharpDefinition"/>
-                        <MenuItem x:Name="FindCSharpReferencesItem" Header="Find All References" InputGestureText="Shift+F12" Click="FindCSharpReferences"/>
-                        <MenuItem x:Name="ShowCSharpInfoItem" Header="Symbol Info" Click="ShowCSharpInfo"/>
-                        <MenuItem x:Name="ShowCSharpDiagnosticsItem" Header="C# File Diagnostics" Click="ShowCSharpDiagnostics"/>
-                        <Separator/>
-                        <MenuItem x:Name="GoToPowerShellDefinitionItem" Header="Go to PowerShell Definition" InputGestureText="F12"
-                                  AutomationProperties.AutomationId="GoToPowerShellDefinitionItem" Click="GoToPowerShellDefinition" IsEnabled="False"/>
+                        <MenuItem Header="_Code" AutomationProperties.AutomationId="CodeMenu">
+                            <MenuItem x:Name="LoadCSharpProjectItem" AutomationProperties.AutomationId="LoadCSharpProjectItem" Header="Load C# Project or Solution…" Click="PickCSharpProject"/>
+                            <MenuItem x:Name="UnloadCSharpProjectItem" AutomationProperties.AutomationId="UnloadCSharpProjectItem" Header="Unload C# Project" Click="UnloadCSharpProject" IsEnabled="False"/>
+                            <Separator/>
+                            <MenuItem x:Name="GoToCSharpDefinitionItem" Header="Go to Definition" InputGestureText="F12" Click="GoToCSharpDefinition"/>
+                            <MenuItem x:Name="FindCSharpReferencesItem" Header="Find All References" InputGestureText="Shift+F12" Click="FindCSharpReferences"/>
+                            <MenuItem x:Name="ShowCSharpInfoItem" Header="Symbol Info" Click="ShowCSharpInfo"/>
+                            <MenuItem x:Name="ShowCSharpDiagnosticsItem" Header="C# File Diagnostics" Click="ShowCSharpDiagnostics"/>
+                            <Separator/>
+                            <MenuItem x:Name="GoToPowerShellDefinitionItem" Header="Go to PowerShell Definition" InputGestureText="F12"
+                                      AutomationProperties.AutomationId="GoToPowerShellDefinitionItem" Click="GoToPowerShellDefinition" IsEnabled="False"/>
+                        </MenuItem>
                     </MenuItem>
                 </Menu>
             </StackPanel>
