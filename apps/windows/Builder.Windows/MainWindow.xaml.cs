@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<TabItem, FileOpenRequest> pendingFiles = [];
     private readonly Func<string, CancellationToken, Task<TextDocument>> readDocumentAsync;
     private ExplorerFolder? workspaceFolder;
+    private ExplorerFolder? pendingWorkspaceFolder;
     private CancellationTokenSource? aboutRequest;
     private string? workspacePath;
     private TreeViewItem? selectedContainer;
@@ -52,6 +53,7 @@ public partial class MainWindow : Window
         InitializeExtensionModes(settingsDirectory);
         InitializeRecentItems(settingsDirectory);
         sessionPath = Path.Combine(settingsDirectory, "workspace.json");
+        lastFolderPath = Path.Combine(settingsDirectory, "last-folder.json");
         DocumentTabs.Items.Clear();
         DocumentTabs.SelectionChanged += DocumentSelectionChanged;
         InitializeCSharpProjectCommands();
@@ -212,10 +214,28 @@ public partial class MainWindow : Window
         else await OpenFileAsync(path);
     }
 
-    private async Task OpenFolderAsync(string path, bool restoring = false)
+    private async Task OpenFolderAsync(string path, bool restoring = false, FolderFailure? retry = null)
     {
         try { path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); }
         catch (Exception error) when (IsFileError(error)) { }
+        pendingWorkspaceFolder?.Dispose();
+        var folder = new ExplorerFolder(path, Dispatcher, UpdateExplorer, QueueWorkspaceExtensionRefresh);
+        pendingWorkspaceFolder = folder;
+        pendingFolderRetry = retry;
+        var loadError = await folder.OpenAsync();
+        if (!ReferenceEquals(pendingWorkspaceFolder, folder)) return;
+        pendingWorkspaceFolder = null;
+        pendingFolderRetry = null;
+        if (loadError is not null)
+        {
+            folder.Dispose();
+            if (retry is null || ReferenceEquals(folderFailure, retry))
+                ShowFolderFailure(path, restoring ? FolderFailureKind.Restore : FolderFailureKind.Open, retrying: retry is not null);
+            return;
+        }
+
+        var remembered = restoring || WriteWorkspaceSetting(lastFolderPath, path);
+        var moveFocus = WorkspaceFolderNotice.IsKeyboardFocusWithin || OpenEmptyWorkspaceFolder.IsKeyboardFocusWithin;
         ResetWorkspaceExtensionDiscovery();
         workspaceFolder?.Dispose();
         selectedContainer = null;
@@ -223,29 +243,15 @@ public partial class MainWindow : Window
         var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
         FolderLabel.Text = string.IsNullOrEmpty(name) ? path : name;
         FolderLabel.ToolTip = path;
-        var folder = new ExplorerFolder(path, Dispatcher, UpdateExplorer, QueueWorkspaceExtensionRefresh);
+        FolderLabel.Visibility = Visibility.Visible;
         workspaceFolder = folder;
-        Explorer.DataContext = folder.Children;
+        UpdateExplorer(() => Explorer.DataContext = folder.Children);
+        if (remembered) ClearWorkspaceFolderNotice();
+        else ShowFolderFailure(path, FolderFailureKind.Save);
         RefreshSearchScope();
-
-        var loadError = await folder.OpenAsync();
-        if (workspaceFolder != folder) return;
-        if (loadError is null)
-        {
-            ApplyWorkspaceExtensionScope(path);
-            if (!restoring) RememberRecent(path, folder: true);
-        }
-        else if (restoring && loadError is DirectoryNotFoundException)
-        {
-            folder.Dispose();
-            workspaceFolder = null;
-            workspacePath = null;
-            FolderLabel.Text = "No folder open";
-            FolderLabel.ToolTip = null;
-            Explorer.DataContext = null;
-            RefreshSearchScope();
-        }
-        if (loadError is not null) ApplyWorkspaceExtensionScope(null);
+        ApplyWorkspaceExtensionScope(path);
+        if (moveFocus && remembered) Explorer.Focus();
+        if (!restoring) RememberRecent(path, folder: true);
     }
 
     private void ExplorerExpanded(object sender, RoutedEventArgs e)
@@ -426,6 +432,9 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        pendingWorkspaceFolder?.Dispose();
+        pendingWorkspaceFolder = null;
+        pendingFolderRetry = null;
         StopTerminals();
         SaveWorkspace();
         foreach (var tab in DocumentTabs.Items.OfType<TabItem>())

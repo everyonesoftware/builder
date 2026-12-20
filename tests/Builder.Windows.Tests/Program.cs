@@ -28,13 +28,18 @@ if (args is ["--editing-host", var settings, var source])
     NativeEditing.Host(settings, source);
     return;
 }
+if (args is ["--workspace-host", var workspaceSettings, var expectedWorkspace, .. var startup])
+{
+    DocumentViews.HoldWorkspace(workspaceSettings, expectedWorkspace, startup);
+    return;
+}
 
 if (args.Length != 1 && !(args.Length == 2 && args[1] == "--installed-smoke"))
     throw new ArgumentException("Pass the path to Builder.exe [--installed-smoke], --render-only, or --roslyn-live.");
 var root = Directory.CreateTempSubdirectory("builder-ui-").FullName;
 try
 {
-    if (args[0] is "--document-views" or "--web-script" or "--go" or "--workspace-extensions" or "--file-menu-hover" or "--markdown-icon" or "--terminal-selection" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native")
+    if (args[0] is "--document-views" or "--web-script" or "--go" or "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--terminal-selection" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native")
     {
         DocumentViews.Check(root, args[0] == "--document-views" ? null : args[0]);
         return;

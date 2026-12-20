@@ -30,7 +30,7 @@ internal static class DocumentViews
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
                 if (languageOnly is null or "--roslyn-live") CSharpSetupDialogChecks.Run();
-                if (languageOnly is "--workspace-extensions" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native" or "--roslyn-live") LoadFluentTheme();
+                if (languageOnly is "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native" or "--roslyn-live") LoadFluentTheme();
                 var settings = Path.Combine(root, languageOnly == "--roslyn-live" ? "installed-roslyn" : "settings");
                 var window = new MainWindow(settings);
                 try
@@ -45,6 +45,7 @@ internal static class DocumentViews
                             CheckWorkspaceExtensions(window, root, settings);
                         }
                         else if (languageOnly == "--file-menu-hover") CheckPickerHover((MenuItem)window.FindName("FileMenu"));
+                        else if (languageOnly == "--workspace-recovery") CheckWorkspaceRecovery(root);
                         else if (languageOnly == "--markdown-icon") CheckMarkdownIcon(window);
                         else if (languageOnly == "--terminal-selection") TerminalSelectionTests.Run();
                         else if (languageOnly == "--extension-artwork") CheckExtensionArtwork(window, root);
@@ -87,6 +88,7 @@ internal static class DocumentViews
                 try
                 {
                     CheckExtensionModes(root);
+                    CheckWorkspaceRecovery(root);
                     CheckExtensionModeScope(root);
                     CheckGoModeLaunchGate(root);
                     CheckGoStartsWhileFolderScanIsPending(root);
@@ -1804,6 +1806,200 @@ internal static class DocumentViews
         }
         finally { empty.Close(); }
         Console.WriteLine("PASS explicit file and folder launches, closing all tabs, and missing workspace folder on restart");
+    }
+
+    private static void CheckWorkspaceRecovery(string root)
+    {
+        var settings = Path.Combine(root, "folder-recovery-settings");
+        var first = Directory.CreateDirectory(Path.Combine(root, "First workspace")).FullName;
+        var replacement = Directory.CreateDirectory(Path.Combine(root, "Replacement workspace")).FullName;
+        File.WriteAllText(Path.Combine(first, "first.txt"), "Workspace entry");
+        var document = Path.Combine(root, "scratch.txt");
+        File.WriteAllText(document, "Independent open document");
+        Directory.CreateDirectory(settings);
+        File.WriteAllText(Path.Combine(settings, "workspace.json"),
+            System.Text.Json.JsonSerializer.Serialize(new { Folder = first, Files = new[] { document }, ActiveFile = document }));
+
+        static void Complete(MainWindow window, Task open)
+        {
+            WaitFor(window, () => open.IsCompleted);
+            open.GetAwaiter().GetResult();
+        }
+        static TextBlock Label(MainWindow window) => (TextBlock)window.FindName("FolderLabel");
+        static Button ButtonNamed(MainWindow window, string name) => (Button)window.FindName(name);
+        static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+        var stale = new MainWindow(settings);
+        var writer = new MainWindow(settings);
+        try
+        {
+            Complete(stale, App.StartWorkspaceAsync(stale, []));
+            if (!Equals(Label(stale).ToolTip, first)) throw new InvalidOperationException("Legacy folder did not restore.");
+            Complete(writer, App.StartWorkspaceAsync(writer, [replacement]));
+            var reader = new MainWindow(settings);
+            try
+            {
+                Complete(reader, App.StartWorkspaceAsync(reader, []));
+                if (!Equals(Label(reader).ToolTip, replacement))
+                    throw new InvalidOperationException("A successful folder open must persist before the opening window closes.");
+            }
+            finally { reader.Close(); }
+        }
+        finally { writer.Close(); stale.Close(); }
+        Directory.Delete(replacement);
+
+        var missing = new MainWindow(settings);
+        try
+        {
+            Complete(missing, App.StartWorkspaceAsync(missing, []));
+            var notice = (FrameworkElement)missing.FindName("WorkspaceFolderNotice");
+            var path = (TextBox)missing.FindName("WorkspaceFolderNoticePath");
+            if (Label(missing).Visibility != Visibility.Collapsed || notice.Visibility != Visibility.Visible || path.Text != replacement)
+                throw new InvalidOperationException("The missing saved folder must show its path without an empty heading.");
+            var recoveryPicker = ButtonNamed(missing, "OpenRecoveryWorkspaceFolder");
+            if (recoveryPicker.Command != MainWindow.OpenFolderCommand ||
+                ButtonNamed(missing, "OpenEmptyWorkspaceFolder").Command != MainWindow.OpenFolderCommand)
+                throw new InvalidOperationException("Both Explorer folder actions must route to Builder's existing folder picker.");
+            var panel = (DockPanel)VisualTreeHelper.GetParent(notice);
+            path.Text = Path.Combine(Path.GetPathRoot(replacement)!, string.Join('\\', Enumerable.Repeat("long workspace folder name", 120)));
+            foreach (var width in new[] { 145d, 252d })
+            {
+                panel.Width = width - 10;
+                panel.Height = 260;
+                panel.Measure(new Size(width - 10, 260));
+                panel.Arrange(new Rect(0, 0, width - 10, 260));
+                panel.UpdateLayout();
+                foreach (var button in new[] { recoveryPicker, ButtonNamed(missing, "RetryWorkspaceFolder"),
+                    ButtonNamed(missing, "DismissWorkspaceFolderNotice") })
+                {
+                    var bounds = button.TransformToAncestor(panel).TransformBounds(new Rect(button.RenderSize));
+                    if (bounds.Width <= 0 || bounds.Height <= 0 || !new Rect(0, 0, width - 10, 260).Contains(bounds))
+                        throw new InvalidOperationException($"Recovery action '{button.Content}' ({bounds}, desired {button.DesiredSize}) does not fit the {width}-DIP Explorer (notice {notice.RenderSize}, path {path.RenderSize}, panel {panel.RenderSize}).");
+                }
+            }
+            panel.ClearValue(FrameworkElement.WidthProperty);
+            panel.ClearValue(FrameworkElement.HeightProperty);
+            var tabs = (TabControl)missing.FindName("DocumentTabs");
+            WaitFor(missing, () => VisibleText(tabs) == "Independent open document");
+            var recentEvents = 0;
+            missing.PathOpened += (_, _) => recentEvents++;
+            var retry = ButtonNamed(missing, "RetryWorkspaceFolder");
+            Click(retry);
+            var message = (TextBlock)missing.FindName("WorkspaceFolderNoticeMessage");
+            WaitFor(missing, () => message.Text == "The folder is still unavailable.");
+            Click(ButtonNamed(missing, "DismissWorkspaceFolderNotice"));
+            if (notice.Visibility != Visibility.Collapsed || Label(missing).Visibility != Visibility.Collapsed ||
+                ButtonNamed(missing, "OpenEmptyWorkspaceFolder").Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Dismissing the notice should leave the empty Explorer action.");
+
+            var reopened = new MainWindow(settings);
+            try
+            {
+                Complete(reopened, App.StartWorkspaceAsync(reopened, []));
+                if (((TextBox)reopened.FindName("WorkspaceFolderNoticePath")).Text != replacement)
+                    throw new InvalidOperationException("Dismissal must not forget the saved folder on relaunch.");
+                Directory.CreateDirectory(replacement);
+                File.WriteAllText(Path.Combine(replacement, "back.txt"), "Reconnected");
+                var retryEvents = 0;
+                reopened.PathOpened += (_, _) => retryEvents++;
+                Click(ButtonNamed(reopened, "RetryWorkspaceFolder"));
+                WaitFor(reopened, () => Equals(Label(reopened).ToolTip, replacement) &&
+                    ((TreeView)reopened.FindName("Explorer")).Items.GetItemAt(0) is ExplorerNode { Label: "back.txt" });
+                if (((FrameworkElement)reopened.FindName("WorkspaceFolderNotice")).Visibility != Visibility.Collapsed ||
+                    retryEvents != 0 || recentEvents != 0)
+                    throw new InvalidOperationException("Retry should restore the folder without a banner or a recent-item event.");
+            }
+            finally { reopened.Close(); }
+        }
+        finally { missing.Close(); }
+        Console.WriteLine("PASS workspace folder is saved immediately, retained across failed restore and dismissal, and reopened on Retry");
+        var blocked = new MainWindow(settings);
+        try
+        {
+            using (File.Open(Path.Combine(settings, "last-folder.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Complete(blocked, App.StartWorkspaceAsync(blocked, [first]));
+                if (!Equals(Label(blocked).ToolTip, first) ||
+                    ((FrameworkElement)blocked.FindName("WorkspaceFolderNotice")).Visibility != Visibility.Visible ||
+                    ((TextBlock)blocked.FindName("WorkspaceFolderNoticeMessage")).Text != "Builder couldn’t save this folder for next launch.")
+                    throw new InvalidOperationException("A failed atomic write must keep the current folder usable and visibly report that it was not remembered.");
+                var previous = new MainWindow(settings);
+                try
+                {
+                    Complete(previous, App.StartWorkspaceAsync(previous, []));
+                    if (!Equals(Label(previous).ToolTip, replacement)) throw new InvalidOperationException("A failed write must leave the previous setting intact.");
+                }
+                finally { previous.Close(); }
+            }
+            var saveWarningRetry = ButtonNamed(blocked, "RetryWorkspaceFolder");
+            if (saveWarningRetry.Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("A save warning must not offer a stale retry that could overwrite another window's explicit choice.");
+            Complete(blocked, App.StartWorkspaceAsync(blocked, [first]));
+            var afterReopen = new MainWindow(settings);
+            try
+            {
+                Complete(afterReopen, App.StartWorkspaceAsync(afterReopen, []));
+                if (!Equals(Label(afterReopen).ToolTip, first) ||
+                    ((FrameworkElement)blocked.FindName("WorkspaceFolderNotice")).Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException("Explicitly reopening the folder should save it and clear the warning.");
+            }
+            finally { afterReopen.Close(); }
+        }
+        finally { blocked.Close(); }
+        CheckWorkspaceForcedExit(root, replacement);
+    }
+
+    private static void CheckWorkspaceForcedExit(string root, string folder)
+    {
+        var settings = Path.Combine(root, "forced-exit-settings");
+        RunHost(folder);
+        if (File.Exists(Path.Combine(settings, "workspace.json")))
+            throw new InvalidOperationException("The forced-exit fixture unexpectedly ran the normal close hook.");
+        RunHost();
+        Console.WriteLine("PASS a fresh Builder window restores the folder after the opening process is force-stopped");
+
+        void RunHost(params string[] startup)
+        {
+            var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "Builder.Windows.Tests.exe"))
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+            };
+            foreach (var argument in new[] { "--workspace-host", settings, folder }.Concat(startup))
+                start.ArgumentList.Add(argument);
+            using var child = Process.Start(start) ?? throw new InvalidOperationException("Could not launch the disposable workspace host.");
+            try
+            {
+                if (child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(25)).GetAwaiter().GetResult() != "ready" || child.HasExited)
+                    throw new InvalidOperationException("The workspace host did not open the expected Explorer folder.");
+            }
+            finally { if (!child.HasExited) { child.Kill(); child.WaitForExit(); } }
+        }
+    }
+
+    internal static void HoldWorkspace(string settings, string expected, string[] startup)
+    {
+        ExceptionDispatchInfo? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+                var window = new MainWindow(settings);
+                var opened = App.StartWorkspaceAsync(window, startup);
+                WaitFor(window, () => opened.IsCompleted);
+                opened.GetAwaiter().GetResult();
+                if (!Equals(((TextBlock)window.FindName("FolderLabel")).ToolTip, expected) ||
+                    ((TreeView)window.FindName("Explorer")).Items.Count != 1)
+                    throw new InvalidOperationException("Expected a populated Explorer for the disposable fixture folder.");
+                Console.WriteLine("ready");
+                Dispatcher.Run(); // Do not run Window.Close; termination is the behavior under test.
+            }
+            catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        failure?.Throw();
     }
 
     private static void CheckDefinitionTabsDoNotRestore(string root)

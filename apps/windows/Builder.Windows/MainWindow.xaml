@@ -323,8 +323,42 @@
                 <ColumnDefinition Width="*" MinWidth="240"/>
             </Grid.ColumnDefinitions>
             <DockPanel Margin="10,4,0,8">
-                <TextBlock DockPanel.Dock="Top" x:Name="FolderLabel" Text="No folder open"
+                <TextBlock DockPanel.Dock="Top" x:Name="FolderLabel" Visibility="Collapsed"
                            FontWeight="SemiBold" Margin="5,6,6,7" TextTrimming="CharacterEllipsis"/>
+                <Border DockPanel.Dock="Top" x:Name="WorkspaceFolderNotice" Visibility="Collapsed"
+                        Margin="5,4,6,6" Padding="8" CornerRadius="5" BorderThickness="1"
+                        Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                        BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                    <StackPanel>
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" x:Name="DismissWorkspaceFolderNotice" Content="×"
+                                    AutomationProperties.Name="Dismiss folder notice" ToolTip="Dismiss for this session"
+                                    Click="DismissWorkspaceFolderNotice_Click" Padding="0" MinWidth="24" MinHeight="24"
+                                    Margin="4,0,0,0" VerticalAlignment="Top"/>
+                            <TextBlock FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,3,0,0">
+                                <Run Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="⚠ "/><Run x:Name="WorkspaceFolderNoticeTitle"/>
+                            </TextBlock>
+                        </DockPanel>
+                        <TextBlock x:Name="WorkspaceFolderNoticeMessage" Margin="0,4,0,5" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite"/>
+                        <TextBox x:Name="WorkspaceFolderNoticePath" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="54"
+                                 AutomationProperties.Name="Folder path" FontFamily="Consolas" FontSize="12"
+                                 Background="Transparent" BorderThickness="0" Padding="0" Margin="0,0,0,6"
+                                 HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                 ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                        <WrapPanel>
+                            <Button x:Name="RetryWorkspaceFolder" Content="Retry" Margin="0,0,4,4" Padding="8,3"
+                                    Click="RetryWorkspaceFolder_Click"/>
+                            <Button x:Name="OpenRecoveryWorkspaceFolder" Content="Open Folder…" Padding="8,3" Margin="0,0,0,4"
+                                    Command="{x:Static local:MainWindow.OpenFolderCommand}"
+                                    CommandTarget="{Binding RelativeSource={RelativeSource AncestorType=Window}}"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+                <Button DockPanel.Dock="Top" x:Name="OpenEmptyWorkspaceFolder" Content="Open Folder…"
+                        HorizontalAlignment="Left" Margin="5,4,6,6"
+                        Command="{x:Static local:MainWindow.OpenFolderCommand}"
+                        CommandTarget="{Binding RelativeSource={RelativeSource AncestorType=Window}}"/>
                 <TreeView x:Name="Explorer" AutomationProperties.AutomationId="Explorer" AutomationProperties.Name="Folder contents"
                           BorderThickness="0" ItemsSource="{Binding}" SelectedItemChanged="ExplorerSelectionChanged"
                           VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
