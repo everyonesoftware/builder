@@ -10,10 +10,11 @@ namespace Builder.Windows;
 
 public partial class MainWindow
 {
-    private CSharpProject? csharpProject;
+    private enum CSharpProjectAction { Definition, References, Info, Diagnostics }
+    private sealed record CSharpProjectResult(string? Message, CSharpProjectLocation[] Locations);
+    private sealed record CSharpProjectLocation(string Path, int Line, int Column, string Label);
     private CancellationTokenSource? csharpProjectLoad;
     private CancellationTokenSource? csharpQuery;
-    private Task<CSharpProjectResult>? csharpQueryTask;
     private string? csharpProjectPath;
 
     private sealed record SourceLocationItem(CSharpProjectLocation Location)
@@ -40,8 +41,9 @@ public partial class MainWindow
 
     private void RefreshCSharpProjectCommands()
     {
-        LoadCSharpProjectItem.IsEnabled = csharpEnabled && csharpProjectLoad is null;
-        UnloadCSharpProjectItem.IsEnabled = csharpProject is not null || csharpProjectLoad is not null;
+        LoadCSharpProjectItem.IsEnabled = csharpEnabled && csharpProjectLoad is null &&
+            appliedWorkspaceExtensionRoot is { } root && roslynExecutable is not null && CSharpProjectAllowed(root);
+        UnloadCSharpProjectItem.IsEnabled = csharpServer is not null;
         var enabled = CanQueryCSharp();
         GoToCSharpDefinitionItem.IsEnabled = FindCSharpReferencesItem.IsEnabled = ShowCSharpInfoItem.IsEnabled =
             ShowCSharpDiagnosticsItem.IsEnabled = enabled;
@@ -55,26 +57,42 @@ public partial class MainWindow
             InitialDirectory = (csharpProjectPath is { } current ? Path.GetDirectoryName(current) : workspacePath) ?? ""
         };
         if (picker.ShowDialog(this) != true) return;
-        if (MessageBox.Show(this, $"Load this trusted project or solution?\n\n{picker.FileName}\n\nBuilder uses the installed .NET SDK to evaluate this workspace and its referenced projects. Custom MSBuild tasks can run with your permissions. Builder does not request package restore. Continue only if you trust the workspace and its imports.",
-                "Trust C# Project or Solution", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await LoadTrustedCSharpProjectAsync(picker.FileName);
     }
 
     internal async Task LoadTrustedCSharpProjectAsync(string path)
     {
-        if (!csharpEnabled || csharpProjectLoad is not null) return;
-        ReleaseCSharpProject();
+        if (CSharpFolderFor(path) is not { } root || !CSharpProjectAllowed(root))
+        {
+            ShowCSharpResult("C# Project", "Choose a project or solution inside the approved folder.", []);
+            OpenToolTab(CSharpResultsTab);
+            return;
+        }
+        csharpManuallyUnloaded = false;
+        if (csharpProjectPath is { } loaded && !string.Equals(loaded, path, StringComparison.Ordinal)) ReleaseCSharpProject();
+        RestoreCSharpFolder(documentDemand: true, retry: true, autoProject: false);
+        if (csharpServer is { } server) await LoadRoslynProjectAsync(server, path, explicitLoad: true);
+    }
+
+    private async Task LoadRoslynProjectAsync(CSharpLanguageServer server, string path, bool explicitLoad)
+    {
+        if (csharpProjectLoad is not null || CSharpFolderFor(path) is not { } root || !CSharpProjectAllowed(root) ||
+            string.Equals(csharpProjectPath, path, StringComparison.Ordinal)) return;
+        StopRequest(ref csharpQuery);
         var token = ReplaceRequest(ref csharpProjectLoad);
         RefreshCSharpProjectCommands();
-        ShowCSharpResult("Load C# Project", $"Loading {Path.GetFileName(path)}…", []);
-        OpenToolTab(CSharpResultsTab);
+        if (explicitLoad)
+        {
+            ShowCSharpResult("Load C# Project", $"Loading {Path.GetFileName(path)}…", []);
+            OpenToolTab(CSharpResultsTab);
+        }
         try
         {
-            var project = await Task.Run(() => CSharpProject.OpenAsync(path, token), token);
-            if (token.IsCancellationRequested) { project.Dispose(); return; }
-            csharpProject = project;
+            await server.OpenProjectAsync(path, token);
+            if (token.IsCancellationRequested || !ReferenceEquals(server, csharpServer)) return;
             csharpProjectPath = path;
-            ShowCSharpResult("C# Project", project.Warning ?? $"Loaded {Path.GetFileName(path)}. Open a source file and press F12 on a symbol.", []);
+            ShowCSharpResult("C# Project", $"Loaded {Path.GetFileName(path)}. Open a source file and press F12 on a symbol.", []);
+            RefreshCSharpServerDocuments();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
@@ -94,25 +112,24 @@ public partial class MainWindow
 
     private void ReleaseCSharpProject()
     {
+        lock (goLaunchPolicyLock) csharpGrant = null;
+        csharpIdle.Stop();
+        var old = csharpServer;
+        csharpServer = null;
         StopRequest(ref csharpProjectLoad);
         StopRequest(ref csharpQuery);
-        var old = csharpProject;
-        var query = csharpQueryTask;
-        csharpProject = null;
         csharpProjectPath = null;
-        csharpQueryTask = null;
-        if (old is not null)
-        {
-            if (query is null || query.IsCompleted) old.Dispose();
-            else _ = query.ContinueWith(_ => old.Dispose(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
-        }
+        csharpAutomaticProjectAttempted = false;
+        old?.Dispose();
+        RefreshCSharpProjectCommands();
     }
 
     private void UnloadCSharpProject(object sender, RoutedEventArgs e)
     {
+        csharpManuallyUnloaded = true;
         ReleaseCSharpProject();
         ShowCSharpResult("C# Project", "No project loaded.", []);
-        RefreshCSharpProjectCommands();
+        RefreshCSharpServerDocuments();
     }
 
     private void ConfigureCSharpSource(string path, FileDocumentView view)
@@ -160,9 +177,9 @@ public partial class MainWindow
             _ => "C# File Diagnostics"
         };
         var offset = contextOffset ?? view.CSharpOffset;
-        if (csharpProject is not { } project)
+        if (CSharpFolderFor(path) is not { } root || !CSharpProjectAllowed(root) || csharpServer is not { } server)
         {
-            ShowCSharpResult(title, "Load a trusted project or solution from the Code menu first.", []);
+            ShowCSharpResult(title, csharpServerProblem ?? "Open a folder and enable C#/.NET in Folder extensions. Install Roslyn from View → Extensions if needed.", []);
             OpenToolTab(CSharpResultsTab);
             return;
         }
@@ -171,9 +188,9 @@ public partial class MainWindow
         view.SetCSharpProjectStatus($"{title}…");
         try
         {
-            csharpQueryTask = Task.Run(() => project.QueryAsync(path, document.Text, offset, action, token), token);
-            var result = await csharpQueryTask;
-            if (token.IsCancellationRequested || !ReferenceEquals(DocumentTabs.SelectedContent, view) || !ReferenceEquals(view.Document, document)) return;
+            var result = await QueryRoslynAsync(server, path, document.Text, offset, action, token);
+            if (token.IsCancellationRequested || !ReferenceEquals(csharpServer, server) ||
+                !ReferenceEquals(DocumentTabs.SelectedContent, view) || !ReferenceEquals(view.Document, document)) return;
             if (action == CSharpProjectAction.Definition && result.Locations is [var target])
                 await OpenCSharpLocationAsync(target);
             else
@@ -198,10 +215,32 @@ public partial class MainWindow
                 view.SetCSharpProjectStatus(null);
             if (!token.IsCancellationRequested)
             {
-                csharpQueryTask = null;
                 StopRequest(ref csharpQuery);
             }
         }
+    }
+
+    private async Task<CSharpProjectResult> QueryRoslynAsync(CSharpLanguageServer server, string path, string text, int offset,
+        CSharpProjectAction action, CancellationToken token)
+    {
+        // A command can arrive before debounced paint analysis publishes the open/edit.
+        if (action != CSharpProjectAction.Diagnostics) await server.AnalyzeAsync(path, text, ++csharpVersion, token);
+        if (action == CSharpProjectAction.Info)
+        {
+            var hover = (await server.HoverAsync(path, text, offset, token))?.Documentation;
+            return new(hover is null ? "No symbol information at the caret." :
+                string.Join("\n", new[] { hover.Signature, hover.Description }.Where(value => !string.IsNullOrWhiteSpace(value))), []);
+        }
+        if (action == CSharpProjectAction.Diagnostics)
+        {
+            var diagnostics = await server.DiagnosticsAsync(path, text, ++csharpVersion, token);
+            return new(diagnostics.Length == 0 ? "No diagnostics for this file." : string.Join("\n", diagnostics.Select(d => d.Message).Distinct()), []);
+        }
+        var locations = action == CSharpProjectAction.Definition ? await server.DefinitionAsync(path, text, offset, token)
+            : await server.ReferencesAsync(path, text, offset, token);
+        return new(locations.Length == 0 ? "No source locations found in this folder." : null,
+            locations.Select(location => new CSharpProjectLocation(location.Path, location.Line + 1, location.Column + 1,
+                Path.GetFileName(location.Path))).ToArray());
     }
 
     private void ShowCSharpResult(string title, string? message, CSharpProjectLocation[] locations)
@@ -217,7 +256,7 @@ public partial class MainWindow
 
     private async Task OpenSelectedCSharpLocationAsync()
     {
-        if (csharpProject is not null && CSharpResultsList.SelectedItem is SourceLocationItem item)
+        if (csharpServer is not null && CSharpResultsList.SelectedItem is SourceLocationItem item && CSharpFolderFor(item.Location.Path) is { } root && CSharpProjectAllowed(root))
             await OpenCSharpLocationAsync(item.Location);
     }
 

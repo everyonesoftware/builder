@@ -21,7 +21,7 @@ using Builder.Windows.Extensions;
 
 internal static class DocumentViews
 {
-    internal static void Check(string root, string? languageOnly = null)
+    internal static void Check(string root, string? languageOnly = null, string? roslynExecutable = null)
     {
         ExceptionDispatchInfo? failure = null;
         var thread = new Thread(() =>
@@ -29,8 +29,9 @@ internal static class DocumentViews
             try
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
-                if (languageOnly is "--workspace-extensions" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native") LoadFluentTheme();
-                var settings = Path.Combine(root, "settings");
+                if (languageOnly is null or "--roslyn-live") CSharpSetupDialogChecks.Run();
+                if (languageOnly is "--workspace-extensions" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native" or "--roslyn-live") LoadFluentTheme();
+                var settings = Path.Combine(root, languageOnly == "--roslyn-live" ? "installed-roslyn" : "settings");
                 var window = new MainWindow(settings);
                 try
                 {
@@ -47,6 +48,7 @@ internal static class DocumentViews
                         else if (languageOnly == "--markdown-icon") CheckMarkdownIcon(window);
                         else if (languageOnly == "--terminal-selection") TerminalSelectionTests.Run();
                         else if (languageOnly == "--extension-artwork") CheckExtensionArtwork(window, root);
+                        else if (languageOnly == "--roslyn-live") CheckCSharpProjectCommands(window, root, roslynExecutable);
                         else if (languageOnly is "--extension-modes" or "--extension-modes-native")
                         {
                             CheckExtensionModes(root, languageOnly == "--extension-modes-native");
@@ -148,6 +150,18 @@ internal static class DocumentViews
             menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
             var rows = languages.Select(id => (Border)window.FindName($"{id}ExtensionRow")).ToArray();
             var goActions = (Button)window.FindName("GoExtensionActions");
+            if (window.FindName("CSharpExtensionActions") is not Button csharpActions ||
+                !csharpActions.ContextMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "Set up C#/.NET…")))
+                throw new InvalidOperationException("C#/.NET needs an explicit setup action beside its mode, like Go.");
+            var legacySettings = Directory.CreateDirectory(Path.Combine(settings, "legacy-csharp-trust")).FullName;
+            File.WriteAllText(Path.Combine(legacySettings, "extension-modes.json"), "{\"csharp\":\"Always enabled\"}");
+            var legacyCSharp = new MainWindow(legacySettings);
+            try
+            {
+                if (legacyCSharp.FindName("CSharpExtensionMode") is not ComboBox { SelectedIndex: 1 })
+                    throw new InvalidOperationException("Legacy syntax preferences must not authorize the new C# server to run project code.");
+            }
+            finally { legacyCSharp.Close(); }
             var popup = (Popup)window.FindName("ExtensionModeHelpPopup");
             if (popup.IsOpen || AutomationProperties.GetItemStatus(master) != "Mixed")
                 throw new InvalidOperationException("Mode help starts hidden and Mixed must be exposed to assistive technology.");
@@ -179,7 +193,8 @@ internal static class DocumentViews
                 double Left(FrameworkElement element) => element.TranslatePoint(new Point(), page).X;
                 if (modes.Any(mode => Math.Abs(Left(mode) - Left(master)) > 0.5 || Math.Abs(mode.ActualWidth - master.ActualWidth) > 0.5) ||
                     rows.Any(row => Math.Abs(row.ActualHeight - rows[0].ActualHeight) > 0.5 || row.ActualHeight < 32) ||
-                    Left(help) < Left(master) + master.ActualWidth || Left(goActions) < Left(go) + go.ActualWidth)
+                    Left(help) < Left(master) + master.ActualWidth || Left(goActions) < Left(go) + go.ActualWidth ||
+                    Left(csharpActions) < Left(modes[3]) + modes[3].ActualWidth)
                     throw new InvalidOperationException("Mode dropdowns must align and their adjacent actions must not change row height.");
             }
 
@@ -2860,7 +2875,7 @@ internal static class DocumentViews
         Console.WriteLine("PASS C# source colors during edits, refreshed inline diagnostics and persistent toggle");
     }
 
-    private static void CheckCSharpProjectCommands(MainWindow window, string root)
+    private static void CheckCSharpProjectCommands(MainWindow window, string root, string? roslynExecutable = null)
     {
         var path = Path.Combine(root, "ProjectCommand.cs");
         const string source = "\tclass Trail { }";
@@ -2876,23 +2891,71 @@ internal static class DocumentViews
         var hits = Enumerable.Range(30, 240).Select(x => (int?)offsetAt?.Invoke(viewport, [new Point(x, 12)])).ToArray();
         if (!hits.Contains(source.IndexOf("Trail", StringComparison.Ordinal)) || hits[^1] is not null)
             throw new InvalidOperationException("C# pointer hit testing must map past expanded tabs and reject trailing space.");
+        if (roslynExecutable is null)
+        {
+            if (((MenuItem)window.FindName("LoadCSharpProjectItem")).IsEnabled)
+                throw new InvalidOperationException("Unconfigured Roslyn must not allow project evaluation.");
+            var folder = Directory.CreateDirectory(Path.Combine(root, "unapproved-csharp")).FullName;
+            var unapprovedFile = Path.Combine(folder, "Example.cs");
+            File.WriteAllText(unapprovedFile, "class Example { int Value => ; }");
+            var opened = window.OpenStartupPath(folder);
+            WaitFor(window, () => opened.IsCompleted);
+            opened.GetAwaiter().GetResult();
+            _ = window.OpenStartupPath(unapprovedFile);
+            WaitFor(window, () => tabs.SelectedContent is FileDocumentView { Document: not null } current &&
+                Equals(((TabItem)tabs.SelectedItem).Tag, unapprovedFile) && Enumerable.Range(45, 350).Any(x =>
+                    current.Viewport.WarningAt(new Point(x, 12)) is not null));
+            while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
+            Console.WriteLine("PASS C# commands preserve raw hit tests and block project loading until setup and folder approval");
+            return;
+        }
         var fixtureRoot = Directory.CreateDirectory(Path.Combine(root, "csharp-command-fixture")).FullName;
         // Other view checks author convention files in the same scratch root.
         File.WriteAllText(Path.Combine(fixtureRoot, "Directory.Build.props"), "<Project />");
         File.WriteAllText(Path.Combine(fixtureRoot, "Directory.Build.targets"), "<Project />");
-        var (projectPath, appPath, targetPath) = CSharpProjectChecks.CreateFixture(fixtureRoot);
-        var query = window.LoadTrustedCSharpProjectAsync(projectPath);
+        var (_, appPath, targetPath) = CSharpProjectChecks.CreateFixture(fixtureRoot);
+        var oldApproval = Directory.CreateDirectory(Path.Combine(root, "installed-roslyn", "workspace-extension-approvals"));
+        var identity = MsBuildLocalFile.DirectoryIdentity(fixtureRoot) ?? throw new InvalidOperationException("Fixture identity missing.");
+        File.WriteAllText(Path.Combine(oldApproval.FullName, $"{identity.Volume:x16}-{identity.High:x16}-{identity.Low:x16}.CSharp"), fixtureRoot);
+        var query = window.OpenStartupPath(fixtureRoot);
         WaitFor(window, () => query.IsCompleted, timeoutMs: 60_000);
         query.GetAwaiter().GetResult();
+        WaitForWorkspaceExtensionScan(window);
+        OpenWorkspaceExtensionFlyout(window);
+        var folderApproval = WorkspaceExtensionSwitch(window, "CSharp");
+        var unload = (MenuItem)window.FindName("UnloadCSharpProjectItem");
+        window.ConfigureRoslynExecutable(roslynExecutable);
+        if (unload.IsEnabled || folderApproval.IsChecked != false)
+            throw new InvalidOperationException("Setup must not launch Roslyn or reuse a legacy syntax-only folder approval.");
+        ToggleProvider(folderApproval).Toggle();
         var heading = (TextBlock)window.FindName("CSharpResultsHeading");
         var message = (TextBlock)window.FindName("CSharpResultsMessage");
-        if (heading.Text != "C# Project" || !message.Text.StartsWith("Loaded Consumer.csproj", StringComparison.Ordinal))
-            throw new InvalidOperationException($"The trusted project should finish loading: {heading.Text} {message.Text}");
+        WaitFor(window, () => heading.Text == "C# Project" && message.Text.StartsWith("Loaded Fixture.slnx", StringComparison.Ordinal), timeoutMs: 60_000);
         _ = window.OpenStartupPath(appPath);
         var appText = File.ReadAllText(appPath);
         WaitFor(window, () => VisibleText(tabs) == appText);
         var appTab = (TabItem)tabs.SelectedItem;
         var appView = (FileDocumentView)appTab.Content;
+        var sourceView = appView.Viewport;
+        WaitFor(window, () => sourceView.RequestHover is not null, timeoutMs: 30000);
+        var symbol = appText.IndexOf("Value()", StringComparison.Ordinal);
+        var hover = sourceView.RequestHover!(symbol + 1, default);
+        WaitFor(window, () => hover.IsCompleted, timeoutMs: 15000);
+        if (hover.GetAwaiter().GetResult()?.Documentation is not { } info ||
+            !(info.Signature + info.Description).Contains("Value", StringComparison.Ordinal))
+            throw new InvalidOperationException("Builder must surface Roslyn hover from the approved editor buffer.");
+        sourceView.PlaceCaret(symbol);
+        for (var index = 0; index < "Value".Length; index++) sourceView.HandleEditingKey(Key.Right, ModifierKeys.Shift);
+        sourceView.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+            new TextComposition(InputManager.Current, sourceView, "Missing")) { RoutedEvent = TextCompositionManager.TextInputEvent });
+        bool HasError() => Enumerable.Range(45, 420).Any(x => sourceView.WarningAt(new Point(x, 4 * 22 + 12))?.Contains("Missing", StringComparison.Ordinal) == true);
+        try
+        {
+            WaitFor(window, HasError, timeoutMs: 20000);
+            if (File.ReadAllText(appPath) != appText) throw new InvalidOperationException("Roslyn must analyze the unsaved buffer, not write it to disk.");
+        }
+        finally { sourceView.HandleEditingKey(Key.Z, ModifierKeys.Control); }
+        WaitFor(window, () => VisibleText(tabs) == appText && !HasError(), timeoutMs: 20000);
         appView.CSharpOffset = appText.IndexOf("Value()", StringComparison.Ordinal);
         var go = (MenuItem)window.FindName("GoToCSharpDefinitionItem");
         go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
@@ -2919,12 +2982,30 @@ internal static class DocumentViews
             break;
         }
         WaitFor(window, () => VisibleText(tabs) == targetText);
-        var unload = (MenuItem)window.FindName("UnloadCSharpProjectItem");
-        unload.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, unload));
-        if (unload.IsEnabled || locations.Items.Count != 0)
-            throw new InvalidOperationException("Unloading must clear results and retire their locations.");
+        ToggleProvider(folderApproval).Toggle();
+        WaitFor(window, () => !unload.IsEnabled && locations.Items.Count == 0);
+        if (!tabs.Items.Contains(appTab)) throw new InvalidOperationException("Revoking C#/.NET must leave source tabs open.");
+        ToggleProvider(folderApproval).Toggle();
+        WaitFor(window, () => message.Text.StartsWith("Loaded Fixture.slnx", StringComparison.Ordinal), timeoutMs: 60_000);
+        var restored = new MainWindow(Path.Combine(root, "installed-roslyn"));
+        try
+        {
+            var reopened = restored.OpenStartupPath(fixtureRoot);
+            WaitFor(restored, () => reopened.IsCompleted);
+            reopened.GetAwaiter().GetResult();
+            var restoredMessage = (TextBlock)restored.FindName("CSharpResultsMessage");
+            WaitFor(restored, () => restoredMessage.Text.StartsWith("Loaded Fixture.slnx", StringComparison.Ordinal), timeoutMs: 60_000);
+            ((ComboBox)window.FindName("CSharpExtensionMode")).SelectedIndex = 0;
+            // Attempt an unrelated write from the stale second instance before its watcher runs.
+            ((ComboBox)restored.FindName("JsonExtensionMode")).SelectedIndex = 0;
+            var modes = File.ReadAllText(Path.Combine(root, "installed-roslyn", "extension-modes.json"));
+            if (!modes.Contains("\"csharp-roslyn\":\"Disabled\"", StringComparison.Ordinal))
+                throw new InvalidOperationException("An unrelated stale settings write must not restore Roslyn authorization.");
+            WaitFor(restored, () => !((MenuItem)restored.FindName("UnloadCSharpProjectItem")).IsEnabled);
+        }
+        finally { restored.Close(); }
         while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
-        Console.WriteLine("PASS C# project commands: raw hit tests, cross-project definition, reference activation and unload");
+        Console.WriteLine("PASS Roslyn setup does not grant trust; folder approval starts Roslyn, supports exact navigation, revokes, and persists across windows");
     }
 
     private static void CheckCSharpRanges(string source)

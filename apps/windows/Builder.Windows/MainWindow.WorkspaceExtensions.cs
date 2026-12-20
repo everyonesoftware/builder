@@ -15,6 +15,7 @@ namespace Builder.Windows;
 public partial class MainWindow
 {
     private const string WorkspaceGoTrustHint = "Go runs your Go toolchain. Only enable it in folders you trust.";
+    private const string WorkspaceCSharpTrustHint = "Roslyn evaluates MSBuild projects and can run project code. Only enable C#/.NET in folders you trust.";
     private enum WorkspaceLanguage { Json, Markdown, MsBuild, CSharp, PowerShell, WebScript, Go, Compose }
     private enum ExtensionScanStatus { Complete, Incomplete, Capped }
     private sealed record WorkspaceLanguageInfo(WorkspaceLanguage Language, string Name, FrameworkElement Artwork,
@@ -23,6 +24,7 @@ public partial class MainWindow
     private sealed class LanguageMatches
     {
         internal int Count;
+        internal string? FirstPath;
         internal SortedSet<string> Suffixes { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -56,7 +58,7 @@ public partial class MainWindow
             new(WorkspaceLanguage.Json, "JSON", JsonExtensionIcon, IsJson, AnalyzeJson, view => view.ShowLanguage(null)),
             new(WorkspaceLanguage.Markdown, "Markdown", MarkdownIconGeometry, IsMarkdown, AnalyzeMarkdown, view => view.ShowMarkdown(null)),
             new(WorkspaceLanguage.MsBuild, "MSBuild", MsBuildExtensionIcon, MsBuildAnalysis.Supports, AnalyzeMsBuild, view => view.ShowMsBuild(null)),
-            new(WorkspaceLanguage.CSharp, "C#/.NET", CSharpExtensionIcon, CSharpAnalysis.Supports, AnalyzeCSharp, view => view.ShowCSharp(null)),
+            new(WorkspaceLanguage.CSharp, "C#/.NET", CSharpExtensionIcon, MatchesCSharpWorkspace, AnalyzeCSharp, ClearCSharp),
             new(WorkspaceLanguage.PowerShell, "PowerShell", PowerShellExtensionIcon, PowerShellAnalysis.Supports, AnalyzePowerShell, view => view.ShowPowerShell(null)),
             new(WorkspaceLanguage.WebScript, "TypeScript / JavaScript", WebScriptExtensionIcon, path => WebScriptAnalysis.GrammarFor(path) is not null,
                 AnalyzeStandaloneSyntax, view => view.ShowSyntax(null)),
@@ -97,6 +99,8 @@ public partial class MainWindow
     {
         ExtensionMode.Disabled => false,
         ExtensionMode.AlwaysEnabled => true,
+        // C# syntax remains inert. Only its Roslyn process requires a folder grant.
+        _ when language == WorkspaceLanguage.CSharp => true,
         // The legacy approval boundary applies to opened workspaces. Outside them, offline
         // analysis is still available and Go still has its independent standalone consent.
         _ => ExtensionFolderFor(path) is not { } folder || workspaceExtensionStates[folder].GetValueOrDefault(language)
@@ -119,6 +123,7 @@ public partial class MainWindow
         // Keep the previous root for document refresh, but make it ineligible before
         // refreshing Go views; Always enabled must not restart the folder we are leaving.
         appliedWorkspaceExtensionFolder = null;
+        ResetCSharpFolder();
         if (workspaceGoApproval is { } approved)
         {
             workspaceGoApproval = null;
@@ -147,6 +152,7 @@ public partial class MainWindow
             workspaceHasGo = topLevelGo is not null && IsLocalExtensionDirectory(root);
             RestoreWorkspaceGo(workspaceHasGo && appliedWorkspaceExtensionFolder is { } sourceFolder && topLevelGo is { } source
                 ? new GoWarmupEvidence(sourceFolder, source.Path, sourceFolder.InventoryRevision) : null);
+            RestoreCSharpFolder();
             if (appliedWorkspaceExtensionIdentity is not null) workspaceGoApprovalMonitor.Start();
         }
         foreach (var language in workspaceLanguages)
@@ -164,7 +170,8 @@ public partial class MainWindow
     }
 
     private string WorkspaceExtensionApprovalPath(MsBuildLocalFile.Identity id, WorkspaceLanguage language) =>
-        FilePath.Combine(workspaceExtensionApprovalDirectory, $"{id.Volume:x16}-{id.High:x16}-{id.Low:x16}.{language}");
+        FilePath.Combine(workspaceExtensionApprovalDirectory,
+            $"{id.Volume:x16}-{id.High:x16}-{id.Low:x16}.{(language == WorkspaceLanguage.CSharp ? "CSharpRoslyn" : language.ToString())}");
 
     private void LoadWorkspaceExtensionApprovals(string root)
     {
@@ -269,7 +276,9 @@ public partial class MainWindow
         workspaceHasGo = goFile is not null;
         workspaceGoAbsenceVerified = !workspaceHasGo && status == ExtensionScanStatus.Complete;
         if (initial && goFile is not null && IsCurrentScan()) FoundWorkspaceGo(new GoWarmupEvidence(folder, goFile, revision));
+        if (initial && IsCurrentScan()) RestoreCSharpFolder(useInventory: true);
         UpdateWorkspaceGoIdle();
+        UpdateCSharpIdle();
         if (changed)
         {
             RenderWorkspaceExtensions();
@@ -366,7 +375,7 @@ public partial class MainWindow
                             if (!language.Matches(entry)) continue;
                             if (!matches.TryGetValue(language.Language, out var match))
                             {
-                                matches.Add(language.Language, match = new());
+                                matches.Add(language.Language, match = new() { FirstPath = entry });
                                 if (language.Language == WorkspaceLanguage.Go)
                                 {
                                     goFile = entry;
@@ -434,6 +443,8 @@ public partial class MainWindow
         var masterAction = enabled == extensions.Length ? "Disable all extensions" : "Enable all extensions";
         if (extensions.Any(entry => entry.Language == WorkspaceLanguage.Go) && !WorkspaceExtensionApproved(WorkspaceLanguage.Go))
             masterAction += $". {WorkspaceGoTrustHint}";
+        if (extensions.Any(entry => entry.Language == WorkspaceLanguage.CSharp) && !WorkspaceExtensionApproved(WorkspaceLanguage.CSharp))
+            masterAction += $". {WorkspaceCSharpTrustHint}";
         WorkspaceExtensionMaster.ToolTip = masterAction;
         syncingWorkspaceSwitches = true;
         try
@@ -467,10 +478,16 @@ public partial class MainWindow
         var toggle = new CheckBox { Style = (Style)FindResource("ExtensionSwitch"), Margin = new Thickness(8, 0, 0, 0) };
         AutomationProperties.SetName(toggle, $"{extension.Name} for this folder");
         AutomationProperties.SetAutomationId(toggle, $"WorkspaceExtension{extension.Language}Switch");
-        if (extension.Language == WorkspaceLanguage.Go)
+        var trust = extension.Language switch
         {
-            toggle.ToolTip = WorkspaceGoTrustHint;
-            AutomationProperties.SetHelpText(toggle, WorkspaceGoTrustHint);
+            WorkspaceLanguage.Go => WorkspaceGoTrustHint,
+            WorkspaceLanguage.CSharp => WorkspaceCSharpTrustHint,
+            _ => null
+        };
+        if (trust is not null)
+        {
+            toggle.ToolTip = trust;
+            AutomationProperties.SetHelpText(toggle, trust);
         }
         toggle.Checked += (_, _) => ApplyWorkspaceExtensions([extension], enabled: true);
         toggle.Unchecked += (_, _) => ApplyWorkspaceExtensions([extension], enabled: false);
@@ -511,7 +528,7 @@ public partial class MainWindow
         var changes = extensions.Where(entry => states.GetValueOrDefault(entry.Language) != enabled).ToArray();
         // The switch grants approval for this folder only. Go requires a verified directory identity.
         if (enabled && (identity is { } idToVerify ? MsBuildLocalFile.DirectoryIdentity(root) != idToVerify :
-                changes.Any(entry => entry.Language == WorkspaceLanguage.Go)))
+                changes.Any(entry => entry.Language is WorkspaceLanguage.Go or WorkspaceLanguage.CSharp)))
         {
             workspaceExtensionWriteError = "Builder couldn’t verify this folder. Reopen it before enabling extensions.";
             RenderWorkspaceExtensions();
@@ -523,7 +540,21 @@ public partial class MainWindow
             if (enabled && (ModeFor(extension.Language) != ExtensionMode.FolderApproval || !workspaceExtensionMatches.ContainsKey(extension.Language))) continue;
             try
             {
-                if (identity is { } id) SaveWorkspaceExtensionApproval(root, id, extension.Language, enabled);
+                if (identity is { } id)
+                {
+                    if (extension.Language == WorkspaceLanguage.CSharp)
+                    {
+                        lock (goLaunchPolicyLock)
+                        {
+                            using var transaction = LockExtensionModeStore();
+                            if (enabled && DurableCSharpMode() != ExtensionMode.FolderApproval)
+                                throw new IOException("C#/.NET mode changed before approval.");
+                            SaveWorkspaceExtensionApproval(root, id, extension.Language, enabled);
+                            if (!enabled) csharpGrant = null;
+                        }
+                    }
+                    else SaveWorkspaceExtensionApproval(root, id, extension.Language, enabled);
+                }
             }
             catch (Exception error) when (IsFileError(error))
             {
@@ -538,6 +569,11 @@ public partial class MainWindow
                 StopGoWorkspace(root);
                 if (enabled) RestoreWorkspaceGo();
             }
+            if (extension.Language == WorkspaceLanguage.CSharp)
+            {
+                ResetCSharpFolder();
+                if (enabled) RestoreCSharpFolder();
+            }
             RefreshWorkspaceExtensionDocuments(extension, root);
         }
         if (failures.Count > 0) workspaceExtensionWriteError = $"Couldn’t save changes for {string.Join(", ", failures)}.";
@@ -549,6 +585,7 @@ public partial class MainWindow
         var goProblem = !scanningWorkspaceExtensions && appliedWorkspaceExtensionRoot is not null &&
             workspaceFolder == appliedWorkspaceExtensionFolder && WorkspaceGoErrorAllowed() ? workspaceGoError : null;
         var error = workspaceExtensionWriteError;
+        if (csharpServerProblem is { } csharpProblem) error = error is null ? csharpProblem : $"{error}\n{csharpProblem}";
         if (goProblem is not null) error = error is null ? goProblem.Message : $"{error}\n{goProblem.Message}";
         var message = scanningWorkspaceExtensions ? "" : error ?? "";
         var changed = WorkspaceExtensionError.Text != message;
@@ -582,7 +619,8 @@ public partial class MainWindow
     {
         foreach (var (path, tab) in fileTabs.ToArray())
         {
-            if (!extension.Matches(path) || scope is not null && !IsInExtensionFolder(scope, path) || except is not null && IsInExtensionFolder(except, path) ||
+            if (!(extension.Language == WorkspaceLanguage.CSharp ? CSharpAnalysis.Supports(path) : extension.Matches(path)) ||
+                scope is not null && !IsInExtensionFolder(scope, path) || except is not null && IsInExtensionFolder(except, path) ||
                 tab.Content is not FileDocumentView { Document: not null } view) continue;
             CancelAnalysis(tab);
             CancelEditAnalysis(tab);

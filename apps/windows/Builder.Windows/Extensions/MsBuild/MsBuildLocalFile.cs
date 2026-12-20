@@ -20,9 +20,9 @@ internal static class MsBuildLocalFile
         return TextDocument.Read(stream, cancellation);
     }
 
-    internal static FileStream? TryOpen(string path, out Identity? identity, bool ignoreCase = true)
+    internal static FileStream? TryOpen(string path, out Identity? identity, bool ignoreCase = true, bool pin = false)
     {
-        var handle = TryOpenHandle(path, directory: false, out identity, ignoreCase);
+        var handle = TryOpenHandle(path, directory: false, out identity, ignoreCase, pin);
         if (handle is null) return null;
         try { return new FileStream(handle, FileAccess.Read); }
         catch (Exception error) when (error is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException)

@@ -17,8 +17,18 @@ public partial class MainWindow
     private Dictionary<WorkspaceLanguage, ExtensionMode>? extensionModeUndo;
     private Dictionary<WorkspaceLanguage, ComboBox> extensionModeControls = [];
     private string extensionModesFile = "";
+    private string? extensionModesSnapshot;
     private bool syncingExtensionModes;
     internal Func<bool>? ConfirmAlwaysEnabledGo { get; set; }
+    internal Func<bool>? ConfirmAlwaysEnabledCSharp { get; set; }
+
+    private static string ExtensionModeKey(WorkspaceLanguage language) => language switch
+    {
+        WorkspaceLanguage.WebScript => "web-script",
+        // Legacy C# modes controlled an inert parser, not MSBuild execution.
+        WorkspaceLanguage.CSharp => "csharp-roslyn",
+        _ => language.ToString().ToLowerInvariant()
+    };
 
     private ExtensionMode ModeFor(WorkspaceLanguage language) => extensionModes.GetValueOrDefault(language, ExtensionMode.FolderApproval);
     private bool ExtensionEnabled(WorkspaceLanguage language) => ModeFor(language) != ExtensionMode.Disabled;
@@ -26,28 +36,18 @@ public partial class MainWindow
     private void InitializeExtensionModes(string settingsDirectory)
     {
         extensionModesFile = Path.Combine(settingsDirectory, "extension-modes.json");
-        Dictionary<string, string>? saved = null;
         try
         {
-            if (File.Exists(extensionModesFile))
-                saved = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(extensionModesFile));
+            extensionModesSnapshot = ReadExtensionModesSnapshot();
+            extensionModes = DecodeExtensionModes(extensionModesSnapshot);
         }
         catch (Exception error) when (IsFileError(error) || error is JsonException)
         {
             ExtensionSettingsError.Text = "Couldn’t read the extension modes. Using the previous extension defaults.";
+            extensionModes = DecodeExtensionModes(null);
         }
         foreach (var entry in workspaceLanguages)
         {
-            var id = entry.Language == WorkspaceLanguage.WebScript ? "web-script" : entry.Language.ToString().ToLowerInvariant();
-            var legacy = File.Exists(Path.Combine(settingsDirectory, $"{id}-extension.disabled"))
-                ? ExtensionMode.Disabled : ExtensionMode.FolderApproval;
-            extensionModes.Add(entry.Language, saved?.GetValueOrDefault(id) switch
-            {
-                "Disabled" => ExtensionMode.Disabled,
-                "Folder approval" => ExtensionMode.FolderApproval,
-                "Always enabled" => ExtensionMode.AlwaysEnabled,
-                _ => legacy
-            });
             var control = (ComboBox)FindName($"{entry.Language}ExtensionMode");
             extensionModeControls.Add(entry.Language, control);
             HookModeControl(control, mode => ChangeExtensionMode(entry.Language, mode));
@@ -81,6 +81,74 @@ public partial class MainWindow
             if (e.VerticalChange != 0) ExtensionModeHelpPopup.IsOpen = false;
         };
         ExtensionsPage.Unloaded += (_, _) => ExtensionModeHelpPopup.IsOpen = false;
+    }
+
+    private string? ReadExtensionModesSnapshot()
+    {
+        try { return File.ReadAllText(extensionModesFile); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
+
+    private Dictionary<WorkspaceLanguage, ExtensionMode> DecodeExtensionModes(string? snapshot)
+    {
+        var saved = snapshot is null ? null : JsonSerializer.Deserialize<Dictionary<string, string>>(snapshot);
+        return workspaceLanguages.ToDictionary(entry => entry.Language, entry => ReadMode(saved, entry.Language));
+    }
+
+    private ExtensionMode ReadMode(Dictionary<string, string>? saved, WorkspaceLanguage language)
+    {
+        var oldKey = language == WorkspaceLanguage.WebScript ? "web-script" : language.ToString().ToLowerInvariant();
+        var value = saved?.GetValueOrDefault(ExtensionModeKey(language));
+        if (language == WorkspaceLanguage.CSharp && value is null && saved?.GetValueOrDefault(oldKey) == "Disabled")
+            value = "Disabled";
+        return value switch
+        {
+            "Disabled" => ExtensionMode.Disabled,
+            "Folder approval" => ExtensionMode.FolderApproval,
+            "Always enabled" => ExtensionMode.AlwaysEnabled,
+            _ => File.Exists(Path.Combine(Path.GetDirectoryName(extensionModesFile)!, $"{oldKey}-extension.disabled"))
+                ? ExtensionMode.Disabled : ExtensionMode.FolderApproval
+        };
+    }
+
+    private ExtensionMode? DurableCSharpMode()
+    {
+        try
+        {
+            var snapshot = ReadExtensionModesSnapshot();
+            return ReadMode(snapshot is null ? null : JsonSerializer.Deserialize<Dictionary<string, string>>(snapshot), WorkspaceLanguage.CSharp);
+        }
+        catch (Exception error) when (IsFileError(error) || error is JsonException) { return null; }
+    }
+
+    private FileStream LockExtensionModeStore()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(extensionModesFile)!);
+        return new(extensionModesFile + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    private void RefreshExternalExtensionModes(bool onlyCSharp = false)
+    {
+        Dictionary<WorkspaceLanguage, ExtensionMode> next;
+        string? snapshot;
+        try
+        {
+            snapshot = ReadExtensionModesSnapshot();
+            next = DecodeExtensionModes(snapshot);
+        }
+        catch (Exception error) when (IsFileError(error) || error is JsonException) { return; }
+        if (onlyCSharp)
+        {
+            var csharp = next[WorkspaceLanguage.CSharp];
+            if (ModeFor(WorkspaceLanguage.CSharp) == csharp) return;
+            // C# authorization is shared live. Other extension controls retain their
+            // window state until a stale write is rejected and the full file reloaded.
+            next = new(extensionModes) { [WorkspaceLanguage.CSharp] = csharp };
+            snapshot = extensionModesSnapshot;
+        }
+        var changed = PublishExtensionModes(next, snapshot, bulk: false);
+        ApplyExtensionModeChanges(changed);
     }
 
     private static bool IsWithin(DependencyObject? node, DependencyObject ancestor)
@@ -138,27 +206,40 @@ public partial class MainWindow
     {
         var changed = workspaceLanguages.Where(entry => ModeFor(entry.Language) != next[entry.Language]).ToArray();
         if (changed.Length == 0) return false;
-        if (ModeFor(WorkspaceLanguage.Go) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.Go] == ExtensionMode.AlwaysEnabled)
+        var expected = extensionModesSnapshot;
+        var alwaysGo = ModeFor(WorkspaceLanguage.Go) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.Go] == ExtensionMode.AlwaysEnabled;
+        var alwaysCSharp = ModeFor(WorkspaceLanguage.CSharp) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.CSharp] == ExtensionMode.AlwaysEnabled;
+        if (alwaysGo || alwaysCSharp)
         {
             SyncExtensionModeControls();
-            if (!(ConfirmAlwaysEnabledGo?.Invoke() ?? MessageBox.Show(this,
-                "Always enable Go for opened folders?\n\nGo runs your Go toolchain. Builder will use installed Go tools in matching folders without asking for folder approval. Choose Always enabled only if you trust the folders you open. Standalone files still require separate approval.",
-                "Always enable Go", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)) return false;
+            var names = alwaysGo && alwaysCSharp ? "Go and C#/.NET" : alwaysGo ? "Go" : "C#/.NET";
+            var consequences = (alwaysGo ? "Go runs your Go toolchain. Standalone Go files still require separate approval.\n\n" : "") +
+                (alwaysCSharp ? $"{WorkspaceCSharpTrustHint}\n\n" : "");
+            var confirm = alwaysGo ? ConfirmAlwaysEnabledGo : ConfirmAlwaysEnabledCSharp;
+            if (!(confirm?.Invoke() ?? MessageBox.Show(this,
+                $"Always enable {names} for opened folders?\n\n{consequences}Builder will use installed tools in matching folders without asking for folder approval. Choose Always enabled only if you trust the folders you open.",
+                $"Always enable {names}", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)) return false;
         }
         var temporary = extensionModesFile + $".{Guid.NewGuid():N}.tmp";
+        var stale = false;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(extensionModesFile)!);
-            File.WriteAllText(temporary, JsonSerializer.Serialize(next.ToDictionary(pair =>
-                pair.Key == WorkspaceLanguage.WebScript ? "web-script" : pair.Key.ToString().ToLowerInvariant(), pair => ExtensionModeLabels[(int)pair.Value])));
+            var payload = JsonSerializer.Serialize(next.ToDictionary(pair =>
+                ExtensionModeKey(pair.Key), pair => ExtensionModeLabels[(int)pair.Value]));
+            File.WriteAllText(temporary, payload);
             // The worker holds this same lock from its final policy check through process creation.
             // Do not wait for a server to stop while holding it (startup also holds the server lock).
             lock (goLaunchPolicyLock)
             {
-                File.Move(temporary, extensionModesFile, overwrite: true);
-                if (ModeFor(WorkspaceLanguage.Go) != next[WorkspaceLanguage.Go]) workspaceGoApproval = null;
-                extensionModeUndo = bulk ? extensionModes : null;
-                extensionModes = next;
+                using var transaction = LockExtensionModeStore();
+                stale = expected != extensionModesSnapshot || expected != ReadExtensionModesSnapshot() ||
+                    DurableCSharpMode() is { } durable && durable != ModeFor(WorkspaceLanguage.CSharp);
+                if (!stale)
+                {
+                    File.Move(temporary, extensionModesFile, overwrite: true);
+                    changed = PublishExtensionModes(next, payload, bulk);
+                }
             }
         }
         catch (Exception error) when (IsFileError(error))
@@ -174,7 +255,35 @@ public partial class MainWindow
             catch (Exception error) when (IsFileError(error)) { }
         }
 
+        if (stale)
+        {
+            RefreshExternalExtensionModes();
+            SyncExtensionModeControls();
+            ExtensionSettingsError.Text = "Extension modes changed in another window. Review the current settings and try again.";
+            AnnounceWorkspaceExtensionUpdate(ExtensionSettingsError);
+            return false;
+        }
         ExtensionSettingsError.Text = "";
+        ApplyExtensionModeChanges(changed);
+        return true;
+    }
+
+    private WorkspaceLanguageInfo[] PublishExtensionModes(Dictionary<WorkspaceLanguage, ExtensionMode> next, string? snapshot, bool bulk)
+    {
+        lock (goLaunchPolicyLock)
+        {
+            var changed = workspaceLanguages.Where(entry => ModeFor(entry.Language) != next[entry.Language]).ToArray();
+            if (ModeFor(WorkspaceLanguage.Go) != next[WorkspaceLanguage.Go]) workspaceGoApproval = null;
+            if (ModeFor(WorkspaceLanguage.CSharp) != next[WorkspaceLanguage.CSharp]) csharpGrant = null;
+            extensionModeUndo = bulk ? extensionModes : null;
+            extensionModes = next;
+            extensionModesSnapshot = snapshot;
+            return changed;
+        }
+    }
+
+    private void ApplyExtensionModeChanges(WorkspaceLanguageInfo[] changed)
+    {
         SyncExtensionModeControls();
         CloseWorkspaceExtensionPopup();
         foreach (var entry in changed)
@@ -183,16 +292,15 @@ public partial class MainWindow
             else
             {
                 if (entry.Language == WorkspaceLanguage.Json && !jsonEnabled) StopJsonWorker();
-                if (entry.Language == WorkspaceLanguage.CSharp && !csharpEnabled)
+                if (entry.Language == WorkspaceLanguage.CSharp)
                 {
-                    ReleaseCSharpProject();
-                    ShowCSharpResult("C# Project", "C#/.NET is disabled.", []);
+                    ResetCSharpFolder();
+                    RestoreCSharpFolder(useInventory: true);
                 }
                 RefreshWorkspaceExtensionDocuments(entry);
             }
         }
         RenderWorkspaceExtensions();
-        return true;
     }
 
     private void ToggleExtensionModeHelp(object sender, RoutedEventArgs e) => ExtensionModeHelpPopup.IsOpen = !ExtensionModeHelpPopup.IsOpen;

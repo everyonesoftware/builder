@@ -603,12 +603,25 @@
                                                     <TextBlock Text="Built in" FontSize="11"/>
                                                 </Border>
                                             </WrapPanel>
-                                            <TextBlock Text="Syntax highlighting and diagnostics without building a project." TextTrimming="CharacterEllipsis" ToolTip="Syntax highlighting and diagnostics without building a project."
+                                            <TextBlock Text="Syntax support plus project analysis with the Roslyn Language Server." TextTrimming="CharacterEllipsis" ToolTip="Syntax support plus project analysis with the Roslyn Language Server."
                                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </DockPanel>
                                     <ComboBox Grid.Column="1" x:Name="CSharpExtensionMode" AutomationProperties.Name="C#/.NET mode"
                                           MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                    <Button x:Name="CSharpExtensionActions" Grid.Column="2" Style="{StaticResource ExtensionModeAction}"
+                                            ToolTip="More C#/.NET actions" AutomationProperties.Name="More C#/.NET actions" Click="OpenCSharpExtensionActions">
+                                        <Grid Width="18" Height="18" IsHitTestVisible="False">
+                                            <Path Data="M4,9 L4.1,9 M9,9 L9.1,9 M14,9 L14.1,9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        </Grid>
+                                        <Button.ContextMenu>
+                                            <ContextMenu Placement="Bottom">
+                                                <MenuItem Header="Set up C#/.NET…" Click="ShowCSharpSetup"/>
+                                                <MenuItem Header="Retry C#/.NET" Click="RetryCSharpServer"/>
+                                            </ContextMenu>
+                                        </Button.ContextMenu>
+                                    </Button>
                                 </Grid>
                             </Border>
                             <Border x:Name="PowerShellExtensionRow" Style="{StaticResource ExtensionModeRow}">
