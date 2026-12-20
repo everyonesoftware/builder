@@ -96,7 +96,7 @@ public partial class MainWindow
         csharpServer = server;
         server.SemanticTokensRefreshRequested += () => _ = Dispatcher.InvokeAsync(() =>
         {
-            if (ReferenceEquals(server, csharpServer)) RefreshCSharpServerDocuments();
+            if (ReferenceEquals(server, csharpServer)) RefreshCSharpServerDocuments(preserveAnnotations: true);
         }, DispatcherPriority.Background);
         _ = ObserveCSharpServerAsync(server, grant);
         RefreshCSharpProjectCommands();
@@ -178,10 +178,11 @@ public partial class MainWindow
         }
     }
 
-    private void RefreshCSharpServerDocuments()
+    private void RefreshCSharpServerDocuments(bool preserveAnnotations = false)
     {
         if (appliedWorkspaceExtensionRoot is { } root)
-            RefreshWorkspaceExtensionDocuments(workspaceLanguages.Single(entry => entry.Language == WorkspaceLanguage.CSharp), root);
+            RefreshWorkspaceExtensionDocuments(workspaceLanguages.Single(entry => entry.Language == WorkspaceLanguage.CSharp), root,
+                preserveCSharpAnnotations: preserveAnnotations);
     }
 
     private void ResetCSharpFolder()

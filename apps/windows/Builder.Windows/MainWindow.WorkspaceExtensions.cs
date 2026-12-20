@@ -613,7 +613,8 @@ public partial class MainWindow
             UIElementAutomationPeer.CreatePeerForElement(text)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
-    private void RefreshWorkspaceExtensionDocuments(WorkspaceLanguageInfo extension, string? scope = null, string? except = null)
+    private void RefreshWorkspaceExtensionDocuments(WorkspaceLanguageInfo extension, string? scope = null, string? except = null,
+        bool preserveCSharpAnnotations = false)
     {
         foreach (var (path, tab) in fileTabs.ToArray())
         {
@@ -623,7 +624,9 @@ public partial class MainWindow
             CancelAnalysis(tab);
             CancelEditAnalysis(tab);
             if (extension.Language == WorkspaceLanguage.Go && !WorkspaceAllows(WorkspaceLanguage.Go, path)) CloseGoFile(path);
-            extension.Clear(view);
+            // Refreshes in the same active Roslyn session are not deactivation.
+            if (!preserveCSharpAnnotations || extension.Language != WorkspaceLanguage.CSharp || CSharpServerFor(path) is null)
+                extension.Clear(view);
             if (WorkspaceAllows(extension.Language, path)) extension.Analyze(path, tab, view);
         }
         if (extension.Language == WorkspaceLanguage.Markdown) RefreshMarkdownModes();

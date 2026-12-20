@@ -2918,6 +2918,7 @@ internal static class DocumentViews
         if (hover.GetAwaiter().GetResult()?.Documentation is not { } info ||
             !(info.Signature + info.Description).Contains("Value", StringComparison.Ordinal))
             throw new InvalidOperationException("Builder must surface Roslyn hover from the approved editor buffer.");
+        CheckCSharpRefreshKeepsAnnotations(window, sourceView);
         sourceView.PlaceCaret(symbol);
         for (var index = 0; index < "Value".Length; index++) sourceView.HandleEditingKey(Key.Right, ModifierKeys.Shift);
         sourceView.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
@@ -2926,6 +2927,7 @@ internal static class DocumentViews
         try
         {
             WaitFor(window, HasError, timeoutMs: 20000);
+            CheckCSharpRefreshKeepsAnnotations(window, sourceView, HasError);
             if (File.ReadAllText(appPath) != appText) throw new InvalidOperationException("Roslyn must analyze the unsaved buffer, not write it to disk.");
         }
         finally { sourceView.HandleEditingKey(Key.Z, ModifierKeys.Control); }
@@ -2983,6 +2985,35 @@ internal static class DocumentViews
         finally { restored.Close(); }
         while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
         Console.WriteLine("PASS Roslyn setup does not grant trust; folder approval starts Roslyn, supports exact navigation, revokes, and persists across windows");
+    }
+
+    private static void CheckCSharpRefreshKeepsAnnotations(MainWindow window, TextViewport viewport, Func<bool>? hasDiagnostic = null)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var server = (CSharpLanguageServer)typeof(MainWindow).GetField("csharpServer", fields)!.GetValue(window)!;
+        var requestGate = (SemaphoreSlim)typeof(CSharpLanguageServer).GetField("documentOrder", fields)!.GetValue(server)!;
+        var refresh = (Action)typeof(CSharpLanguageServer).GetField("SemanticTokensRefreshRequested", fields)!.GetValue(server)!;
+        var previousHover = viewport.RequestHover;
+        var highlights = typeof(TextViewport).GetField("highlights", fields)!;
+        var previousColors = (HighlightSpan[])highlights.GetValue(viewport)!;
+        if (previousColors.Length == 0) throw new InvalidOperationException("The C# refresh fixture needs existing highlights.");
+        if (!requestGate.Wait(TimeSpan.FromSeconds(5))) throw new InvalidOperationException("Could not hold Roslyn requests for the refresh fixture.");
+        try
+        {
+            refresh();
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            if (!ReferenceEquals(previousColors, highlights.GetValue(viewport)) || viewport.RequestHover != previousHover ||
+                !SystemParameters.HighContrast && !PaintsColor(viewport) || hasDiagnostic?.Invoke() == false)
+                throw new InvalidOperationException("A Roslyn refresh must keep existing annotations visible while the replacement is pending.");
+        }
+        finally { requestGate.Release(); }
+        WaitFor(window, () => viewport.RequestHover is not null && viewport.RequestHover != previousHover &&
+            (SystemParameters.HighContrast || PaintsColor(viewport)), timeoutMs: 30000);
+        if (hasDiagnostic is not null)
+        {
+            if (!hasDiagnostic()) throw new InvalidOperationException("Replacement highlights and diagnostics must be published together.");
+            Console.WriteLine("PASS Roslyn refresh keeps the previous annotations until the replacement arrives");
+        }
     }
 
     private static void AssertNoCSharpSupport(MainWindow window, FileDocumentView view)

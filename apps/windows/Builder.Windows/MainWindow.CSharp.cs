@@ -116,7 +116,10 @@ public partial class MainWindow
         {
             var tokens = await server.AnalyzeAsync(path, document.Text, version, cancellation);
             if (!IsCurrent()) return;
-            view.ShowCSharp(tokens, []);
+            var diagnostics = await server.DiagnosticsAsync(path, document.Text, version, cancellation);
+            if (!IsCurrent()) return;
+            // Publish one set of annotations for the current buffer, not a tokens-only frame.
+            view.ShowCSharp(tokens, diagnostics);
             view.Viewport.SetHoverProvider(async (offset, token) =>
             {
                 if (!IsCurrent()) return null;
@@ -127,8 +130,6 @@ public partial class MainWindow
                 }
                 catch (Exception error) when (GoError(error)) { return null; }
             });
-            var diagnostics = await server.DiagnosticsAsync(path, document.Text, version, cancellation);
-            if (IsCurrent()) view.ShowCSharp(tokens, diagnostics);
         }
         catch (Exception error) when (GoError(error))
         {

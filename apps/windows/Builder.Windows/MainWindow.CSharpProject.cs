@@ -92,7 +92,7 @@ public partial class MainWindow
             if (token.IsCancellationRequested || !ReferenceEquals(server, csharpServer)) return;
             csharpProjectPath = path;
             ShowCSharpResult("C# Project", $"Loaded {Path.GetFileName(path)}. Open a source file and press F12 on a symbol.", []);
-            RefreshCSharpServerDocuments();
+            RefreshCSharpServerDocuments(preserveAnnotations: true);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
