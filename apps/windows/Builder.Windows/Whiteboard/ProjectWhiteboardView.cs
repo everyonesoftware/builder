@@ -262,15 +262,14 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     {
         var columns = Math.Min(visible.Length, visible.Length > 8 ? 4 : visible.Length > 3 ? 3 : 2);
         if (columns == 0) { world.Width = world.Height = 1; return; }
-        var rows = (visible.Length + columns - 1) / columns;
-        world.Width = columns * (CardWidth + GapX) - GapX + MapPadding * 2;
-        world.Height = rows * (CardHeight + GapY) - GapY + MapPadding * 2;
-        var order = WhiteboardLayout.Place(visible, sceneEdges, columns, CardWidth + GapX, CardHeight + GapY);
+        var positions = WhiteboardLayout.Place(visible, sceneEdges, columns, new(CardWidth, CardHeight), new(GapX, GapY));
+        world.Width = positions.Max(rect => rect.Right) + MapPadding * 2;
+        world.Height = positions.Max(rect => rect.Bottom) + MapPadding * 2;
         for (var i = 0; i < visible.Length; i++)
         {
             var node = visible[i];
-            var slot = order[i];
-            var rect = new Rect(MapPadding + slot % columns * (CardWidth + GapX), MapPadding + slot / columns * (CardHeight + GapY), CardWidth, CardHeight);
+            var rect = positions[i];
+            rect.Offset(MapPadding, MapPadding);
             var label = new StackPanel();
             var kind = new TextBlock { Text = Kind(node).ToUpperInvariant(), FontSize = 9.5, TextTrimming = TextTrimming.CharacterEllipsis };
             kind.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
@@ -341,49 +340,17 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
     private void DrawEdges(WhiteboardGraph graph)
     {
+        var boxes = cards.ToDictionary(pair => pair.Key, pair => pair.Value.Box, StringComparer.Ordinal);
+        var directions = sceneEdges.Select(edge => (edge.From, edge.To)).ToHashSet();
         foreach (var edge in sceneEdges.GroupBy(e => (e.From, e.To)).Select(g => g.MaxBy(e => e.Count)!).OrderByDescending(e => e.Count).Take(96))
         {
-            var a = cards[edge.From].Box;
-            var b = cards[edge.To].Box;
-            var horizontal = Math.Abs(a.Y - b.Y) < 1;
-            Point start, end, p, q;
-            if (horizontal)
-            {
-                var sign = b.X > a.X ? 1 : -1;
-                start = new(sign > 0 ? a.Right : a.Left, a.Top + a.Height / 2 + 7 * sign);
-                end = new((sign > 0 ? b.Left : b.Right) - sign * 3, b.Top + b.Height / 2 + 7 * sign);
-                var offset = sign * 25;
-                if (Math.Abs(start.X - end.X) > GapX + 4)
-                {
-                    var y = sign > 0 ? a.Top - 17 : a.Bottom + 17;
-                    p = new(start.X + offset, y);
-                    q = new(end.X - offset, y);
-                }
-                else { p = new(start.X + offset, start.Y); q = new(end.X - offset, end.Y); }
-            }
-            else
-            {
-                var sign = b.Y > a.Y ? 1 : -1;
-                start = new(a.Left + a.Width / 2 + 8 * sign, sign > 0 ? a.Bottom : a.Top);
-                end = new(b.Left + b.Width / 2 + 8 * sign, (sign > 0 ? b.Top : b.Bottom) - sign * 3);
-                var y = start.Y + sign * 21;
-                var near = end.Y - sign * 19;
-                var lane = Math.Abs(a.X - b.X) < 1 && Math.Abs(start.Y - end.Y) > GapY + 4 ? a.Right + (sign > 0 ? 22 : 35) : end.X;
-                p = new(lane, y);
-                q = new(lane, near);
-            }
-            var points = new PointCollection { start };
-            if (horizontal && p.Y != start.Y) points.Add(new(p.X, start.Y));
-            if (!horizontal) points.Add(new(start.X, p.Y));
-            points.Add(p);
-            points.Add(q);
-            if (horizontal && q.Y != end.Y) points.Add(new(q.X, end.Y));
-            if (!horizontal) points.Add(new(end.X, q.Y));
-            var tangent = end - points[^1];
+            var points = WhiteboardEdgeRoute.Route(boxes, edge.From, edge.To, directions.Contains((edge.To, edge.From)));
+            if (points.Length < 2) continue;
+            var end = points[^1];
+            var tangent = end - points[^2];
             tangent.Normalize();
             var normal = new Vector(-tangent.Y, tangent.X) * 4;
-            points.Add(end);
-            var line = new Polyline { Points = points, IsHitTestVisible = false, StrokeThickness = 1.4 };
+            var line = new Polyline { Points = new(points), IsHitTestVisible = false, StrokeThickness = 1.4 };
             if (graph.Nodes[edge.To].ReadOnly) line.StrokeDashArray = [4, 3];
             var arrow = new Polyline { Points = [end - tangent * 8 + normal, end, end - tangent * 8 - normal], IsHitTestVisible = false, StrokeThickness = 1.4 };
             lines.Add((edge, [line, arrow]));

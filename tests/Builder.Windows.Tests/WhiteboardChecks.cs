@@ -14,6 +14,7 @@ internal static class WhiteboardChecks
 {
     internal static void Run(string root)
     {
+        CheckLayoutGeometry();
         var workspace = Directory.CreateDirectory(Path.Combine(root, "Map"));
         void Write(string path, string text)
         {
@@ -128,6 +129,12 @@ internal static class WhiteboardChecks
                         "four call sites should pull Run(int) closer than one call site pulls Weak()");
                     Require(!mainBox.IntersectsWith(strongBox) && !mainBox.IntersectsWith(weakBox) && !strongBox.IntersectsWith(weakBox),
                         "automatic layout keeps cards from overlapping");
+                    var offsets = new[] { strongBox.TopLeft - mainBox.TopLeft, weakBox.TopLeft - mainBox.TopLeft };
+                    Require(offsets.All(delta => Math.Abs(delta.X) > 2 && Math.Abs(delta.Y) > 2),
+                        "connected cards settle off-grid on both axes");
+                    Require(Descendants(board).OfType<System.Windows.Shapes.Polyline>().Where(line => line.Points.Count == 2)
+                        .Any(line => Math.Abs(line.Points[0].X - line.Points[1].X) > 2 && Math.Abs(line.Points[0].Y - line.Points[1].Y) > 2),
+                        "an unobstructed relationship is drawn as a direct diagonal line");
                     Require(Descendants(board).OfType<TextBlock>().Any(text => text.Text == "Calls · 4 call sites"),
                         "the inspector explains the strong connection using static call-site count");
                     Click("Return to the previous view");
@@ -279,6 +286,31 @@ internal static class WhiteboardChecks
         thread.Start();
         thread.Join();
         failure?.Throw();
+    }
+
+    private static void CheckLayoutGeometry()
+    {
+        var cards = Enumerable.Range(0, 12).Select(i => new MapNode(i.ToString(), null, i.ToString(), MapKind.Function, "")).ToArray();
+        var edges = (from a in cards from b in cards where a != b select new MapEdge(a.Id, b.Id, "Calls", a == cards[0] ? 9 : 1)).ToArray();
+        var boxes = WhiteboardLayout.Place(cards, edges, 4, new(211, 79), new(80, 59));
+        Require(boxes.SequenceEqual(WhiteboardLayout.Place(cards, edges, 4, new(211, 79), new(80, 59))), "dense 2D layout is deterministic");
+        for (var i = 0; i < boxes.Length; i++)
+        for (var j = i + 1; j < boxes.Length; j++)
+        {
+            var padded = boxes[i];
+            padded.Inflate(23, 23);
+            Require(double.IsFinite(boxes[i].X) && double.IsFinite(boxes[j].Y) && !padded.IntersectsWith(boxes[j]), "dense graph keeps a clear gap around all cards");
+        }
+
+        var obstacles = new Dictionary<string, Rect> { ["caller"] = new(30, 30, 211, 79), ["callee"] = new(620, 30, 211, 79), ["blocker"] = new(325, 30, 211, 79) };
+        var forward = WhiteboardEdgeRoute.Route(obstacles, "caller", "callee", true);
+        var back = WhiteboardEdgeRoute.Route(obstacles, "callee", "caller", true);
+        Require(forward.Length > 2 && back.Length > 2 && forward[^1].X < obstacles["callee"].Left && back[^1].X > obstacles["caller"].Right &&
+            Math.Abs(forward[0].Y - back[^1].Y) > 10, "reciprocal arrows detour around the blocker and retain separate ports and direction");
+        foreach (var points in new[] { forward, back })
+            foreach (var (a, b) in points.Zip(points.Skip(1)))
+                Require(new RectangleGeometry(obstacles["blocker"]).FillContainsWithDetail(new LineGeometry(a, b).GetWidenedPathGeometry(new Pen(Brushes.Black, 1))) == IntersectionDetail.Empty,
+                    "routed line never intersects the unrelated card");
     }
 
     private static bool RefusesChangedPath(Action read)
