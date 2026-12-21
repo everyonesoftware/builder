@@ -1,0 +1,295 @@
+using System.IO;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Builder.Windows;
+using Builder.Windows.Extensions;
+
+internal static class WhiteboardChecks
+{
+    internal static void Run(string root)
+    {
+        var workspace = Directory.CreateDirectory(Path.Combine(root, "Map"));
+        void Write(string path, string text)
+        {
+            var file = Path.Combine(workspace.FullName, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, text);
+        }
+        Write("App/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+            <ItemGroup><ProjectReference Include="../Lib/Lib.csproj"/><PackageReference Include="Example.Package" Version="1.2.3"/></ItemGroup>
+            <Import Project="not-present.targets"/><Target Name="ShouldNotRun" BeforeTargets="Build"><Error Text="Do not evaluate or build this project"/></Target></Project>
+            """);
+        Write("Lib/Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"/>");
+        Write("App/Entry.cs", "public class Entry { public static void Main() => Library.Api.Run(7); }");
+        Write("Lib/Api.cs", "namespace Library; public static class Api { public static string Run(int x) => System.Math.Abs(x).ToString(); public static string Run(string x) => x; }");
+        Write("App/bin/NotSource.cs", "class MustNotAppear {}");
+        Write("App/TooLong.cs", new string('a', 100_000));
+        Write("Bad/Bad.csproj", "<!DOCTYPE Project [<!ENTITY x SYSTEM 'outside.txt'>]><Project>&x;</Project>");
+        Write("compose.yaml", """
+            services:
+              frontend:
+                build: ./App
+                depends_on:
+                  database:
+                    condition: service_started
+              database:
+                image: postgres:17
+              worker:
+                depends_on: [database]
+            """);
+        ExceptionDispatchInfo? failure = null;
+        var thread = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            try
+            {
+                var window = new MainWindow(Path.Combine(root, "map-settings"));
+                try
+                {
+                    var open = typeof(MainWindow).GetMethod("OpenFolderAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                    var opening = (Task)open.Invoke(window, [workspace.FullName, true, null])!;
+                    PumpUntil(() => opening.IsCompleted, "workspace opens");
+                    opening.GetAwaiter().GetResult();
+                    var item = window.FindName("ProjectWhiteboardItem") as MenuItem;
+                    Require(item is not null, "View exposes Project Whiteboard");
+                    item!.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
+                    var tabs = (TabControl)window.FindName("DocumentTabs");
+                    PumpUntil(() => tabs.SelectedItem is TabItem { Header: "Project Whiteboard" }, "whiteboard tab opens");
+                    var board = (ProjectWhiteboardView)((TabItem)tabs.SelectedItem).Content;
+                    PumpUntil(() => board.Graph is not null, "whiteboard indexes the opened folder");
+                    var graph = board.Graph!;
+                    var app = graph.Nodes.Values.Single(n => n.Name == "App" && n.Kind == MapKind.Project);
+                    var lib = graph.Nodes.Values.Single(n => n.Name == "Lib" && n.Kind == MapKind.Project);
+                    var package = graph.Nodes.Values.Single(n => n.Name == "Example.Package");
+                    var entry = graph.Nodes.Values.Single(n => n.Name == "Main()");
+                    var runInt = graph.Nodes.Values.Single(n => n.Name == "Run(int)");
+                    var runString = graph.Nodes.Values.Single(n => n.Name == "Run(string)");
+                    var abs = graph.Nodes.Values.Single(n => n.Name == "Abs(int)");
+                    var front = graph.Nodes.Values.Single(n => n.Name == "frontend");
+                    var database = graph.Nodes.Values.Single(n => n.Name == "database");
+                    var worker = graph.Nodes.Values.Single(n => n.Name == "worker");
+                    Require(graph.Nodes[app.Parent!].Kind == MapKind.Executable, "App is inferred as a runnable artifact");
+                    Require(front.Parent == WhiteboardGraph.Root && graph.Edges.Contains(new(front.Id, database.Id, "Depends on (Compose)")) &&
+                        graph.Edges.Contains(new(worker.Id, database.Id, "Depends on (Compose)")), "Compose services and both dependency forms appear at the top level");
+                    Require(graph.Edges.Contains(new(app.Id, lib.Id, "References")), "manifest connects App to Lib");
+                    Require(package.ReadOnly && graph.Edges.Contains(new(app.Id, package.Id, "Declares package")), "declared NuGet dependency is read-only");
+                    Require(graph.Children(package.Id).Single().Source?.Path == Path.Combine(workspace.FullName, "App", "App.csproj"), "NuGet card opens to its declaration in Builder");
+                    Require(graph.Edges.Contains(new(entry.Id, runInt.Id, "Calls")) && !graph.Edges.Contains(new(entry.Id, runString.Id, "Calls")), "cross-project call resolves to the correct overload");
+                    Require(abs.ReadOnly && graph.Edges.Contains(new(runInt.Id, abs.Id, "Calls")), "used runtime API is browsable and read-only");
+                    Require(!graph.Nodes.Values.Any(n => n.Name == "MustNotAppear"), "build outputs are excluded");
+                    Require(graph.Notice?.StartsWith("Partial map", StringComparison.Ordinal) == true && !graph.Nodes.Values.Any(n => n.Name == "Bad"),
+                        "invalid XML is skipped and coverage notice remains visible");
+
+                    void Layout()
+                    {
+                        board.Measure(new Size(920, 570));
+                        board.Arrange(new Rect(0, 0, 920, 570));
+                        board.UpdateLayout();
+                    }
+                    Button Find(string label)
+                    {
+                        Layout();
+                        return Descendants(board).OfType<Button>().Single(b => AutomationProperties.GetName(b) == label);
+                    }
+                    void Click(string label)
+                    {
+                        var button = Find(label);
+                        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
+                    }
+                    Click("App, Runnable project");
+                    Click("Open App");
+                    Require(board.Scope == app.Parent, "Look inside opens the runnable project's scope");
+                    Click("App, Project");
+                    Click("Open App");
+                    Click("Entry, Type");
+                    Click("Open Entry");
+                    Click("Main(), Function");
+                    Require(Find("Calls · Library.Api").IsEnabled, "selection inspector exposes the actual callee");
+                    Click("Show Main() and its connections on the map");
+                    Require(board.Scope == entry.Id && Find("Run(int), Function").IsEnabled, "focused graph brings the callee beside the caller");
+                    Click("Return to the previous view");
+                    Click("Open Entry.cs");
+                    PumpUntil(() => tabs.SelectedItem is TabItem { Header: "Entry.cs" }, "Open source activates the source document tab");
+                    Require(((TabItem)tabs.SelectedItem).Content is FileDocumentView { DeferCSharpAnalysis: true },
+                        "a whiteboard source jump does not authorize C# project analysis");
+                    window.OpenStartupPath(entry.Source!.Path).GetAwaiter().GetResult();
+                    Require(((TabItem)tabs.SelectedItem).Content is FileDocumentView { DeferCSharpAnalysis: false },
+                        "explicitly opening the same file restores normal editor analysis policy");
+                    item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
+                    Require(ReferenceEquals(board, ((TabItem)tabs.SelectedItem).Content), "reopening reuses the board");
+                    Click("Return to the previous view");
+                    Require(board.Scope == app.Id, "Up restores the parent scene");
+                    var filter = Descendants(board).OfType<TextBox>().SingleOrDefault(b => AutomationProperties.GetName(b) == "Filter cards in this view");
+                    Require(filter is not null, "large scopes provide a local card filter");
+                    filter!.Text = "Example.Package";
+                    Require(Find("Example.Package, NuGet · read-only").IsEnabled && !Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Entry, Type"),
+                        "filter shows matching dependencies and removes nonmatching types");
+                    Click("Example.Package, NuGet · read-only");
+                    Click("Open Example.Package");
+                    Require(board.Scope == package.Id && filter.Text.Length == 0, "drilling in resets the local filter");
+                    Click("Return to the previous view");
+                    Require(filter.Text == "Example.Package", "returning restores the parent's filter");
+
+                    var alias = Path.Combine(workspace.FullName, "COMPOSE.yaml");
+                    var openingAlias = window.OpenStartupPath(alias);
+                    PumpUntil(() => openingAlias.IsCompleted, "open Compose under alternate casing");
+                    openingAlias.GetAwaiter().GetResult();
+                    var aliasTab = (TabItem)tabs.SelectedItem;
+                    var tabCount = tabs.Items.Count;
+                    item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
+                    Click("Return to Map");
+                    Click("frontend, Compose service");
+                    Click("Open compose.yaml");
+                    PumpUntil(() => tabs.SelectedItem != null && !ReferenceEquals(((TabItem)tabs.SelectedItem).Content, board), "source jump finishes");
+                    Require(ReferenceEquals(tabs.SelectedItem, aliasTab) && tabs.Items.Count == tabCount,
+                        "source jump reuses a matching file identity under alternate casing");
+
+                    item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
+                    CancellationToken sourceToken = default;
+                    Task ObserveSource(MapSource _, WhiteboardGraph __, CancellationToken token)
+                    {
+                        sourceToken = token;
+                        return Task.Delay(Timeout.Infinite, token).ContinueWith(_ => { }, TaskScheduler.Default);
+                    }
+                    board.SourceRequested += ObserveSource;
+                    Click("Open compose.yaml");
+                    filter.Text = "worker";
+                    Require(sourceToken.IsCancellationRequested && ReferenceEquals(((TabItem)tabs.SelectedItem).Content, board),
+                        "filtering away a selected card cancels its pending source jump");
+                    board.SourceRequested -= ObserveSource;
+
+                    var replacedFile = entry.Source.Path;
+                    File.Move(replacedFile, replacedFile + ".old");
+                    File.WriteAllText(replacedFile, "class ReplacementFile {} ");
+                    Require(RefusesChangedPath(() => graph.Workspace.ReadSource(entry.Source, default)), "source jumps reject a replacement file at the same path");
+                    var rootIdentity = MsBuildLocalFile.DirectoryIdentity(workspace.FullName)!.Value;
+                    // A separate scope fixture avoids Explorer watcher handles pinning the test window's root.
+                    var retired = Directory.CreateDirectory(Path.Combine(root, "Retired")).FullName;
+                    var original = MsBuildLocalFile.DirectoryIdentity(retired)!.Value;
+                    Directory.Move(retired, retired + "-original");
+                    Directory.CreateDirectory(retired);
+                    Require(rootIdentity != original && RefusesChangedPath(() => WhiteboardIndex.Scan(new(retired, original), default)),
+                        "scan rejects a replacement workspace at the same path");
+                }
+                finally { window.Close(); }
+            }
+            catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        failure?.Throw();
+        Console.WriteLine("PASS whiteboard opens from View and maps real projects, references, overloads, and platform APIs");
+    }
+
+    internal static void InspectBuilderCheckout(string repo, string captures)
+    {
+        ExceptionDispatchInfo? failure = null;
+        var thread = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            try
+            {
+#pragma warning disable WPF0001
+                _ = new Application { ThemeMode = ThemeMode.Dark, ShutdownMode = ShutdownMode.OnExplicitShutdown };
+#pragma warning restore WPF0001
+                using var board = new ProjectWhiteboardView();
+                board.SetResourceReference(Control.BackgroundProperty, "SolidBackgroundFillColorBaseBrush");
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                board.SetFolder(repo, MsBuildLocalFile.DirectoryIdentity(repo));
+                PumpUntil(() => board.Graph is not null, "real Builder scan completes");
+                var graph = board.Graph!;
+                var query = graph.Nodes.Values.Single(n => n.Name.StartsWith("QueryRoslynAsync(", StringComparison.Ordinal));
+                var definition = graph.Nodes.Values.Single(n => n.Name.StartsWith("DefinitionAsync(", StringComparison.Ordinal) && n.Detail.EndsWith(".CSharpLanguageServer", StringComparison.Ordinal));
+                Require(graph.Edges.Contains(new(query.Id, definition.Id, "Calls")), "real Go to Definition call resolved");
+                Require(graph.Nodes.Values.Any(n => n.Name == "Markdig" && n.Kind == MapKind.Package), "real NuGet declaration found");
+                Require(graph.Nodes.Values.Any(n => n.Name == "Builder" && n.Kind == MapKind.Executable), "real runnable executable found");
+                Require(graph.Nodes.Values.Any(n => n.Name == "Builder.Core" && n.Kind == MapKind.Project), "real project found");
+                Console.WriteLine($"PASS live Builder checkout: {graph.Nodes.Count:N0} nodes, {graph.Edges.Count:N0} edges in {timer.Elapsed.TotalSeconds:F1}s; {graph.Notice ?? "no scan-limit warnings"}");
+                Directory.CreateDirectory(captures);
+                Capture("whiteboard-overview.png");
+                Click("Builder, Runnable project");
+                Click("Open Builder");
+                Capture("whiteboard-components.png");
+                Click("Builder.Windows, Project");
+                Click("Open Builder.Windows");
+                Layout();
+                var filter = Descendants(board).OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "Filter cards in this view");
+                filter.Text = "MainWindow";
+                Click("MainWindow, Type");
+                Click("Open MainWindow");
+                filter.Text = "QueryRoslynAsync";
+                Click(query.Name + ", Function");
+                Click("Show " + query.Name + " and its connections on the map");
+                Capture("whiteboard-calls.png");
+
+                void Layout()
+                {
+                    board.Measure(new(1180, 675));
+                    board.Arrange(new(0, 0, 1180, 675));
+                    board.UpdateLayout();
+                }
+                void Click(string label)
+                {
+                    Layout();
+                    var button = Descendants(board).OfType<Button>().Single(b => AutomationProperties.GetName(b) == label);
+                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
+                }
+                void Capture(string name)
+                {
+                    Layout();
+                    var bitmap = new RenderTargetBitmap(1180, 675, 96, 96, PixelFormats.Pbgra32);
+                    bitmap.Render(board);
+                    var png = new PngBitmapEncoder();
+                    png.Frames.Add(BitmapFrame.Create(bitmap));
+                    using var file = File.Create(Path.Combine(captures, name));
+                    png.Save(file);
+                }
+            }
+            catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        failure?.Throw();
+    }
+
+    private static bool RefusesChangedPath(Action read)
+    {
+        try { read(); return false; }
+        catch (IOException) { return true; }
+    }
+
+    internal static void Require(bool value, string message)
+    {
+        if (!value) throw new InvalidOperationException(message);
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject view)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(view); i++)
+        {
+            var child = VisualTreeHelper.GetChild(view, i);
+            yield return child;
+            foreach (var nested in Descendants(child)) yield return nested;
+        }
+    }
+
+    private static void PumpUntil(Func<bool> condition, string message)
+    {
+        var until = Environment.TickCount64 + 20000;
+        while (!condition() && Environment.TickCount64 < until)
+        {
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            Thread.Sleep(10);
+        }
+        Require(condition(), message);
+    }
+}

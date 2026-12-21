@@ -1,0 +1,67 @@
+using System.Windows;
+using System.Windows.Controls;
+using Builder.Windows.Extensions;
+
+namespace Builder.Windows;
+
+public partial class MainWindow
+{
+    private MsBuildLocalFile.Identity? whiteboardFolderIdentity;
+    private ProjectWhiteboardView? ActiveWhiteboard => DocumentTabs.Items.OfType<TabItem>()
+        .Select(tab => tab.Content).OfType<ProjectWhiteboardView>().FirstOrDefault();
+
+    private void ShowProjectWhiteboard(object sender, RoutedEventArgs e)
+    {
+        if (DocumentTabs.Items.OfType<TabItem>().FirstOrDefault(tab => tab.Content is ProjectWhiteboardView) is { } existing)
+        {
+            OpenToolTab(existing);
+            return;
+        }
+
+        var view = new ProjectWhiteboardView();
+        var tab = new TabItem
+        {
+            Header = "Project Whiteboard", HeaderTemplate = (DataTemplate)FindResource("DocumentTabHeader"), Content = view,
+        };
+        view.SourceRequested += async (source, graph, token) =>
+        {
+            if (!tab.IsSelected) return;
+            try
+            {
+                var snapshot = await Task.Run(() => graph.Workspace.ReadSource(source, token), token);
+                if (!StillCurrent()) return;
+                var destination = source.Path;
+                if (fileTabs.TryGetValue(destination, out var exact))
+                {
+                    if (exact.Content is FileDocumentView { Document: { } open } && !snapshot.HasSameFileIdentity(open))
+                    {
+                        view.ShowSourceError();
+                        return;
+                    }
+                }
+                else
+                {
+                    foreach (var (path, candidate) in fileTabs)
+                    {
+                        // A case-insensitive spelling is not enough on Windows directories that enable case sensitivity.
+                        if (!string.Equals(path, destination, StringComparison.OrdinalIgnoreCase) ||
+                            candidate.Content is not FileDocumentView { Document: { } document } || !snapshot.HasSameFileIdentity(document)) continue;
+                        destination = path;
+                        break;
+                    }
+                }
+                await OpenFileAsync(destination, sourceLine: source.Line, sourceColumn: source.Column, verifiedSearchDocument: snapshot, deferCSharpAnalysis: true);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception error) when (IsFileError(error))
+            {
+                if (StillCurrent()) view.ShowSourceError();
+            }
+            bool StillCurrent() => !token.IsCancellationRequested && tab.IsSelected && ReferenceEquals(view.Graph, graph);
+        };
+        OpenToolTab(tab);
+        view.SetFolder(workspacePath, whiteboardFolderIdentity);
+    }
+
+    private void RefreshWhiteboardScope() => ActiveWhiteboard?.SetFolder(workspacePath, whiteboardFolderIdentity);
+}

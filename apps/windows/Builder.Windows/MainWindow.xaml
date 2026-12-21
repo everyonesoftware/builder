@@ -296,6 +296,8 @@
                     <MenuItem x:Name="ViewMenu" Header="_View" AutomationProperties.AutomationId="ViewMenu">
                         <MenuItem x:Name="ExtensionsItem" Header="_Extensions" AutomationProperties.AutomationId="ExtensionsItem"
                                   Click="ShowExtensions"/>
+                        <MenuItem x:Name="ProjectWhiteboardItem" Header="Project _Whiteboard" AutomationProperties.AutomationId="ProjectWhiteboardItem"
+                                  Click="ShowProjectWhiteboard"/>
                         <MenuItem x:Name="NewSearchItem" Header="New _Search" InputGestureText="Ctrl+Shift+F"
                                   Command="{x:Static local:MainWindow.NewSearchTabCommand}"/>
                         <MenuItem x:Name="TerminalItem" Header="New _Terminal" InputGestureText="Ctrl+`"

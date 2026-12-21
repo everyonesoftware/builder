@@ -166,6 +166,7 @@ public partial class MainWindow : Window
         }
         if (tab.Content is TerminalSessionView terminal) terminal.Stop();
         if (tab.Content is WorkspaceSearchView search) search.DisposeSearch();
+        if (tab.Content is ProjectWhiteboardView board) board.Dispose();
         if (lastFileTab == tab) lastFileTab = null;
         CancelFileOpen(tab);
         CancelAnalysis(tab);
@@ -183,7 +184,7 @@ public partial class MainWindow : Window
         if (restoreFocus)
         {
             if (DocumentTabs.SelectedItem is TabItem next) next.Focus();
-            else if (tab.Content is WorkspaceSearchView or TerminalSessionView) ViewMenu.Focus();
+            else if (tab.Content is WorkspaceSearchView or TerminalSessionView or ProjectWhiteboardView) ViewMenu.Focus();
             else if (tab == ExtensionsTab) ViewMenu.Focus();
             else FileMenu.Focus();
         }
@@ -218,6 +219,7 @@ public partial class MainWindow : Window
     {
         try { path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); }
         catch (Exception error) when (IsFileError(error)) { }
+        var localIdentity = MsBuildLocalFile.DirectoryIdentity(path);
         pendingWorkspaceFolder?.Dispose();
         var folder = new ExplorerFolder(path, Dispatcher, UpdateExplorer, QueueWorkspaceExtensionRefresh);
         pendingWorkspaceFolder = folder;
@@ -240,6 +242,7 @@ public partial class MainWindow : Window
         workspaceFolder?.Dispose();
         selectedContainer = null;
         workspacePath = path;
+        whiteboardFolderIdentity = localIdentity;
         var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
         FolderLabel.Text = string.IsNullOrEmpty(name) ? path : name;
         FolderLabel.ToolTip = path;
@@ -249,6 +252,7 @@ public partial class MainWindow : Window
         if (remembered) ClearWorkspaceFolderNotice();
         else ShowFolderFailure(path, FolderFailureKind.Save);
         RefreshSearchScope();
+        RefreshWhiteboardScope();
         ApplyWorkspaceExtensionScope(path);
         if (moveFocus && remembered) Explorer.Focus();
         if (!restoring) RememberRecent(path, folder: true);
@@ -291,12 +295,14 @@ public partial class MainWindow : Window
     }
 
     private async Task OpenFileAsync(string path, bool restoring = false, MsBuildPropertySource? definition = null,
-        string? msBuildProject = null, int? sourceLine = null, int? sourceColumn = null, TextDocument? verifiedSearchDocument = null)
+        string? msBuildProject = null, int? sourceLine = null, int? sourceColumn = null, TextDocument? verifiedSearchDocument = null,
+        bool deferCSharpAnalysis = false)
     {
         path = NormalizeFilePath(path);
         var isSourceLink = definition is not null || sourceLine is not null;
         if (fileTabs.TryGetValue(path, out var existing))
         {
+            var resumeCSharp = false;
             if (existing.Content is FileDocumentView destination)
             {
                 if (definition is not null)
@@ -310,7 +316,12 @@ public partial class MainWindow : Window
                     destination.DefinitionLine = sourceLine;
                     destination.CSharpDefinitionColumn = sourceColumn;
                 }
-                else if (!restoring) destination.DefinitionOnly = false;
+                else if (!restoring)
+                {
+                    destination.DefinitionOnly = false;
+                    resumeCSharp = destination.DeferCSharpAnalysis;
+                    destination.DeferCSharpAnalysis = false;
+                }
             }
             ActivateTab(existing);
             if (pendingFiles.TryGetValue(existing, out var pending))
@@ -329,6 +340,11 @@ public partial class MainWindow : Window
                 loadedView.RevealDefinition();
                 if (!restoring && !isSourceLink) RememberRecent(path, folder: false);
                 if (loadedView.LanguageFailed) AnalyzeJson(path, existing, loadedView);
+                if (resumeCSharp)
+                {
+                    AnalyzeCSharp(path, existing, loadedView);
+                    RefreshCSharpProjectCommands();
+                }
             }
             return;
         }
@@ -336,7 +352,7 @@ public partial class MainWindow : Window
         var fileName = Path.GetFileName(path);
         if (string.IsNullOrEmpty(fileName)) fileName = path;
         var view = new FileDocumentView { DefinitionLine = definition?.Line ?? sourceLine, MsBuildProject = msBuildProject,
-            DefinitionOnly = isSourceLink, CSharpDefinitionColumn = sourceColumn };
+            DefinitionOnly = isSourceLink, CSharpDefinitionColumn = sourceColumn, DeferCSharpAnalysis = deferCSharpAnalysis };
         ConfigureCSharpSource(path, view);
         if (IsGo(path)) view.GoSetupRequested += () => RequestGoForFile(path);
         view.Viewport.DocumentationRequested += uri => OpenInBrowser(uri.AbsoluteUri);
@@ -414,7 +430,7 @@ public partial class MainWindow : Window
     }
 
 
-    private static bool IsFileError(Exception error) => error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
+    internal static bool IsFileError(Exception error) => error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
 
     private static CancellationToken ReplaceRequest(ref CancellationTokenSource? current)
     {
@@ -438,7 +454,10 @@ public partial class MainWindow : Window
         StopTerminals();
         SaveWorkspace();
         foreach (var tab in DocumentTabs.Items.OfType<TabItem>())
+        {
             if (tab.Content is WorkspaceSearchView search) search.DisposeSearch();
+            if (tab.Content is ProjectWhiteboardView board) board.Dispose();
+        }
         StopExtensions();
         workspaceExtensionRefresh.Stop();
         workspaceGoIdle.Stop();

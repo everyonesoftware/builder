@@ -33,6 +33,7 @@ public partial class FileDocumentView : UserControl
     internal int CSharpOffset { get => Viewport.CaretOffset; set => Viewport.PlaceCaret(value); }
     internal PowerShellDefinition[]? PowerShellDefinitions { get; private set; }
     internal bool DefinitionOnly { get; set; }
+    internal bool DeferCSharpAnalysis { get; set; }
     private MsBuildInlay[] msBuildInlays = [];
     internal bool HasMsBuildInlays => msBuildInlays.Length != 0;
     internal bool MsBuildInlaysVisible { get; private set; } = true;
