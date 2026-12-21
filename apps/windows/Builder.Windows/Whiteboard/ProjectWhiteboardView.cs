@@ -251,8 +251,9 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         previous.IsEnabled = page > 0;
         next.IsEnabled = page + 1 < pageCount;
         pageLabel.Text = pageCount > 1 ? $"{page + 1} / {pageCount}" : "";
+        sceneEdges = ProjectEdges(graph, visible);
         LayoutCards(visible, directIds);
-        DrawEdges(graph, visible);
+        DrawEdges(graph);
         UpdateSelection();
         Fit();
     }
@@ -264,10 +265,12 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         var rows = (visible.Length + columns - 1) / columns;
         world.Width = columns * (CardWidth + GapX) - GapX + MapPadding * 2;
         world.Height = rows * (CardHeight + GapY) - GapY + MapPadding * 2;
+        var order = WhiteboardLayout.Place(visible, sceneEdges, columns, CardWidth + GapX, CardHeight + GapY);
         for (var i = 0; i < visible.Length; i++)
         {
             var node = visible[i];
-            var rect = new Rect(MapPadding + i % columns * (CardWidth + GapX), MapPadding + i / columns * (CardHeight + GapY), CardWidth, CardHeight);
+            var slot = order[i];
+            var rect = new Rect(MapPadding + slot % columns * (CardWidth + GapX), MapPadding + slot / columns * (CardHeight + GapY), CardWidth, CardHeight);
             var label = new StackPanel();
             var kind = new TextBlock { Text = Kind(node).ToUpperInvariant(), FontSize = 9.5, TextTrimming = TextTrimming.CharacterEllipsis };
             kind.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
@@ -303,11 +306,11 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }
     }
 
-    private void DrawEdges(WhiteboardGraph graph, MapNode[] visible)
+    private MapEdge[] ProjectEdges(WhiteboardGraph graph, MapNode[] visible)
     {
-        var scene = new HashSet<MapEdge>();
+        var scene = new Dictionary<MapEdge, int>();
         var visibleIds = visible.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
-        // Collapse finer relationships only when neither endpoint already has a visible card.
+        // Project each endpoint to its nearest visible ancestor at this zoom level.
         string? ProjectToCard(string id)
         {
             for (var current = id; current != scope && graph.Nodes.TryGetValue(current, out var node); current = node.Parent!)
@@ -327,11 +330,18 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
                 if (edge.To == scope) to = scope;
             }
             if (from is not null && to is not null && from != to && (edge.Verb != "Declared by" || from == edge.From && to == edge.To))
-                scene.Add(new(from, to, from == edge.From && to == edge.To ? edge.Verb : "Depends on"));
+            {
+                var projected = new MapEdge(from, to, from == edge.From && to == edge.To ? edge.Verb : "Depends on");
+                scene[projected] = scene.GetValueOrDefault(projected) + edge.Count;
+            }
         }
-        sceneEdges = scene.OrderBy(e => e.From, StringComparer.Ordinal).ThenBy(e => e.To, StringComparer.Ordinal)
+        return scene.Select(pair => pair.Key with { Count = pair.Value }).OrderBy(e => e.From, StringComparer.Ordinal).ThenBy(e => e.To, StringComparer.Ordinal)
             .ThenBy(e => e.Verb, StringComparer.Ordinal).ToArray();
-        foreach (var edge in sceneEdges.GroupBy(e => (e.From, e.To)).Select(g => g.First()).Take(96))
+    }
+
+    private void DrawEdges(WhiteboardGraph graph)
+    {
+        foreach (var edge in sceneEdges.GroupBy(e => (e.From, e.To)).Select(g => g.MaxBy(e => e.Count)!).OrderByDescending(e => e.Count).Take(96))
         {
             var a = cards[edge.From].Box;
             var b = cards[edge.To].Box;
@@ -426,7 +436,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             Tool(inspector, "Open source", "Open " + System.IO.Path.GetFileName(source.Path), () => OpenSource(source));
         if (selection is not null)
         {
-            var links = Connections(node.Id).Concat(sceneEdges.Where(e => e.From == node.Id || e.To == node.Id)).Distinct().ToArray();
+            var links = Connections(node.Id).Concat(sceneEdges.Where(e => e.From == node.Id || e.To == node.Id))
+                .GroupBy(e => (e.From, e.To, e.Verb)).Select(group => group.MaxBy(e => e.Count)!).ToArray();
             if (!(focused && node.Id == scope) && Connections(node.Id).Any())
                 Tool(inspector, "Focus connections", $"Show {node.Name} and its connections on the map", () => Navigate(node.Id, focusConnections: true));
             if (links.Length > 0) inspector.Children.Add(Body("CONNECTIONS"));
@@ -434,7 +445,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             {
                 var target = graph.Nodes[edge.From == node.Id ? edge.To : edge.From];
                 Tool(inspector, (edge.From == node.Id ? "→ " : "← ") + target.Name, edge.Verb + " · " + target.Detail, () => Follow(target));
-                inspector.Children.Add(Body(edge.Verb));
+                inspector.Children.Add(Body(edge.Count == 1 ? edge.Verb : edge.Verb == "Calls"
+                    ? $"Calls · {edge.Count} call sites" : $"{edge.Verb} · {edge.Count} relationships"));
             }
             if (links.Length > 30) inspector.Children.Add(Body($"{links.Length - 30} more connections not listed."));
         }

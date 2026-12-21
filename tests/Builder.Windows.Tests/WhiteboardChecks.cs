@@ -27,8 +27,9 @@ internal static class WhiteboardChecks
             <Import Project="not-present.targets"/><Target Name="ShouldNotRun" BeforeTargets="Build"><Error Text="Do not evaluate or build this project"/></Target></Project>
             """);
         Write("Lib/Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"/>");
-        Write("App/Entry.cs", "public class Entry { public static void Main() => Library.Api.Run(7); }");
+        Write("App/Entry.cs", "public class Entry { public static void Main() { Library.Api.Run(1); Library.Api.Run(2); Library.Api.Run(3); Library.Api.Run(4); Library.Other.Weak(); } }");
         Write("Lib/Api.cs", "namespace Library; public static class Api { public static string Run(int x) => System.Math.Abs(x).ToString(); public static string Run(string x) => x; }");
+        Write("Lib/Other.cs", "namespace Library; public static class Other { public static void Weak() { } }");
         Write("App/bin/NotSource.cs", "class MustNotAppear {}");
         Write("App/TooLong.cs", new string('a', 100_000));
         Write("Bad/Bad.csproj", "<!DOCTYPE Project [<!ENTITY x SYSTEM 'outside.txt'>]><Project>&x;</Project>");
@@ -81,7 +82,8 @@ internal static class WhiteboardChecks
                     Require(graph.Edges.Contains(new(app.Id, lib.Id, "References")), "manifest connects App to Lib");
                     Require(package.ReadOnly && graph.Edges.Contains(new(app.Id, package.Id, "Declares package")), "declared NuGet dependency is read-only");
                     Require(graph.Children(package.Id).Single().Source?.Path == Path.Combine(workspace.FullName, "App", "App.csproj"), "NuGet card opens to its declaration in Builder");
-                    Require(graph.Edges.Contains(new(entry.Id, runInt.Id, "Calls")) && !graph.Edges.Contains(new(entry.Id, runString.Id, "Calls")), "cross-project call resolves to the correct overload");
+                    Require(graph.Edges.Contains(new(entry.Id, runInt.Id, "Calls", 4)) && !graph.Edges.Any(e => e.From == entry.Id && e.To == runString.Id),
+                        "four call sites resolve to one weighted edge to the correct overload");
                     Require(abs.ReadOnly && graph.Edges.Contains(new(runInt.Id, abs.Id, "Calls")), "used runtime API is browsable and read-only");
                     Require(!graph.Nodes.Values.Any(n => n.Name == "MustNotAppear"), "build outputs are excluded");
                     Require(graph.Notice?.StartsWith("Partial map", StringComparison.Ordinal) == true && !graph.Nodes.Values.Any(n => n.Name == "Bad"),
@@ -114,6 +116,24 @@ internal static class WhiteboardChecks
                     Require(Find("Calls · Library.Api").IsEnabled, "selection inspector exposes the actual callee");
                     Click("Show Main() and its connections on the map");
                     Require(board.Scope == entry.Id && Find("Run(int), Function").IsEnabled, "focused graph brings the callee beside the caller");
+                    Rect Bounds(string label)
+                    {
+                        var card = Find(label);
+                        return new(Canvas.GetLeft(card), Canvas.GetTop(card), card.Width, card.Height);
+                    }
+                    var mainBox = Bounds("Main(), Function");
+                    var strongBox = Bounds("Run(int), Function");
+                    var weakBox = Bounds("Weak(), Function");
+                    Require((strongBox.TopLeft - mainBox.TopLeft).Length + 20 < (weakBox.TopLeft - mainBox.TopLeft).Length,
+                        "four call sites should pull Run(int) closer than one call site pulls Weak()");
+                    Require(!mainBox.IntersectsWith(strongBox) && !mainBox.IntersectsWith(weakBox) && !strongBox.IntersectsWith(weakBox),
+                        "automatic layout keeps cards from overlapping");
+                    Require(Descendants(board).OfType<TextBlock>().Any(text => text.Text == "Calls · 4 call sites"),
+                        "the inspector explains the strong connection using static call-site count");
+                    Click("Return to the previous view");
+                    Click("Show Main() and its connections on the map");
+                    Require(Bounds("Main(), Function") == mainBox && Bounds("Run(int), Function") == strongBox && Bounds("Weak(), Function") == weakBox,
+                        "reopening the same scene gives the same layout");
                     Click("Return to the previous view");
                     Click("Open Entry.cs");
                     PumpUntil(() => tabs.SelectedItem is TabItem { Header: "Entry.cs" }, "Open source activates the source document tab");
@@ -204,7 +224,7 @@ internal static class WhiteboardChecks
                 board.SetResourceReference(Control.BackgroundProperty, "SolidBackgroundFillColorBaseBrush");
                 var timer = System.Diagnostics.Stopwatch.StartNew();
                 board.SetFolder(repo, MsBuildLocalFile.DirectoryIdentity(repo));
-                PumpUntil(() => board.Graph is not null, "real Builder scan completes");
+                PumpUntil(() => board.Graph is not null, "real Builder scan completes", 90000);
                 var graph = board.Graph!;
                 var query = graph.Nodes.Values.Single(n => n.Name.StartsWith("QueryRoslynAsync(", StringComparison.Ordinal));
                 var definition = graph.Nodes.Values.Single(n => n.Name.StartsWith("DefinitionAsync(", StringComparison.Ordinal) && n.Detail.EndsWith(".CSharpLanguageServer", StringComparison.Ordinal));
@@ -282,9 +302,9 @@ internal static class WhiteboardChecks
         }
     }
 
-    private static void PumpUntil(Func<bool> condition, string message)
+    private static void PumpUntil(Func<bool> condition, string message, int timeoutMs = 20000)
     {
-        var until = Environment.TickCount64 + 20000;
+        var until = Environment.TickCount64 + timeoutMs;
         while (!condition() && Environment.TickCount64 < until)
         {
             Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);

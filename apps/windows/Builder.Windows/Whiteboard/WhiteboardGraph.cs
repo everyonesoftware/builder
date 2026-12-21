@@ -12,7 +12,7 @@ internal sealed record MapNode(string Id, string? Parent, string Name, MapKind K
     internal bool ReadOnly => Kind is MapKind.Package or MapKind.Platform or MapKind.Api or MapKind.Declaration;
     public override string ToString() => Name;
 }
-internal sealed record MapEdge(string From, string To, string Verb);
+internal sealed record MapEdge(string From, string To, string Verb, int Count = 1);
 internal sealed record WhiteboardGraph(IReadOnlyDictionary<string, MapNode> Nodes, IReadOnlyList<MapEdge> Edges, string? Notice, WhiteboardWorkspace Workspace)
 {
     internal const string Root = "workspace";

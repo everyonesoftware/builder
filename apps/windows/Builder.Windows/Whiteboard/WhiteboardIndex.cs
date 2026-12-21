@@ -48,7 +48,7 @@ internal static class WhiteboardIndex
     {
         private readonly string root = workspace.Root;
         private readonly Dictionary<string, MapNode> nodes = new(StringComparer.Ordinal);
-        private readonly HashSet<MapEdge> edges = [];
+        private readonly Dictionary<MapEdge, int> edges = [];
         private readonly Dictionary<string, Project> byAssembly = new(StringComparer.Ordinal);
         private bool partial;
 
@@ -89,7 +89,7 @@ internal static class WhiteboardIndex
             foreach (var project in projects.Values) IndexSymbols(project, calls: false);
             foreach (var project in projects.Values) IndexSymbols(project, calls: true);
             using (workspace.Pin(root)) { } // Don't publish an earlier snapshot into a replacement workspace.
-            return new(nodes, edges.OrderBy(e => e.From, StringComparer.Ordinal).ThenBy(e => e.To, StringComparer.Ordinal)
+            return new(nodes, edges.Select(pair => pair.Key with { Count = pair.Value }).OrderBy(e => e.From, StringComparer.Ordinal).ThenBy(e => e.To, StringComparer.Ordinal)
                 .ThenBy(e => e.Verb, StringComparer.Ordinal).ToArray(), projects.Count == 0 && !hasServices
                     ? "No C# projects or base Compose services found in this folder."
                     : partial ? "Partial map: some files, references, or scan limits prevented complete coverage." : null, workspace);
@@ -397,8 +397,16 @@ internal static class WhiteboardIndex
 
         private void Link(string from, string to, string verb)
         {
+            if (!nodes.ContainsKey(from) || !nodes.ContainsKey(to)) return;
+            var edge = new MapEdge(from, to, verb);
+            if (edges.TryGetValue(edge, out var count))
+            {
+                // Each resolved invocation is a distinct call site. Declaration and hierarchy passes may revisit the same relation.
+                if (verb == "Calls") edges[edge] = count + 1;
+                return;
+            }
             if (edges.Count >= MaxEdges) { partial = true; return; }
-            if (nodes.ContainsKey(from) && nodes.ContainsKey(to)) edges.Add(new(from, to, verb));
+            edges.Add(edge, 1);
         }
     }
 
