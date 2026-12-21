@@ -27,7 +27,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private readonly Dictionary<string, (Button Card, Rect Box)> cards = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Rect> placements = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Scope, bool Focused), Dictionary<string, Point>> pins = [];
-    private readonly Dictionary<string, Shape> outlines = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TextBlock> pinLabels = new(StringComparer.Ordinal);
     private readonly List<(MapEdge Edge, Shape[] Shapes)> lines = [];
     private readonly Stack<(string Scope, string? Selected, bool Focused, string Filter, double Zoom, double X, double Y)> trail = new();
@@ -47,6 +46,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private Dictionary<string, MapNode[]> children = new(StringComparer.Ordinal);
     private ILookup<string, MapEdge>? incoming, outgoing;
     private MapEdge[] sceneEdges = [];
+    private MapEdge[] scopeEdges = [];
 
     internal WhiteboardGraph? Graph { get; private set; }
     internal string Scope => scope;
@@ -211,7 +211,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     internal void ShowSourceError() => status.Text = "Source is no longer available. Refresh the map and try again.";
 
     private IEnumerable<MapNode> Children(string id) => children.TryGetValue(id, out var result) ? result : [];
-    private bool HasChildren(string id) => children.ContainsKey(id);
+    private bool CanLookInside(string id) => Graph?.Nodes[id].Kind == MapKind.Project || children.ContainsKey(id);
     private static IOrderedEnumerable<MapNode> Sort(IEnumerable<MapNode> items) => items.OrderBy(n => n.Kind).ThenBy(n => n.Name, StringComparer.OrdinalIgnoreCase).ThenBy(n => n.Id, StringComparer.Ordinal);
 
     private void Render()
@@ -220,7 +220,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         completedCardClick = null;
         world.Children.Clear();
         cards.Clear();
-        outlines.Clear();
         pinLabels.Clear();
         lines.Clear();
         crumbs.Children.Clear();
@@ -246,24 +245,30 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }
         crumbs.Children.Add(Body(focused ? "Connections" : graph.Nodes[scope].Name, heading: true));
         var direct = focused ? [graph.Nodes[scope]] : Children(scope).ToArray();
-        // At a detail level, bring directly related types/functions/dependencies into the scene without moving them in the hierarchy.
+        var overview = scope == WhiteboardGraph.Root || graph.Nodes[scope].Kind == MapKind.Project;
         var directIds = direct.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
-        var related = scope != WhiteboardGraph.Root ? direct.SelectMany(n => Connections(n.Id)).Select(e => directIds.Contains(e.From) ? e.To : e.From)
+        var related = !overview ? direct.SelectMany(n => Connections(n.Id)).Select(e => directIds.Contains(e.From) ? e.To : e.From)
             .Concat(Connections(scope).Select(e => e.From == scope ? e.To : e.From)).Where(id => id != scope && !directIds.Contains(id))
-            .Distinct(StringComparer.Ordinal).Select(id => graph.Nodes[id]).Where(n => n.Kind != MapKind.Declaration || focused).ToArray() : [];
+            .Distinct(StringComparer.Ordinal).Select(id => graph.Nodes[id]).Where(n => OwningProject(n) == OwningProject(graph.Nodes[scope])).ToArray() : [];
         var query = filter.Text.Trim();
         var all = direct.Concat(Sort(related)).ToArray();
         var visible = all.Where(n => query.Length == 0 || n.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
             n.Detail.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
         noMatches = query.Length != 0 && visible.Length == 0;
-        var fullEdges = ProjectEdges(graph, all);
+        var fullEdges = scopeEdges = ProjectEdges(graph, all);
         PositionCards(all, fullEdges);
         var shown = visible.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
         sceneEdges = fullEdges.Where(e => shown.Contains(e.From) && shown.Contains(e.To)).ToArray();
         LayoutCards(visible, directIds);
-        DrawEdges(graph);
+        DrawEdges();
         UpdateSelection();
         Fit();
+
+        string? OwningProject(MapNode node)
+        {
+            while (node.Kind != MapKind.Project && node.Parent is { } parent) node = graph.Nodes[parent];
+            return node.Kind == MapKind.Project ? node.Id : null;
+        }
     }
 
     private void PositionCards(MapNode[] nodes, MapEdge[] edges)
@@ -308,7 +313,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             label.Children.Add(kind);
             pinLabels[node.Id] = kind;
             if (IsPinned(node.Id)) kind.Text += " · PINNED";
-            var cardTitle = node.Kind is MapKind.Function or MapKind.Api && node.Name.IndexOf('(') is > 0 and var split && node.Name.Length > 26 ? node.Name[..split] : node.Name;
+            var cardTitle = node.Kind == MapKind.Function && node.Name.IndexOf('(') is > 0 and var split && node.Name.Length > 26 ? node.Name[..split] : node.Name;
             label.Children.Add(new TextBlock { Text = cardTitle, FontWeight = FontWeights.SemiBold, FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new(0, 3, 0, 3) });
             label.Children.Add(new TextBlock { Text = directIds.Contains(node.Id) ? node.Detail : "Related · " + node.Detail, FontSize = 10.5, TextTrimming = TextTrimming.CharacterEllipsis });
             var card = new Button
@@ -331,17 +336,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             Canvas.SetLeft(card, rect.X);
             Canvas.SetTop(card, rect.Y);
             cards.Add(node.Id, (card, rect));
-            if (node.ReadOnly)
-            {
-                var outline = new Rectangle { Width = rect.Width - 4, Height = rect.Height - 4, RadiusX = 3, RadiusY = 3,
-                    StrokeThickness = 1, StrokeDashArray = [3, 3], IsHitTestVisible = false };
-                outline.SetResourceReference(Shape.StrokeProperty, SystemColors.GrayTextBrushKey);
-                Panel.SetZIndex(outline, 3);
-                Canvas.SetLeft(outline, rect.X + 2);
-                Canvas.SetTop(outline, rect.Y + 2);
-                world.Children.Add(outline);
-                outlines[node.Id] = outline;
-            }
             world.Children.Add(card);
         }
     }
@@ -362,6 +356,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }
         foreach (var edge in graph.Edges)
         {
+            if (scope == WhiteboardGraph.Root && edge.Verb != "References") continue;
             var from = ProjectToCard(edge.From);
             var to = ProjectToCard(edge.To);
             if (focused && visibleIds.Contains(scope))
@@ -369,9 +364,9 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
                 if (edge.From == scope) from = scope;
                 if (edge.To == scope) to = scope;
             }
-            if (from is not null && to is not null && from != to && (edge.Verb != "Declared by" || from == edge.From && to == edge.To))
+            if (from is not null && to is not null && from != to)
             {
-                var projected = new MapEdge(from, to, from == edge.From && to == edge.To ? edge.Verb : "Depends on");
+                var projected = new MapEdge(from, to, edge.Verb);
                 scene[projected] = scene.GetValueOrDefault(projected) + edge.Count;
             }
         }
@@ -379,21 +374,22 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             .ThenBy(e => e.Verb, StringComparer.Ordinal).ToArray();
     }
 
-    private void DrawEdges(WhiteboardGraph graph)
+    private void DrawEdges()
     {
         var boxes = cards.ToDictionary(pair => pair.Key, pair => pair.Value.Box, StringComparer.Ordinal);
         var directions = sceneEdges.Select(edge => (edge.From, edge.To)).ToHashSet();
+        var routingBudget = 96;
         foreach (var edge in sceneEdges.GroupBy(e => (e.From, e.To)).Select(g => g.MaxBy(e => e.Count)!)
-            .OrderByDescending(e => e.From == selection || e.To == selection).ThenByDescending(e => e.Count).Take(96))
+            .OrderByDescending(e => e.From == selection || e.To == selection).ThenByDescending(e => e.Count))
         {
-            var points = WhiteboardEdgeRoute.Route(boxes, edge.From, edge.To, directions.Contains((edge.To, edge.From)));
-            if (points.Length < 2) continue;
+            var reciprocal = directions.Contains((edge.To, edge.From));
+            var points = routingBudget-- > 0 ? WhiteboardEdgeRoute.Route(boxes, edge.From, edge.To, reciprocal) : [];
+            if (points.Length < 2) points = WhiteboardEdgeRoute.Direct(boxes[edge.From], boxes[edge.To], reciprocal);
             var end = points[^1];
             var tangent = end - points[^2];
             tangent.Normalize();
             var normal = new Vector(-tangent.Y, tangent.X) * 4;
             var line = new Polyline { Points = new(points), IsHitTestVisible = false, StrokeThickness = 1.4 };
-            if (graph.Nodes[edge.To].ReadOnly) line.StrokeDashArray = [4, 3];
             var arrow = new Polyline { Points = [end - tangent * 8 + normal, end, end - tangent * 8 - normal], IsHitTestVisible = false, StrokeThickness = 1.4 };
             lines.Add((edge, [line, arrow]));
             world.Children.Add(line);
@@ -442,16 +438,16 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         inspector.Children.Add(Body(node.Name, heading: true));
         inspector.Children.Add(Body(Kind(node)));
         inspector.Children.Add(Body(node.Detail));
-        if (selection is { } idSelected && HasChildren(idSelected)) Tool(inspector, "Look inside", "Open " + node.Name, () => Open(idSelected));
+        if (selection is { } idSelected && CanLookInside(idSelected)) Tool(inspector, "Look inside", "Open " + node.Name, () => Open(idSelected));
         if (node.Source is { } source && SourceRequested is not null)
             Tool(inspector, "Open source", "Open " + System.IO.Path.GetFileName(source.Path), () => OpenSource(source));
         if (selection is not null)
         {
-            var links = Connections(node.Id).Concat(sceneEdges.Where(e => e.From == node.Id || e.To == node.Id))
-                .GroupBy(e => (e.From, e.To, e.Verb)).Select(group => group.MaxBy(e => e.Count)!).ToArray();
-            if (!(focused && node.Id == scope) && Connections(node.Id).Any())
+            var links = scopeEdges.Where(e => e.From == node.Id || e.To == node.Id).ToArray();
+            if (node.Kind == MapKind.Function && !(focused && node.Id == scope) && links.Length != 0)
                 Tool(inspector, "Focus connections", $"Show {node.Name} and its connections on the map", () => Navigate(node.Id, focusConnections: true));
             if (links.Length > 0) inspector.Children.Add(Body("CONNECTIONS"));
+            else inspector.Children.Add(Body("No indexed connections within this view."));
             foreach (var edge in links.Take(30))
             {
                 var target = graph.Nodes[edge.From == node.Id ? edge.To : edge.From];
@@ -461,8 +457,9 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             }
             if (links.Length > 30) inspector.Children.Add(Body($"{links.Length - 30} more connections not listed."));
         }
-        var hint = scope == WhiteboardGraph.Root ? "What runs" : node.Kind is MapKind.Type or MapKind.Function or MapKind.Api ? "Types & calls" : "Components & dependencies";
-        status.Text = (noMatches ? "No matching cards in this view." : $"{hint} · {cards.Count:N0} cards · Drag cards to pin · Drag background to pan · Scroll to zoom") +
+        var hint = graph.Nodes[scope].Kind switch { MapKind.Workspace => "C# projects", MapKind.Project => "Project types", _ => "Types & calls" };
+        status.Text = (noMatches ? "No matching cards in this view." : graph.Nodes[scope].Kind == MapKind.Project && !children.ContainsKey(scope)
+            ? "No indexed types in this project." : $"{hint} · {cards.Count:N0} cards · Drag cards to pin · Drag background to pan · Scroll to zoom") +
             (graph.Notice is { } notice ? "  |  " + notice : "");
     }
 
@@ -489,7 +486,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
     private void Open(string id)
     {
-        if (HasChildren(id)) { selection = id; Navigate(id); }
+        if (CanLookInside(id)) { selection = id; Navigate(id); }
         else if (Graph?.Nodes[id].Source is { } source) OpenSource(source);
         else Select(id);
     }
@@ -656,11 +653,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         cards[id] = (card.Card, rect);
         Canvas.SetLeft(card.Card, rect.X);
         Canvas.SetTop(card.Card, rect.Y);
-        if (outlines.TryGetValue(id, out var outline))
-        {
-            Canvas.SetLeft(outline, rect.X + 2);
-            Canvas.SetTop(outline, rect.Y + 2);
-        }
         pinLabels[id].Text = Kind(graph.Nodes[id]).ToUpperInvariant() + " · PINNED";
         resetLayout.IsEnabled = true;
         if (redraw) RedrawMovedBoard();
@@ -693,12 +685,12 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
     private void RedrawMovedBoard()
     {
-        if (Graph is not { } graph) return;
+        if (Graph is null) return;
         MeasureWorld(cards.Values.Select(card => card.Box));
         foreach (var (_, shapes) in lines)
             foreach (var shape in shapes) world.Children.Remove(shape);
         lines.Clear();
-        DrawEdges(graph);
+        DrawEdges();
         UpdateSelection();
     }
 
@@ -738,12 +730,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         e.Handled = true;
     }
 
-    private static string Kind(MapNode node) => node.Kind switch
-    {
-        MapKind.Executable => "Runnable project", MapKind.Package => "NuGet · read-only", MapKind.Platform => "Platform · read-only",
-        MapKind.Api => "API · read-only", MapKind.Declaration => "Declaration · read-only", MapKind.Service => "Compose service",
-        MapKind.Group => "Group", _ => node.Kind.ToString(),
-    };
+    private static string Kind(MapNode node) => node.Kind.ToString();
 
     private static Button Tool(Panel parent, string text, string help, Action action)
     {

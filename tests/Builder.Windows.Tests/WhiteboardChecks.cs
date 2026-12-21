@@ -28,10 +28,15 @@ internal static class WhiteboardChecks
             <Import Project="not-present.targets"/><Target Name="ShouldNotRun" BeforeTargets="Build"><Error Text="Do not evaluate or build this project"/></Target></Project>
             """);
         Write("Lib/Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"/>");
+        Write("Empty/Empty.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"/>");
+        Write("App/MethodGroup.cs", "using static Helpers; public class Caller { public System.Action Callback => Run; } public static class Helpers { public static void Run() {} }");
         Write("App/Entry.cs", "public class Entry { public static void Main() { Library.Api.Run(1); Library.Api.Run(2); Library.Api.Run(3); Library.Api.Run(4); Library.Other.Weak(); } }");
-        Write("Lib/Api.cs", "namespace Library; public static class Api { public static string Run(int x) => System.Math.Abs(x).ToString(); public static string Run(string x) => x; }");
-        Write("Lib/Other.cs", "namespace Library; public static class Other { public static void Weak() { } }");
+        Write("App/Api.cs", "namespace Library; public static class Api { public static string Run(int x) => System.Math.Abs(x).ToString(); public static string Run(string x) => x; }");
+        Write("App/Other.cs", "namespace Library; public static class Other { public static void Weak() { } }");
+        Write("Lib/External.cs", "public class OtherProjectType { public static void Invoke() {} }");
+        Write("App/Boundary.cs", "public class Boundary { public static void Test() => OtherProjectType.Invoke(); }");
         Write("App/Many.cs", string.Join('\n', Enumerable.Range(0, 32).Select(i => $"class Extra{i:00} {{ }}")));
+        Write("App/Catalog.cs", "public record SearchFile(string Path); public record SearchCatalog(System.Collections.Generic.IReadOnlyList<SearchFile> Files);");
         Write("App/bin/NotSource.cs", "class MustNotAppear {}");
         Write("App/TooLong.cs", new string('a', 100_000));
         Write("Bad/Bad.csproj", "<!DOCTYPE Project [<!ENTITY x SYSTEM 'outside.txt'>]><Project>&x;</Project>");
@@ -68,25 +73,22 @@ internal static class WhiteboardChecks
                     var board = (ProjectWhiteboardView)((TabItem)tabs.SelectedItem).Content;
                     PumpUntil(() => board.Graph is not null, "whiteboard indexes the opened folder");
                     var graph = board.Graph!;
+                    var catalog = graph.Nodes.Values.Single(n => n.Name == "SearchCatalog");
+                    var fileType = graph.Nodes.Values.Single(n => n.Name == "SearchFile");
+                    Require(graph.Edges.Contains(new(catalog.Id, fileType.Id, "Uses type")), "record signature references inside generic arguments create type arrows");
+                    var caller = graph.Nodes.Values.Single(n => n.Name == "Caller");
+                    var helpers = graph.Nodes.Values.Single(n => n.Name == "Helpers");
+                    Require(graph.Edges.Contains(new(caller.Id, helpers.Id, "Uses type")), "method-group references through using static create type arrows");
+                    Require(graph.Children(WhiteboardGraph.Root).All(n => n.Kind == MapKind.Project), "the overview contains only C# projects");
                     var app = graph.Nodes.Values.Single(n => n.Name == "App" && n.Kind == MapKind.Project);
                     var lib = graph.Nodes.Values.Single(n => n.Name == "Lib" && n.Kind == MapKind.Project);
-                    var package = graph.Nodes.Values.Single(n => n.Name == "Example.Package");
                     var entry = graph.Nodes.Values.Single(n => n.Name == "Main()");
                     var runInt = graph.Nodes.Values.Single(n => n.Name == "Run(int)");
                     var runString = graph.Nodes.Values.Single(n => n.Name == "Run(string)");
-                    var abs = graph.Nodes.Values.Single(n => n.Name == "Abs(int)");
-                    var front = graph.Nodes.Values.Single(n => n.Name == "frontend");
-                    var database = graph.Nodes.Values.Single(n => n.Name == "database");
-                    var worker = graph.Nodes.Values.Single(n => n.Name == "worker");
-                    Require(graph.Nodes[app.Parent!].Kind == MapKind.Executable, "App is inferred as a runnable artifact");
-                    Require(front.Parent == WhiteboardGraph.Root && graph.Edges.Contains(new(front.Id, database.Id, "Depends on (Compose)")) &&
-                        graph.Edges.Contains(new(worker.Id, database.Id, "Depends on (Compose)")), "Compose services and both dependency forms appear at the top level");
+                    Require(!graph.Nodes.Values.Any(n => n.Name is "Abs(int)" or "Example.Package" or "frontend"), "external libraries and Compose services are not indexed as cards");
                     Require(graph.Edges.Contains(new(app.Id, lib.Id, "References")), "manifest connects App to Lib");
-                    Require(package.ReadOnly && graph.Edges.Contains(new(app.Id, package.Id, "Declares package")), "declared NuGet dependency is read-only");
-                    Require(graph.Children(package.Id).Single().Source?.Path == Path.Combine(workspace.FullName, "App", "App.csproj"), "NuGet card opens to its declaration in Builder");
                     Require(graph.Edges.Contains(new(entry.Id, runInt.Id, "Calls", 4)) && !graph.Edges.Any(e => e.From == entry.Id && e.To == runString.Id),
                         "four call sites resolve to one weighted edge to the correct overload");
-                    Require(abs.ReadOnly && graph.Edges.Contains(new(runInt.Id, abs.Id, "Calls")), "used runtime API is browsable and read-only");
                     Require(!graph.Nodes.Values.Any(n => n.Name == "MustNotAppear"), "build outputs are excluded");
                     Require(graph.Notice?.StartsWith("Partial map", StringComparison.Ordinal) == true && !graph.Nodes.Values.Any(n => n.Name == "Bad"),
                         "invalid XML is skipped and coverage notice remains visible");
@@ -107,11 +109,20 @@ internal static class WhiteboardChecks
                         var button = Find(label);
                         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
                     }
-                    Click("App, Runnable project");
-                    Click("Open App");
-                    Require(board.Scope == app.Parent, "Look inside opens the runnable project's scope");
+                    Require(Find("Lib, Project").IsEnabled, "other source projects appear at the root");
+                    Click("Empty, Project");
+                    Click("Open Empty");
+                    Require(board.Scope == graph.Nodes.Values.Single(n => n.Name == "Empty").Id &&
+                        Descendants(board).OfType<TextBlock>().Any(text => text.Text.Contains("No indexed types in this project.", StringComparison.Ordinal)),
+                        "an empty project drills into a clearly labeled empty scope");
+                    Click("Return to the previous view");
                     Click("App, Project");
                     Click("Open App");
+                    Require(board.Scope == app.Id && !Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) is "Lib, Project" or "OtherProjectType, Type"),
+                        "opening a project shows only its own types even when it calls into another project");
+                    Click("SearchCatalog, Type");
+                    Require(Find("Uses type · SearchFile").IsEnabled && Descendants(board).OfType<System.Windows.Shapes.Polyline>().Any(),
+                        "the type reference is visible in the inspector and on the canvas");
                     Require(Find("Extra31, Type").IsEnabled && Find("Extra00, Type").IsEnabled,
                         "all project cards are on the same canvas without paging");
                     Click("Entry, Type");
@@ -178,25 +189,25 @@ internal static class WhiteboardChecks
                     Require(board.Scope == app.Id, "Up restores the parent scene");
                     var filter = Descendants(board).OfType<TextBox>().SingleOrDefault(b => AutomationProperties.GetName(b) == "Filter cards in this view");
                     Require(filter is not null, "large scopes provide a local card filter");
-                    filter!.Text = "Example.Package";
-                    Require(Find("Example.Package, NuGet · read-only").IsEnabled && !Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Entry, Type"),
-                        "filter shows matching dependencies and removes nonmatching types");
-                    Click("Example.Package, NuGet · read-only");
-                    Click("Open Example.Package");
-                    Require(board.Scope == package.Id && filter.Text.Length == 0, "drilling in resets the local filter");
+                    filter!.Text = "Entry";
+                    Require(Find("Entry, Type").IsEnabled && !Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Extra31, Type"),
+                        "filter shows matching types and removes nonmatches");
+                    Click("Entry, Type");
+                    Click("Open Entry");
+                    Require(board.Scope == entry.Parent && filter.Text.Length == 0, "drilling in resets the local filter");
                     Click("Return to the previous view");
-                    Require(filter.Text == "Example.Package", "returning restores the parent's filter");
+                    Require(filter.Text == "Entry", "returning restores the parent's filter");
 
-                    var alias = Path.Combine(workspace.FullName, "COMPOSE.yaml");
+                    var alias = Path.Combine(workspace.FullName, "App", "APP.csproj");
                     var openingAlias = window.OpenStartupPath(alias);
-                    PumpUntil(() => openingAlias.IsCompleted, "open Compose under alternate casing");
+                    PumpUntil(() => openingAlias.IsCompleted, "open project under alternate casing");
                     openingAlias.GetAwaiter().GetResult();
                     var aliasTab = (TabItem)tabs.SelectedItem;
                     var tabCount = tabs.Items.Count;
                     item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
                     Click("Return to Map");
-                    Click("frontend, Compose service");
-                    Click("Open compose.yaml");
+                    Click("App, Project");
+                    Click("Open App.csproj");
                     PumpUntil(() => tabs.SelectedItem != null && !ReferenceEquals(((TabItem)tabs.SelectedItem).Content, board), "source jump finishes");
                     Require(ReferenceEquals(tabs.SelectedItem, aliasTab) && tabs.Items.Count == tabCount,
                         "source jump reuses a matching file identity under alternate casing");
@@ -209,8 +220,8 @@ internal static class WhiteboardChecks
                         return Task.Delay(Timeout.Infinite, token).ContinueWith(_ => { }, TaskScheduler.Default);
                     }
                     board.SourceRequested += ObserveSource;
-                    Click("Open compose.yaml");
-                    filter.Text = "worker";
+                    Click("Open App.csproj");
+                    filter.Text = "Lib";
                     Require(sourceToken.IsCancellationRequested && ReferenceEquals(((TabItem)tabs.SelectedItem).Content, board),
                         "filtering away a selected card cancels its pending source jump");
                     board.SourceRequested -= ObserveSource;
@@ -236,7 +247,7 @@ internal static class WhiteboardChecks
         thread.Start();
         thread.Join();
         failure?.Throw();
-        Console.WriteLine("PASS whiteboard opens from View and maps real projects, references, overloads, and platform APIs");
+        Console.WriteLine("PASS whiteboard opens from View and maps local projects, type references, and overloads");
     }
 
     internal static void InspectBuilderCheckout(string repo, string captures)
@@ -259,15 +270,18 @@ internal static class WhiteboardChecks
                 var query = graph.Nodes.Values.Single(n => n.Name.StartsWith("QueryRoslynAsync(", StringComparison.Ordinal));
                 var definition = graph.Nodes.Values.Single(n => n.Name.StartsWith("DefinitionAsync(", StringComparison.Ordinal) && n.Detail.EndsWith(".CSharpLanguageServer", StringComparison.Ordinal));
                 Require(graph.Edges.Contains(new(query.Id, definition.Id, "Calls")), "real Go to Definition call resolved");
-                Require(graph.Nodes.Values.Any(n => n.Name == "Markdig" && n.Kind == MapKind.Package), "real NuGet declaration found");
-                Require(graph.Nodes.Values.Any(n => n.Name == "Builder" && n.Kind == MapKind.Executable), "real runnable executable found");
+                var catalog = graph.Nodes.Values.Single(n => n.Kind == MapKind.Type && n.Detail == "Builder.Core.SearchCatalog");
+                var file = graph.Nodes.Values.Single(n => n.Kind == MapKind.Type && n.Detail == "Builder.Core.SearchFile");
+                Require(graph.Edges.Contains(new(catalog.Id, file.Id, "Uses type")), "real SearchCatalog points to SearchFile");
                 Require(graph.Nodes.Values.Any(n => n.Name == "Builder.Core" && n.Kind == MapKind.Project), "real project found");
                 Console.WriteLine($"PASS live Builder checkout: {graph.Nodes.Count:N0} nodes, {graph.Edges.Count:N0} edges in {timer.Elapsed.TotalSeconds:F1}s; {graph.Notice ?? "no scan-limit warnings"}");
                 Directory.CreateDirectory(captures);
                 Capture("whiteboard-overview.png");
-                Click("Builder, Runnable project");
-                Click("Open Builder");
-                Capture("whiteboard-components.png");
+                Click("Builder.Core, Project");
+                Click("Open Builder.Core");
+                Click("SearchCatalog, Type");
+                Capture("whiteboard-types.png");
+                Click("Return to the previous view");
                 Click("Builder.Windows, Project");
                 Click("Open Builder.Windows");
                 Layout();

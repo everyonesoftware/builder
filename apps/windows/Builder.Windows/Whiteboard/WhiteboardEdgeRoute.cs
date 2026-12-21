@@ -8,13 +8,9 @@ internal static class WhiteboardEdgeRoute
     {
         var source = boxes[from];
         var target = boxes[to];
-        var a = Center(source);
-        var b = Center(target);
-        var direction = b - a;
+        var (start, end) = Endpoints(source, target, reciprocal);
+        var direction = end - start;
         direction.Normalize();
-        var lane = reciprocal ? new Vector(-direction.Y, direction.X) * 7 : default;
-        var start = Port(source, a + lane, direction) + direction * 2;
-        var end = Port(target, b + lane, -direction) - direction * 3;
         var blockers = boxes.Select(pair => pair.Key == from || pair.Key == to ? pair.Value : Expanded(pair.Value, 5)).ToArray();
         if (Clear(start, end)) return [start, end];
 
@@ -60,6 +56,22 @@ internal static class WhiteboardEdgeRoute
             var offset = Math.Clamp(Vector.Multiply(center - start, direction), 0, (end - start).Length);
             return (center - (start + direction * offset)).LengthSquared;
         }
+    }
+
+    internal static Point[] Direct(Rect source, Rect target, bool reciprocal)
+    {
+        var (start, end) = Endpoints(source, target, reciprocal);
+        return [start, end];
+    }
+
+    private static (Point Start, Point End) Endpoints(Rect source, Rect target, bool reciprocal)
+    {
+        var a = Center(source);
+        var b = Center(target);
+        var direction = b - a;
+        direction.Normalize();
+        var lane = reciprocal ? new Vector(-direction.Y, direction.X) * 7 : default;
+        return (Port(source, a + lane, direction) + direction * 2, Port(target, b + lane, -direction) - direction * 3);
     }
 
     private static bool Intersects(Rect rect, Point start, Point end)

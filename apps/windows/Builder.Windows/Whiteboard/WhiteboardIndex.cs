@@ -20,7 +20,6 @@ internal static class WhiteboardIndex
         { ".git", ".vs", "bin", "obj", "node_modules", "vendor", "packages", "artifacts", "TestResults" };
     private static readonly Lazy<MetadataReference[]> Framework = new(FrameworkReferences);
     private static readonly CSharpParseOptions ParseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
-    private const string Libraries = "group:libraries", Dependencies = "group:dependencies", Development = "group:development";
 
     private sealed class Project(string path, string key, XElement xml, XElement? defaults)
     {
@@ -49,16 +48,14 @@ internal static class WhiteboardIndex
         private readonly string root = workspace.Root;
         private readonly Dictionary<string, MapNode> nodes = new(StringComparer.Ordinal);
         private readonly Dictionary<MapEdge, int> edges = [];
-        private readonly Dictionary<string, Project> byAssembly = new(StringComparer.Ordinal);
         private bool partial;
 
         internal WhiteboardGraph Run()
         {
             using (workspace.Pin(root)) { }
             Add(new(WhiteboardGraph.Root, null, Path.GetFileName(root) is { Length: > 0 } name ? name : root,
-                MapKind.Workspace, "Runnable .NET projects and declared Compose services. This is a static map, not a live deployment or execution trace."));
+                MapKind.Workspace, "C# project files and their declared project references. Double-click a project to see its types."));
             var paths = Discover();
-            var hasServices = AddCompose(paths);
             var manifests = paths.Where(p => Extension(p, ".csproj")).ToArray();
             var projects = new Dictionary<string, Project>(StringComparer.Ordinal);
             var props = new Dictionary<string, XElement?>(StringComparer.Ordinal);
@@ -76,7 +73,6 @@ internal static class WhiteboardIndex
                 }
                 var project = new Project(path, projects.Count.ToString(System.Globalization.CultureInfo.InvariantCulture), xml, defaults);
                 projects.Add(path, project);
-                byAssembly.Add(project.Assembly, project);
                 AddProject(project);
             }
             if (manifests.Length > MaxProjects) partial = true;
@@ -90,8 +86,8 @@ internal static class WhiteboardIndex
             foreach (var project in projects.Values) IndexSymbols(project, calls: true);
             using (workspace.Pin(root)) { } // Don't publish an earlier snapshot into a replacement workspace.
             return new(nodes, edges.Select(pair => pair.Key with { Count = pair.Value }).OrderBy(e => e.From, StringComparer.Ordinal).ThenBy(e => e.To, StringComparer.Ordinal)
-                .ThenBy(e => e.Verb, StringComparer.Ordinal).ToArray(), projects.Count == 0 && !hasServices
-                    ? "No C# projects or base Compose services found in this folder."
+                .ThenBy(e => e.Verb, StringComparer.Ordinal).ToArray(), projects.Count == 0
+                    ? "No C# project files found in this folder."
                     : partial ? "Partial map: some files, references, or scan limits prevented complete coverage." : null, workspace);
         }
 
@@ -125,7 +121,7 @@ internal static class WhiteboardIndex
                                 pending.Push(entry.FullName);
                             }
                         }
-                        else if (Extension(entry.Name, ".cs") || Extension(entry.Name, ".csproj") || entry.Name == "Directory.Build.props" || IsBaseCompose(entry.Name))
+                        else if (Extension(entry.Name, ".cs") || Extension(entry.Name, ".csproj") || entry.Name == "Directory.Build.props")
                             discovered.Add(entry.FullName);
                     }
                 }
@@ -142,55 +138,15 @@ internal static class WhiteboardIndex
                 using var file = workspace.OpenForScan(path);
                 if (file.Length > MaxFileBytes) { partial = true; return null; }
                 using var reader = XmlReader.Create(file, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = MaxFileBytes });
-                return XElement.Load(reader, LoadOptions.SetLineInfo);
+                return XElement.Load(reader);
             }
             catch (Exception error) when (error is IOException or XmlException or UnauthorizedAccessException) { partial = true; return null; }
-        }
-
-        private bool AddCompose(string[] paths)
-        {
-            var found = false;
-            var files = paths.Where(IsBaseCompose).ToArray();
-            if (files.Length > 24) partial = true;
-            foreach (var path in files.Take(24))
-            {
-                token.ThrowIfCancellationRequested();
-                try
-                {
-                    using var file = workspace.OpenForScan(path);
-                    if (file.Length > MaxFileBytes) { partial = true; continue; }
-                    var services = WhiteboardCompose.Read(TextDocument.Read(file, token).Text, token);
-                    var serviceNames = services.Select(service => service.Name).ToHashSet(StringComparer.Ordinal);
-                    var relative = Path.GetRelativePath(root, path);
-                    string Id(string name) => $"compose:{relative}:{name}";
-                    foreach (var service in services)
-                        Add(new(Id(service.Name), WhiteboardGraph.Root, service.Name, MapKind.Service, "Compose · " + relative,
-                            new(path, Math.Max(1, service.Line), Math.Max(1, service.Column))));
-                    foreach (var service in services)
-                        foreach (var dependency in service.Dependencies)
-                            if (serviceNames.Contains(dependency)) Link(Id(service.Name), Id(dependency), "Depends on (Compose)");
-                    found |= services.Length != 0;
-                }
-                catch (Exception error) when (MainWindow.IsFileError(error) || error is FormatException or YamlDotNet.Core.YamlException)
-                { partial = true; }
-            }
-            return found;
         }
 
         private void AddProject(Project project)
         {
             var target = project.Property("TargetFramework") ?? project.Property("TargetFrameworks") ?? "C# project";
-            var name = project.Property("AssemblyName") ?? project.Name;
-            var test = project.Property("IsTestProject")?.Equals("true", StringComparison.OrdinalIgnoreCase) == true ||
-                Path.GetRelativePath(root, project.Path).Split(Path.DirectorySeparatorChar).SkipLast(1).Contains("tests", StringComparer.OrdinalIgnoreCase);
-            if (test) Add(new(Development, WhiteboardGraph.Root, "Test projects", MapKind.Group, "Inferred from project metadata or the tests folder."));
-            var parent = project.Executable ? "run:" + project.Id : test ? Development : Libraries;
-            if (project.Executable) Add(new(parent, test ? Development : WhiteboardGraph.Root, name, MapKind.Executable, $"Inferred executable · {target}"));
-            else if (!test) Add(new(parent, WhiteboardGraph.Root, "Library projects", MapKind.Group, "Projects without a declared runnable output."));
-            Add(new(project.Id, parent, project.Name, MapKind.Project, target, new(project.Path)));
-            if (project.Property("UseWPF")?.Equals("true", StringComparison.OrdinalIgnoreCase) == true)
-                Link(project.Id, Platform("Windows Desktop", "WPF and Windows Desktop APIs"), "Targets WPF");
-            Link(project.Id, Platform(".NET", "Framework APIs resolved against Builder’s local .NET runtime."), "Targets .NET");
+            Add(new(project.Id, WhiteboardGraph.Root, project.Name, MapKind.Project, target + " · " + Path.GetRelativePath(root, project.Path), new(project.Path)));
         }
 
         private void AddReferences(Project project, IReadOnlyDictionary<string, Project> projects)
@@ -220,24 +176,6 @@ internal static class WhiteboardIndex
                         catch (Exception error) when (error is ArgumentException or IOException or NotSupportedException) { }
                     }
                     partial = true;
-                }
-                else if (item.Name.LocalName is "PackageReference" or "FrameworkReference" && LiteralPath(include))
-                {
-                    var version = (string?)item.Attribute("Version") ?? item.Elements().FirstOrDefault(e => e.Name.LocalName == "Version")?.Value;
-                    var qualifier = conditional ? " · conditional declaration" : "";
-                    if (item.Name.LocalName == "PackageReference")
-                    {
-                        var id = "package:" + include.ToUpperInvariant() + ":" + version;
-                        DependencyGroup();
-                        Add(new(id, Dependencies, include, MapKind.Package, $"NuGet declaration{(string.IsNullOrWhiteSpace(version) ? "" : " · " + version)}. Package binaries and internals aren’t indexed."));
-                        var location = (IXmlLineInfo)item;
-                        var declaration = $"{id}:{project.Id}:{location.LineNumber}:{location.LinePosition}";
-                        Add(new(declaration, id, project.Name, MapKind.Declaration, "Declared by " + project.Name + qualifier,
-                            new(project.Path, Math.Max(1, location.LineNumber), Math.Max(1, location.LinePosition))));
-                        Link(declaration, project.Id, "Declared by");
-                        Link(project.Id, id, "Declares package" + qualifier);
-                    }
-                    else Link(project.Id, Platform(include, "Framework reference declared in project metadata."), "Declares framework" + qualifier);
                 }
             }
         }
@@ -302,7 +240,7 @@ internal static class WhiteboardIndex
             {
                 token.ThrowIfCancellationRequested();
                 var semantic = compilation.GetSemanticModel(tree);
-                foreach (var syntax in tree.GetRoot(token).DescendantNodes(n => n is not (AttributeListSyntax or UsingDirectiveSyntax)))
+                foreach (var syntax in tree.GetRoot(token).DescendantNodes(n => n is not UsingDirectiveSyntax))
                 {
                     token.ThrowIfCancellationRequested();
                     if (!calls)
@@ -315,10 +253,11 @@ internal static class WhiteboardIndex
                     else if (syntax is InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax)
                     {
                         if (semantic.GetSymbolInfo(syntax, token).Symbol is not IMethodSymbol target) continue;
-                        var source = syntax.Ancestors().FirstOrDefault(n => n is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax or GlobalStatementSyntax);
+                        var source = syntax.Ancestors().FirstOrDefault(n => n is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax or GlobalStatementSyntax or BaseTypeDeclarationSyntax);
                         var caller = source switch
                         {
                             GlobalStatementSyntax global => TopLevel(project, global),
+                            BaseTypeDeclarationSyntax declaration when semantic.GetDeclaredSymbol(declaration, token) is INamedTypeSymbol owner => SymbolId(owner),
                             not null when semantic.GetDeclaredSymbol(source, token) is IMethodSymbol method => EnsureMethod(method, project),
                             _ => null,
                         };
@@ -326,8 +265,7 @@ internal static class WhiteboardIndex
                         target = (target.ReducedFrom ?? target).OriginalDefinition;
                         var id = SymbolId(target);
                         if (nodes.ContainsKey(id)) Link(caller, id, "Calls");
-                        else if (target.ContainingAssembly is { } assembly && !byAssembly.ContainsKey(assembly.Name))
-                            Link(caller, PlatformMethod(target, assembly.Name), "Calls");
+                        else if (target.ContainingType is { } targetType) Link(caller, SymbolId(targetType), "Uses type");
                     }
                     else if (syntax is BaseTypeDeclarationSyntax && semantic.GetDeclaredSymbol(syntax, token) is INamedTypeSymbol type)
                     {
@@ -335,6 +273,27 @@ internal static class WhiteboardIndex
                         if (type.BaseType is { } parent && nodes.ContainsKey(SymbolId(parent))) Link(from, SymbolId(parent), "Inherits");
                         foreach (var contract in type.Interfaces)
                             if (nodes.ContainsKey(SymbolId(contract))) Link(from, SymbolId(contract), type.TypeKind == TypeKind.Interface ? "Inherits" : "Implements");
+                    }
+                    else if (syntax is SimpleNameSyntax name)
+                    {
+                        var referenced = semantic.GetSymbolInfo(name, token).Symbol;
+                        var target = referenced switch
+                        {
+                            INamedTypeSymbol named => named,
+                            IAliasSymbol { Target: INamedTypeSymbol alias } => alias,
+                            IMethodSymbol method when !IsInvokedName(name) => (method.ReducedFrom ?? method).ContainingType,
+                            IPropertySymbol or IFieldSymbol or IEventSymbol => referenced.ContainingType,
+                            _ => null,
+                        };
+                        if (target?.ContainingAssembly?.Name != project.Assembly) continue;
+                        var owner = semantic.GetEnclosingSymbol(name.SpanStart, token);
+                        var containing = owner as INamedTypeSymbol ?? owner?.ContainingType;
+                        var declaration = name.FirstAncestorOrSelf<MemberDeclarationSyntax>(n => n is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax);
+                        if (declaration is not null && semantic.GetDeclaredSymbol(declaration, token) is INamedTypeSymbol declared) containing = declared;
+                        if (containing is null) continue;
+                        var from = SymbolId(containing);
+                        var to = SymbolId(target);
+                        if (from != to) Link(from, to, "Uses type");
                     }
                 }
             }
@@ -353,8 +312,8 @@ internal static class WhiteboardIndex
         {
             var id = SymbolId(type);
             if (nodes.ContainsKey(id)) return id;
-            var parent = type.ContainingType is { } container ? EnsureType(container, project) : project.Id;
-            Add(new(id, parent, type.Name, MapKind.Type, type.ToDisplayString(), Source(type.Locations.FirstOrDefault(l => l.IsInSource))));
+            Add(new(id, project.Id, type.Name, MapKind.Type, type.ToDisplayString(), Source(type.Locations.FirstOrDefault(l => l.IsInSource))));
+            if (type.ContainingType is { } container) Link(EnsureType(container, project), id, "Contains type");
             return id;
         }
 
@@ -364,27 +323,6 @@ internal static class WhiteboardIndex
             if (nodes.ContainsKey(id)) return id;
             var parent = EnsureType(method.ContainingType, project);
             Add(new(id, parent, Signature(method), MapKind.Function, method.ContainingType.ToDisplayString(), Source(method.Locations.FirstOrDefault(l => l.IsInSource))));
-            return id;
-        }
-
-        private string PlatformMethod(IMethodSymbol target, string assembly)
-        {
-            var desktop = assembly is "PresentationCore" or "PresentationFramework" or "WindowsBase" or "System.Xaml" or "WindowsFormsIntegration" or "System.Windows.Forms";
-            var group = Platform(desktop ? "Windows Desktop" : ".NET", desktop ? "WPF and Windows Desktop APIs" : "Framework APIs resolved against Builder’s local .NET runtime.");
-            var type = target.ContainingType;
-            var typeId = "api:" + SymbolId(type);
-            Add(new(typeId, group, type.Name, MapKind.Api, type.ToDisplayString() + " · " + assembly));
-            var id = "api:" + SymbolId(target);
-            Add(new(id, typeId, Signature(target), MapKind.Api, type.ToDisplayString()));
-            return id;
-        }
-
-        private void DependencyGroup() => Add(new(Dependencies, WhiteboardGraph.Root, "External dependencies", MapKind.Group, "Read-only packages and platform APIs."));
-        private string Platform(string name, string detail)
-        {
-            DependencyGroup();
-            var id = "platform:" + name;
-            Add(new(id, Dependencies, name, MapKind.Platform, detail));
             return id;
         }
 
@@ -435,7 +373,16 @@ internal static class WhiteboardIndex
         .Select(e => e.Value.Trim()).LastOrDefault(v => v.Length > 0 && !v.Contains('$'));
 
     private static bool Extension(string path, string suffix) => Path.GetExtension(path).Equals(suffix, StringComparison.OrdinalIgnoreCase);
-    private static bool IsBaseCompose(string path) => ComposeAnalysis.Supports(path) && !Path.GetFileNameWithoutExtension(path).EndsWith(".override", StringComparison.OrdinalIgnoreCase);
+    private static bool IsInvokedName(SimpleNameSyntax name)
+    {
+        var expression = name.Parent switch
+        {
+            MemberAccessExpressionSyntax access when access.Name == name => (ExpressionSyntax)access,
+            MemberBindingExpressionSyntax binding => binding,
+            _ => name,
+        };
+        return expression.Parent is InvocationExpressionSyntax invocation && invocation.Expression == expression;
+    }
     private static bool Within(string root, string path) => path == root || path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     private static bool LiteralPath(string value) => value.IndexOfAny(['$', '%', '@', '*', '?', ';', ':']) < 0;
 
