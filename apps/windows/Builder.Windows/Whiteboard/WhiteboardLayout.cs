@@ -6,6 +6,7 @@ internal static class WhiteboardLayout
 {
     internal static Rect[] Place(MapNode[] cards, MapEdge[] edges, int columns, Size size, Vector gaps)
     {
+        if (cards.Length > 24 && edges.Length != 0) return PlaceGroups(cards, edges, size, gaps);
         var stepX = size.Width + gaps.X;
         var stepY = size.Height + gaps.Y;
         var slots = SeedSlots(cards, edges, columns, stepX, stepY);
@@ -68,6 +69,57 @@ internal static class WhiteboardLayout
             points[index] = next;
             return true;
         }
+    }
+
+    // Solve small connected neighborhoods locally, then pack their bounds on one canvas.
+    private static Rect[] PlaceGroups(MapNode[] cards, MapEdge[] edges, Size size, Vector gaps)
+    {
+        const int groupSize = 16;
+        var index = cards.Select((card, i) => (card.Id, i)).ToDictionary(p => p.Id, p => p.i, StringComparer.Ordinal);
+        var neighbors = edges.SelectMany(e => new[] { e, new MapEdge(e.To, e.From, e.Verb, e.Count) })
+            .GroupBy(e => index[e.From]).ToDictionary(g => g.Key, g => g.GroupBy(e => index[e.To])
+                .OrderBy(group => group.Sum(e => (long)e.Count)).ThenByDescending(group => group.Key).Select(group => group.Key).ToArray());
+        var placed = new bool[cards.Length];
+        var order = new List<int>(cards.Length);
+        var pending = new Stack<int>();
+        for (var start = 0; start < cards.Length; start++)
+        {
+            pending.Push(start);
+            while (pending.TryPop(out var id))
+            {
+                if (placed[id]) continue;
+                placed[id] = true;
+                order.Add(id);
+                if (neighbors.TryGetValue(id, out var adjacent))
+                    foreach (var other in adjacent)
+                        if (!placed[other]) pending.Push(other);
+            }
+        }
+        var outgoing = edges.ToLookup(e => e.From, StringComparer.Ordinal);
+        var groupColumns = (int)Math.Ceiling(Math.Sqrt(Math.Ceiling((double)cards.Length / groupSize) * .7));
+        var result = new Rect[cards.Length];
+        int column = 0;
+        double x = 0, y = 0, rowHeight = 0;
+        foreach (var group in order.Chunk(groupSize))
+        {
+            var local = group.Select(i => cards[i]).ToArray();
+            var members = local.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
+            var positions = Place(local, local.SelectMany(n => outgoing[n.Id]).Where(e => members.Contains(e.To)).ToArray(), Math.Min(local.Length, 4), size, gaps);
+            for (var i = 0; i < group.Length; i++)
+            {
+                var rect = positions[i];
+                rect.Offset(x, y);
+                result[group[i]] = rect;
+            }
+            x += positions.Max(p => p.Right) + gaps.X;
+            rowHeight = Math.Max(rowHeight, positions.Max(p => p.Bottom));
+            if (++column != groupColumns) continue;
+            column = 0;
+            x = 0;
+            y += rowHeight + gaps.Y;
+            rowHeight = 0;
+        }
+        return result;
     }
 
     // Start from the reproducible weighted grid before relaxing into continuous positions.

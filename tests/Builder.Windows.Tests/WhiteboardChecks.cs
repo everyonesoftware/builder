@@ -31,6 +31,7 @@ internal static class WhiteboardChecks
         Write("App/Entry.cs", "public class Entry { public static void Main() { Library.Api.Run(1); Library.Api.Run(2); Library.Api.Run(3); Library.Api.Run(4); Library.Other.Weak(); } }");
         Write("Lib/Api.cs", "namespace Library; public static class Api { public static string Run(int x) => System.Math.Abs(x).ToString(); public static string Run(string x) => x; }");
         Write("Lib/Other.cs", "namespace Library; public static class Other { public static void Weak() { } }");
+        Write("App/Many.cs", string.Join('\n', Enumerable.Range(0, 32).Select(i => $"class Extra{i:00} {{ }}")));
         Write("App/bin/NotSource.cs", "class MustNotAppear {}");
         Write("App/TooLong.cs", new string('a', 100_000));
         Write("Bad/Bad.csproj", "<!DOCTYPE Project [<!ENTITY x SYSTEM 'outside.txt'>]><Project>&x;</Project>");
@@ -111,6 +112,8 @@ internal static class WhiteboardChecks
                     Require(board.Scope == app.Parent, "Look inside opens the runnable project's scope");
                     Click("App, Project");
                     Click("Open App");
+                    Require(Find("Extra31, Type").IsEnabled && Find("Extra00, Type").IsEnabled,
+                        "all project cards are on the same canvas without paging");
                     Click("Entry, Type");
                     Click("Open Entry");
                     Click("Main(), Function");
@@ -141,6 +144,26 @@ internal static class WhiteboardChecks
                     Click("Show Main() and its connections on the map");
                     Require(Bounds("Main(), Function") == mainBox && Bounds("Run(int), Function") == strongBox && Bounds("Weak(), Function") == weakBox,
                         "reopening the same scene gives the same layout");
+                    var drop = new Point(-80, -110);
+                    var oldArrows = Descendants(board).OfType<System.Windows.Shapes.Polyline>().SelectMany(line => line.Points).ToArray();
+                    Require(!board.MoveCard(entry.Id, strongBox.TopLeft), "card drops cannot overlap another card");
+                    Require(board.MoveCard(entry.Id, drop) && Bounds("Main(), Function").TopLeft == drop && Bounds("Run(int), Function") == strongBox,
+                        "moving a card updates its rendered position without moving another card");
+                    Require(!oldArrows.SequenceEqual(Descendants(board).OfType<System.Windows.Shapes.Polyline>().SelectMany(line => line.Points)), "edges are rerouted after a move");
+                    Click("Fit map to viewport");
+                    var map = Descendants(board).OfType<Canvas>().Single(c => c.ClipToBounds);
+                    var card = Find("Main(), Function");
+                    var viewport = new Rect(0, 0, map.ActualWidth, map.ActualHeight);
+                    Require(viewport.Contains(card.TranslatePoint(default, map)) && viewport.Contains(card.TranslatePoint(new(card.Width, card.Height), map)),
+                        "Fit includes cards moved left and above the origin");
+                    Click("Zoom out");
+                    Click("Zoom out");
+                    Require(board.Scope == entry.Id, "zooming out keeps the same canvas open");
+                    Click("Return to the previous view");
+                    Click("Show Main() and its connections on the map");
+                    Require(Bounds("Main(), Function").TopLeft == drop, "pinned card stays put on returning to its view");
+                    Click("Reset card positions in this view");
+                    Require(Bounds("Main(), Function") == mainBox, "reset restores the automatic layout");
                     Click("Return to the previous view");
                     Click("Open Entry.cs");
                     PumpUntil(() => tabs.SelectedItem is TabItem { Header: "Entry.cs" }, "Open source activates the source document tab");

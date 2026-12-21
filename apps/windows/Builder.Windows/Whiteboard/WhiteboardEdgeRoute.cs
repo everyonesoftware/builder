@@ -20,7 +20,8 @@ internal static class WhiteboardEdgeRoute
 
         // Find the shortest clear polyline in a visibility graph of expanded card corners.
         var vertices = new List<Point> { start, end };
-        foreach (var rect in blockers)
+        var corners = blockers.Length <= 24 ? blockers.AsEnumerable() : blockers.OrderBy(DistanceToSegment).Take(8);
+        foreach (var rect in corners)
         {
             var outside = Expanded(rect, 2);
             vertices.AddRange([outside.TopLeft, outside.TopRight, outside.BottomLeft, outside.BottomRight]);
@@ -52,6 +53,13 @@ internal static class WhiteboardEdgeRoute
         return route.ToArray();
 
         bool Clear(Point p, Point q) => !blockers.Any(rect => Intersects(rect, p, q));
+
+        double DistanceToSegment(Rect rect)
+        {
+            var center = Center(rect);
+            var offset = Math.Clamp(Vector.Multiply(center - start, direction), 0, (end - start).Length);
+            return (center - (start + direction * offset)).LengthSquared;
+        }
     }
 
     private static bool Intersects(Rect rect, Point start, Point end)
