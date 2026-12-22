@@ -162,7 +162,7 @@ public partial class MainWindow
                     break;
                 }
         }
-        await OpenFileAsync(destination, verifiedSearchDocument: verified);
+        await OpenFileAsync(destination, verifiedSearchDocument: verified, fromSearch: true);
         if (!fileTabs.TryGetValue(destination, out var tab)) return;
         if (!tab.IsSelected || navigation != searchNavigation || tab.Content is not FileDocumentView { Document: { } document } view) return;
 

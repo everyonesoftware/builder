@@ -59,6 +59,7 @@ public partial class MainWindow
                     existing.Content is FileDocumentView { Document: { } buffer } && buffer.Text != snapshot.Text)
                 {
                     // The map's coordinates come from saved source, not the live editor buffer.
+                    RememberNavigationOrigin();
                     ActivateTab(existing);
                     return;
                 }
@@ -76,5 +77,9 @@ public partial class MainWindow
         view.SetFolder(workspacePath, whiteboardFolderIdentity);
     }
 
-    private void RefreshWhiteboardScope() => ActiveWhiteboard?.SetFolder(workspacePath, whiteboardFolderIdentity);
+    private void RefreshWhiteboardScope()
+    {
+        if (ActiveWhiteboard?.SetFolder(workspacePath, whiteboardFolderIdentity) == true)
+            navigationBack.RemoveAll(stop => stop.Tab.Content is ProjectWhiteboardView);
+    }
 }

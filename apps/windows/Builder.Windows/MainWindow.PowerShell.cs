@@ -38,6 +38,8 @@ public partial class MainWindow
         {
             if (offset < definition.Start) return;
             if (offset >= definition.Start + definition.Length) continue;
+            if (offset == definition.Destination) return;
+            RememberNavigationOrigin();
             view.Viewport.PlaceCaret(definition.Destination);
             view.Viewport.Focus();
             return;

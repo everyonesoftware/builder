@@ -37,6 +37,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private MsBuildLocalFile.Identity? identity;
     private string scope = WhiteboardGraph.Root;
     private double fitScale = 1;
+    private int scanRevision;
     private Point? dragStart;
     private Vector dragOrigin;
     private (string Id, Point Pointer, Point Position)? cardDrag;
@@ -150,16 +151,18 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         Render();
     }
 
-    internal void SetFolder(string? path, MsBuildLocalFile.Identity? directoryIdentity)
+    internal bool SetFolder(string? path, MsBuildLocalFile.Identity? directoryIdentity)
     {
-        if (folder == path && identity == directoryIdentity) return;
+        if (folder == path && identity == directoryIdentity) return false;
         folder = path;
         identity = directoryIdentity;
         BeginScan();
+        return true;
     }
 
     private async void BeginScan()
     {
+        scanRevision++;
         Dispose();
         savedLayouts.Clear(); // Indexed symbol IDs can change when the source is rescanned.
         Graph = null;
@@ -750,6 +753,17 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         var value = Math.Clamp(nextScale, fitScale * .65, 3.8);
         var change = value / scale.ScaleX;
         SetZoom(value, anchor.X - (anchor.X - translation.X) * change, anchor.Y - (anchor.Y - translation.Y) * change);
+    }
+
+    internal readonly record struct SourceCamera(string Scope, int ScanRevision, double Zoom, double X, double Y);
+
+    internal SourceCamera CaptureSourceCamera() => new(scope, scanRevision, scale.ScaleX, translation.X, translation.Y);
+
+    internal void RestoreSourceCamera(SourceCamera camera)
+    {
+        // A resize can refit the original scene while returning to it. Don't apply its camera to a different scene.
+        if (scope == camera.Scope && scanRevision == camera.ScanRevision)
+            SetZoom(camera.Zoom, camera.X, camera.Y);
     }
 
     private void SetZoom(double value, double x, double y)

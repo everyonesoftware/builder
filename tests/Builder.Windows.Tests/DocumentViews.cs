@@ -1346,11 +1346,11 @@ internal static class DocumentViews
         WaitFor(window, () => tabs.SelectedContent is FileDocumentView { Document: not null } view &&
             view.Viewport.CaretOffset == "first\r\n🌱 workspace".Length);
         var source = (FileDocumentView)tabs.SelectedContent;
+        if (!PressMouseBack(source.Viewport) || !ReferenceEquals(tabs.SelectedItem, first) ||
+            results.SelectedIndex != 1 || tabs.Items.IndexOf(second) < 0)
+            throw new InvalidOperationException("Mouse Back must return to the originating search and retain its selected hit.");
         var end = source.Document!.Text.Length;
         if (source.Viewport.ReplaceText?.Invoke(end, 0, "draft-only hit\n") != true) throw new InvalidOperationException("Could not edit search fixture.");
-        tabs.SelectedItem = first;
-        if (!ReferenceEquals(tabs.SelectedItem, first) || results.SelectedIndex != 1 || tabs.Items.IndexOf(second) < 0)
-            throw new InvalidOperationException("Returning to the search tab must retain its selected hit.");
         try
         {
             query.Text = "draft-only";
@@ -2016,17 +2016,29 @@ internal static class DocumentViews
         var settings = Path.Combine(root, "definition-restore-settings");
         var project = Path.Combine(root, "restore-source.csproj");
         var imported = Path.Combine(root, "restore-import.props");
-        File.WriteAllText(project, "<Project/>");
+        var projectText = "<Project>\n" + string.Concat(Enumerable.Repeat("<!-- " + new string('x', 300) + " -->\n", 100)) + "</Project>";
+        File.WriteAllText(project, projectText);
         File.WriteAllText(imported, "<Project/>");
         var window = new MainWindow(settings);
         try
         {
             window.OpenStartupPath(project);
             var tabs = (TabControl)window.FindName("DocumentTabs");
-            WaitFor(window, () => VisibleText(tabs) == "<Project/>");
+            WaitFor(window, () => VisibleText(tabs) == projectText);
             var view = (FileDocumentView)tabs.SelectedContent;
+            var viewport = view.Viewport;
+            viewport.PlaceCaret(view.Document!.GetLineStart(30) + 50);
+            viewport.SetVerticalOffset(620);
+            viewport.SetHorizontalOffset(180);
+            var origin = viewport.CaptureNavigationPosition();
+            if (viewport.HorizontalOffset <= 0 || viewport.VerticalOffset <= 0)
+                throw new InvalidOperationException("The fixture must be scrolled on both axes before jumping.");
             view.Viewport.RequestDefinition(new(imported, 1, "", null, false), project);
             WaitFor(window, () => tabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { Document: not null } } && path == imported);
+            var importViewport = ((FileDocumentView)tabs.SelectedContent).Viewport;
+            WaitFor(window, () => VisibleText(tabs) == "<Project/>");
+            if (!PressMouseBack(importViewport) || !ReferenceEquals(tabs.SelectedContent, view) || viewport.CaptureNavigationPosition() != origin)
+                throw new InvalidOperationException("Mouse Back must restore the MSBuild origin's caret and both scroll offsets.");
         }
         finally { window.Close(); }
         var restored = new MainWindow(settings);
@@ -2616,6 +2628,14 @@ internal static class DocumentViews
             ?? throw new InvalidOperationException("Markdown returned no source analysis for the fixture.");
     }
 
+    private static bool PressMouseBack(UIElement target)
+    {
+        var press = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.XButton1)
+            { RoutedEvent = Mouse.PreviewMouseDownEvent };
+        target.RaiseEvent(press);
+        return press.Handled;
+    }
+
     private static void CheckPowerShell(MainWindow window, string root, string settings)
     {
         CheckPowerShellWorker(root);
@@ -2636,10 +2656,17 @@ internal static class DocumentViews
         if (!SystemParameters.HighContrast && !PaintsWarning(viewport, 5, error: true))
             throw new InvalidOperationException("The PowerShell diagnostic must paint at the broken expression.");
         var go = (MenuItem)window.FindName("GoToPowerShellDefinitionItem");
-        viewport.PlaceCaret(source.IndexOf("get-trail", StringComparison.Ordinal));
+        var origin = source.IndexOf("get-trail", StringComparison.Ordinal);
+        viewport.PlaceCaret(origin);
+        viewport.HandleEditingKey(Key.Right, ModifierKeys.Shift);
         go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
         if (viewport.CaretOffset != source.IndexOf("Get-Trail", StringComparison.Ordinal))
             throw new InvalidOperationException("Go to Definition must jump to the same-file declaration irrespective of case.");
+        if (!PressMouseBack(viewport) || viewport.CaretOffset != origin + 1)
+            throw new InvalidOperationException("Mouse Back must restore the same-file definition's origin.");
+        viewport.HandleEditingKey(Key.Left, ModifierKeys.None);
+        if (viewport.CaretOffset != origin || PressMouseBack(viewport))
+            throw new InvalidOperationException("Back must restore the selection and not add another jump to history.");
         var insertion = source.IndexOf("+ )", StringComparison.Ordinal) + 2;
         try
         {
@@ -3335,7 +3362,29 @@ internal static class DocumentViews
             selectedPath != targetPath || targetOffset != targetText.IndexOf("Value()", StringComparison.Ordinal))
             throw new InvalidOperationException("Go to Definition should open the exact declaration in the referenced project.");
 
-        appTab.IsSelected = true;
+        var targetViewport = ((FileDocumentView)tabs.SelectedContent).Viewport;
+        var localCall = targetText.LastIndexOf("Value()", StringComparison.Ordinal);
+        targetViewport.PlaceCaret(localCall);
+        go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
+        const BindingFlags privateFields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var pendingQuery = typeof(MainWindow).GetField("csharpQuery", privateFields)!;
+        WaitFor(window, () => targetViewport.CaretOffset == targetOffset && pendingQuery.GetValue(window) is null);
+        var currentServer = typeof(MainWindow).GetField("csharpServer", privateFields)!.GetValue(window)!;
+        var queryGate = (SemaphoreSlim)typeof(CSharpLanguageServer).GetField("documentOrder", privateFields)!.GetValue(currentServer)!;
+        if (!queryGate.Wait(TimeSpan.FromSeconds(5))) throw new InvalidOperationException("Could not hold the next definition query.");
+        try
+        {
+            go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
+            var pending = ((CancellationTokenSource)pendingQuery.GetValue(window)!).Token;
+            if (!PressMouseBack(targetViewport) || targetViewport.CaretOffset != localCall || !pending.IsCancellationRequested)
+                throw new InvalidOperationException("Same-file Back must restore the call site and cancel a pending definition query.");
+            if (((TextBlock)((FileDocumentView)tabs.SelectedContent).FindName("FileStatus")).Text.Contains("Go to Definition", StringComparison.Ordinal))
+                throw new InvalidOperationException("Back must clear the canceled definition's status before another query can start.");
+        }
+        finally { queryGate.Release(); }
+        if (!PressMouseBack(targetViewport) ||
+            !ReferenceEquals(tabs.SelectedItem, appTab) || appView.CSharpOffset != appText.IndexOf("Value()", StringComparison.Ordinal))
+            throw new InvalidOperationException("Mouse Back must return to the C# call site from a cross-file definition.");
         var references = (MenuItem)window.FindName("FindCSharpReferencesItem");
         references.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, references));
         var locations = (ListBox)window.FindName("CSharpResultsList");
@@ -3352,6 +3401,10 @@ internal static class DocumentViews
             break;
         }
         WaitFor(window, () => VisibleText(tabs) == targetText);
+        var reference = locations.SelectedItem;
+        if (!PressMouseBack(((FileDocumentView)tabs.SelectedContent).Viewport) || !ReferenceEquals(tabs.SelectedItem, window.FindName("CSharpResultsTab")) ||
+            reference is null || !ReferenceEquals(locations.SelectedItem, reference))
+            throw new InvalidOperationException("Mouse Back must return to the selected Find All References result.");
         ToggleProvider(folderApproval).Toggle();
         WaitFor(window, () => !unload.IsEnabled && locations.Items.Count == 0);
         if (!tabs.Items.Contains(appTab)) throw new InvalidOperationException("Revoking C#/.NET must leave source tabs open.");

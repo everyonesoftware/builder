@@ -15,6 +15,7 @@ public partial class MainWindow
     private sealed record CSharpProjectLocation(string Path, int Line, int Column, string Label);
     private CancellationTokenSource? csharpProjectLoad;
     private CancellationTokenSource? csharpQuery;
+    private FileDocumentView? csharpQueryView;
     private string? csharpProjectPath;
 
     private sealed record SourceLocationItem(CSharpProjectLocation Location)
@@ -78,7 +79,7 @@ public partial class MainWindow
     {
         if (csharpProjectLoad is not null || CSharpFolderFor(path) is not { } root || !CSharpProjectAllowed(root) ||
             string.Equals(csharpProjectPath, path, StringComparison.Ordinal)) return;
-        StopRequest(ref csharpQuery);
+        EndCSharpQuery();
         var token = ReplaceRequest(ref csharpProjectLoad);
         RefreshCSharpProjectCommands();
         if (explicitLoad)
@@ -117,7 +118,7 @@ public partial class MainWindow
         var old = csharpServer;
         csharpServer = null;
         StopRequest(ref csharpProjectLoad);
-        StopRequest(ref csharpQuery);
+        EndCSharpQuery();
         csharpProjectPath = null;
         csharpAutomaticProjectAttempted = false;
         old?.Dispose();
@@ -166,6 +167,14 @@ public partial class MainWindow
     private async void ShowCSharpInfo(object sender, RoutedEventArgs e) => await QueryCSharpAsync(CSharpProjectAction.Info);
     private async void ShowCSharpDiagnostics(object sender, RoutedEventArgs e) => await QueryCSharpAsync(CSharpProjectAction.Diagnostics);
 
+    private void EndCSharpQuery()
+    {
+        var view = csharpQueryView;
+        csharpQueryView = null;
+        StopRequest(ref csharpQuery);
+        view?.SetCSharpProjectStatus(null);
+    }
+
     private async Task QueryCSharpAsync(CSharpProjectAction action, int? contextOffset = null)
     {
         if (!CanQueryCSharp() || DocumentTabs.SelectedItem is not TabItem { Tag: string path, Content: FileDocumentView { Document: { } document } view }) return;
@@ -180,6 +189,7 @@ public partial class MainWindow
         if (CSharpServerFor(path) is not { } server) return;
         if (csharpQuery is not null) return;
         var token = ReplaceRequest(ref csharpQuery);
+        csharpQueryView = view;
         view.SetCSharpProjectStatus($"{title}…");
         try
         {
@@ -206,12 +216,7 @@ public partial class MainWindow
         }
         finally
         {
-            if (!token.IsCancellationRequested || csharpQuery is null)
-                view.SetCSharpProjectStatus(null);
-            if (!token.IsCancellationRequested)
-            {
-                StopRequest(ref csharpQuery);
-            }
+            if (!token.IsCancellationRequested) EndCSharpQuery();
         }
     }
 

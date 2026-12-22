@@ -36,6 +36,22 @@ public sealed partial class TextViewport
     internal Func<IndentationContext, string?>? SuggestIndentation { get; set; }
     internal int CaretOffset => selection.Caret;
     internal void PlaceCaret(int offset) => MoveCaret(offset, extend: false);
+
+    internal readonly record struct NavigationPosition(int Anchor, int Caret, double Horizontal, double Vertical);
+
+    internal NavigationPosition? CaptureNavigationPosition() => document is null ? null :
+        new(selection.Anchor, selection.Caret, HorizontalOffset, VerticalOffset);
+
+    internal void RestoreNavigationPosition(NavigationPosition position)
+    {
+        ClearHovers();
+        preferredColumn = null;
+        revealAfterMeasure = false;
+        SetSelection(new(NormalizeCaret(position.Anchor), NormalizeCaret(position.Caret)), reveal: false);
+        SetVerticalOffset(position.Vertical);
+        SetHorizontalOffset(position.Horizontal);
+    }
+
     internal void SelectSearchMatch(int start, int length)
     {
         preferredColumn = null;

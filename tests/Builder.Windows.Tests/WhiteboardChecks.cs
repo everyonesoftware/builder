@@ -574,15 +574,22 @@ internal static class WhiteboardChecks
                     Click("Return to the previous view");
                     Click("Entry.cs, File");
                     Click("Open Entry.cs");
+                    Click("Zoom in");
+                    var sourceOriginCamera = Camera();
                     Click("Open source: Entry.cs");
                     PumpUntil(() => ReferenceEquals(tabs.SelectedItem, entryTab), "Open source reuses the source document tab");
                     tabs.UpdateLayout();
                     Require(!Descendants(tabs).Contains(board.TabActions), "the Whiteboard toolbar does not appear on a source tab");
                     Require(sourceView.Viewport.RequestHover is null && !((MenuItem)window.FindName("GoToCSharpDefinitionItem")).IsEnabled,
                         "a Whiteboard source jump does not activate C# in an unapproved workspace");
-                    item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
-                    Require(ReferenceEquals(board, ((TabItem)tabs.SelectedItem).Content), "reopening reuses the board");
+                    var sameFolder = window.OpenStartupPath(workspace.FullName);
+                    PumpUntil(() => sameFolder.IsCompleted, "reopening the same workspace from source completes");
+                    sameFolder.GetAwaiter().GetResult();
+                    LayoutShell(1050);
+                    Require(PressMouseButton(sourceView.Viewport, MouseButton.XButton1), "mouse Back returns from source to Whiteboard");
+                    Require(ReferenceEquals(board, ((TabItem)tabs.SelectedItem).Content), "Back reuses the board");
                     tabs.UpdateLayout();
+                    Require(board.Scope == entryType.Parent && Camera() == sourceOriginCamera, "Back restores the exact board scope and camera");
                     Require(Descendants(tabs).Contains(board.TabActions), "returning to the Whiteboard restores its toolbar");
                     Click("Return to the previous view");
                     Require(board.Scope == app.Id, "Up restores the parent scene");

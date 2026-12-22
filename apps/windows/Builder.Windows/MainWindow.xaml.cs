@@ -43,6 +43,7 @@ public partial class MainWindow : Window
     {
         this.readDocumentAsync = readDocumentAsync ?? ((path, token) => Task.Run(() => TextDocument.Open(path, token), token));
         InitializeComponent();
+        PreviewMouseDown += NavigateBackOnMouseDown;
         OpenFileItem.CommandTarget = OpenFolderItem.CommandTarget = this;
         InitializeMarkdown();
         InitializePowerShell();
@@ -156,6 +157,7 @@ public partial class MainWindow : Window
     {
         var index = DocumentTabs.Items.IndexOf(tab);
         if (index < 0) return;
+        navigationBack.RemoveAll(stop => stop.Tab == tab);
 
         if (tab.Tag is string path)
         {
@@ -307,10 +309,12 @@ public partial class MainWindow : Window
     }
 
     private async Task OpenFileAsync(string path, bool restoring = false, MsBuildPropertySource? definition = null,
-        string? msBuildProject = null, int? sourceLine = null, int? sourceColumn = null, TextDocument? verifiedSearchDocument = null)
+        string? msBuildProject = null, int? sourceLine = null, int? sourceColumn = null, TextDocument? verifiedSearchDocument = null,
+        bool fromSearch = false)
     {
         path = NormalizeFilePath(path);
         var isSourceLink = definition is not null || sourceLine is not null;
+        if (isSourceLink || fromSearch) RememberNavigationOrigin();
         if (fileTabs.TryGetValue(path, out var existing))
         {
             if (existing.Content is FileDocumentView destination)
