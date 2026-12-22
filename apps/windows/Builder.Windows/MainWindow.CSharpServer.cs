@@ -114,9 +114,10 @@ public partial class MainWindow
     private void TryLoadDefaultCSharpProject(CSharpLanguageServer server)
     {
         if (!csharpAutomaticProjectAttempted && csharpProjectLoad is null && csharpProjectPath is null &&
-            appliedWorkspaceExtensionFolder is { } folder && PickDefaultCSharpProject(folder) is { } entry)
+            appliedWorkspaceExtensionFolder is { } folder && (csharpSelectedProject ?? PickDefaultCSharpProject(folder)) is { } entry)
         {
             csharpAutomaticProjectAttempted = true;
+            csharpSelectedProject = entry;
             _ = LoadRoslynProjectAsync(server, entry, explicitLoad: false);
         }
     }
@@ -141,7 +142,7 @@ public partial class MainWindow
         try { await server.RunApprovedSessionAsync(); }
         catch (Exception error) when (GoError(error)) { System.Diagnostics.Debug.WriteLine(error); }
         if (!ReferenceEquals(csharpServer, server)) return;
-        ReleaseCSharpProject();
+        ReleaseCSharpProject(preserveSelection: true);
         if (grant.WarmupRejected)
         {
             csharpServerProblem = null;

@@ -3322,6 +3322,17 @@ internal static class DocumentViews
         File.WriteAllText(Path.Combine(fixtureRoot, "Directory.Build.props"), "<Project />");
         File.WriteAllText(Path.Combine(fixtureRoot, "Directory.Build.targets"), "<Project />");
         var (_, appPath, targetPath) = CSharpProjectChecks.CreateFixture(fixtureRoot);
+        var late = Directory.CreateDirectory(Path.Combine(fixtureRoot, "Late")).FullName;
+        var lateProject = Path.Combine(late, "Late.csproj");
+        var latePath = Path.Combine(late, "Added.cs");
+        Directory.CreateDirectory(Path.Combine(late, "TestResults"));
+        var movingDirectory = Directory.CreateDirectory(Path.Combine(late, "MovedCode")).FullName;
+        var outsideProject = Directory.CreateDirectory(Path.Combine(root, "OutsideCSharpWorkspace")).FullName;
+        File.WriteAllText(Path.Combine(movingDirectory, "MovedHelper.cs"), "public class MovedHelper { public static int Number => 1; }");
+        File.WriteAllText(lateProject, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+        const string lateText = "public class Added { static int Value() => 1; static int Call() => Value(); }";
+        File.WriteAllText(latePath, lateText);
+        CSharpProjectChecks.RestoreAsync(late, lateProject).GetAwaiter().GetResult();
         var oldApproval = Directory.CreateDirectory(Path.Combine(root, "installed-roslyn", "workspace-extension-approvals"));
         var identity = MsBuildLocalFile.DirectoryIdentity(fixtureRoot) ?? throw new InvalidOperationException("Fixture identity missing.");
         File.WriteAllText(Path.Combine(oldApproval.FullName, $"{identity.Volume:x16}-{identity.High:x16}-{identity.Low:x16}.CSharp"), fixtureRoot);
@@ -3440,6 +3451,19 @@ internal static class DocumentViews
         WaitFor(window, () => heading.Text == "Find All References" && tabs.SelectedItem == window.FindName("CSharpResultsTab"), timeoutMs: 30_000);
         if (locations.Items.Count != 2)
             throw new InvalidOperationException($"Find All References should list both exact references: {message.Text}");
+        var beforeRename = typeof(MainWindow).GetField("csharpServer", privateFields)!.GetValue(window);
+        var note = Path.Combine(late, "README.md");
+        var renamedNote = Path.Combine(late, "Renamed.md");
+        var explorerFolder = (ExplorerFolder)typeof(MainWindow).GetField("workspaceFolder", privateFields)!.GetValue(window)!;
+        var lateNode = explorerFolder.Children.Single(node => node.Entry?.Path == late);
+        explorerFolder.Expand(lateNode);
+        File.WriteAllText(note, "Not a C# project input");
+        File.Move(note, renamedNote);
+        WaitFor(window, () => lateNode.Children.Any(node => node.Entry?.Path == renamedNote));
+        var debounce = Task.Delay(800);
+        WaitFor(window, () => debounce.IsCompleted);
+        if (!ReferenceEquals(beforeRename, typeof(MainWindow).GetField("csharpServer", privateFields)!.GetValue(window)) || locations.Items.Count != 2)
+            throw new InvalidOperationException("Renaming an unrelated file must not restart Roslyn or erase references.");
         foreach (var hit in locations.Items)
         {
             if (hit!.GetType().GetProperty("DisplayPath")?.GetValue(hit) is not string hitPath ||
@@ -3454,6 +3478,94 @@ internal static class DocumentViews
         if (!PressMouseBack(((FileDocumentView)tabs.SelectedContent).Viewport) || !ReferenceEquals(tabs.SelectedItem, window.FindName("CSharpResultsTab")) ||
             reference is null || !ReferenceEquals(locations.SelectedItem, reference))
             throw new InvalidOperationException("Mouse Back must return to the selected Find All References result.");
+        // Roslyn currently sees this source as a loose file, not as part of the solution.
+        var lateOpen = window.OpenStartupPath(latePath);
+        WaitFor(window, () => lateOpen.IsCompleted);
+        lateOpen.GetAwaiter().GetResult();
+        var lateTab = (TabItem)tabs.SelectedItem;
+        var lateView = (FileDocumentView)lateTab.Content;
+        var lateViewport = lateView.Viewport;
+        lateViewport.PlaceCaret(lateText.LastIndexOf("Value()", StringComparison.Ordinal));
+        go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
+        WaitFor(window, () => pendingQuery.GetValue(window) is null &&
+            lateViewport.CaretOffset == lateText.IndexOf("Value()", StringComparison.Ordinal), timeoutMs: 30_000);
+        WaitFor(window, () => lateViewport.RequestHover is not null);
+        var highlights = typeof(TextViewport).GetField("highlights", privateFields)!;
+        if (((HighlightSpan[])highlights.GetValue(lateViewport)!).Length != 0)
+            throw new InvalidOperationException("The newly added source must reproduce definition navigation without syntax highlighting.");
+        var entry = Path.Combine(fixtureRoot, "Fixture.slnx");
+        var alternative = Path.Combine(fixtureRoot, "Alternative.slnx");
+        File.WriteAllText(alternative, File.ReadAllText(entry));
+        File.WriteAllText(entry, File.ReadAllText(entry).Replace("</Solution>",
+            "<Project Path=\"Late/Late.csproj\" /></Solution>", StringComparison.Ordinal));
+        var refreshTimer = (DispatcherTimer)typeof(MainWindow).GetField("csharpProjectRefresh", privateFields)!.GetValue(window)!;
+        using (File.Open(entry, FileMode.Open, FileAccess.Read, FileShare.None))
+            WaitFor(window, () => refreshTimer.IsEnabled && refreshTimer.Interval >= TimeSpan.FromSeconds(4) &&
+                message.Text.StartsWith("Couldn’t reload", StringComparison.Ordinal), timeoutMs: 20_000);
+        lateViewport.PlaceCaret(0);
+        lateViewport.SetVerticalOffset(0);
+        TextElement.SetForeground(lateViewport, Brushes.Black);
+        WaitFor(window, () => ((HighlightSpan[])highlights.GetValue(lateViewport)!).Length > 0 &&
+            (SystemParameters.HighContrast || PaintsColor(lateViewport)), timeoutMs: 30_000);
+        if (tabs.SelectedItem != lateTab || !message.Text.StartsWith("Loaded Fixture.slnx", StringComparison.Ordinal))
+            throw new InvalidOperationException("Automatic solution reload must leave the file tab selected.");
+
+        var freshPath = Path.Combine(late, "TestResults", "Fresh.cs");
+        const string freshText = "public class Fresh { static int Value() => Missing; static int Call() => Value();\n    static int Other() => MovedHelper.Number; }";
+        File.WriteAllText(freshPath, freshText);
+        var freshOpen = window.OpenStartupPath(freshPath);
+        WaitFor(window, () => freshOpen.IsCompleted);
+        freshOpen.GetAwaiter().GetResult();
+        var freshTab = (TabItem)tabs.SelectedItem;
+        var freshViewport = ((FileDocumentView)freshTab.Content).Viewport;
+        TextElement.SetForeground(freshViewport, Brushes.Black);
+        WaitFor(window, () => ((HighlightSpan[])highlights.GetValue(freshViewport)!).Length > 0 &&
+            Enumerable.Range(45, 560).Any(x => freshViewport.WarningAt(new Point(x, 12))?.Contains("Missing", StringComparison.Ordinal) == true) &&
+            (SystemParameters.HighContrast || PaintsColor(freshViewport)), timeoutMs: 30_000);
+        if (tabs.SelectedItem != freshTab) throw new InvalidOperationException("Creating a source file must not take focus away from it.");
+        var freshCall = freshText.LastIndexOf("Value()", StringComparison.Ordinal);
+        var freshDefinition = freshText.IndexOf("Value()", StringComparison.Ordinal);
+        var freshHover = freshViewport.RequestHover!(freshCall, default);
+        WaitFor(window, () => freshHover.IsCompleted, timeoutMs: 15_000);
+        if (freshHover.GetAwaiter().GetResult()?.Documentation.Signature?.Contains("Value", StringComparison.Ordinal) != true)
+            throw new InvalidOperationException("Automatically indexed C# source must also have symbol hover.");
+        freshViewport.PlaceCaret(freshCall);
+        go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
+        WaitFor(window, () => pendingQuery.GetValue(window) is null && freshViewport.CaretOffset == freshDefinition, timeoutMs: 30_000);
+        if (!ReferenceEquals(locations.SelectedItem, reference) || locations.Items.Count != 2)
+            throw new InvalidOperationException("Refreshing the project must retain the reference results and selection.");
+        bool MissingMovedHelper() => Enumerable.Range(45, 500).Any(x =>
+            freshViewport.WarningAt(new Point(x, 34))?.Contains("MovedHelper", StringComparison.Ordinal) == true);
+        if (MissingMovedHelper()) throw new InvalidOperationException("Roslyn must resolve the included helper before it is moved.");
+        Directory.Move(movingDirectory, Path.Combine(outsideProject, "MovedCode"));
+        WaitFor(window, MissingMovedHelper, timeoutMs: 30_000);
+
+        // A picker can be open while a background refresh starts. The eventual choice must win.
+        var heldRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var originalReload = default(CancellationToken);
+        window.BeforeCSharpProjectLoad = (path, token) =>
+        {
+            if (path != entry) return Task.CompletedTask;
+            originalReload = token;
+            return heldRefresh.Task.WaitAsync(token);
+        };
+        try
+        {
+            File.AppendAllText(entry, Environment.NewLine);
+            WaitFor(window, () => originalReload.CanBeCanceled);
+            var loadChoice = window.LoadTrustedCSharpProjectAsync(alternative);
+            WaitFor(window, () => loadChoice.IsCompleted && message.Text.StartsWith("Loaded Alternative.slnx", StringComparison.Ordinal), timeoutMs: 60_000);
+            loadChoice.GetAwaiter().GetResult();
+            if (!originalReload.IsCancellationRequested)
+                throw new InvalidOperationException("Explicit project selection must cancel an in-flight automatic refresh.");
+        }
+        finally
+        {
+            window.BeforeCSharpProjectLoad = null;
+            heldRefresh.TrySetResult();
+        }
+        Console.WriteLine("PASS new C# project membership and files receive colors and diagnostics without manual reload");
+        File.Delete(alternative);
         ToggleProvider(folderApproval).Toggle();
         WaitFor(window, () => !unload.IsEnabled && locations.Items.Count == 0);
         if (!tabs.Items.Contains(appTab)) throw new InvalidOperationException("Revoking C#/.NET must leave source tabs open.");

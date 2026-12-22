@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using Builder.Windows.Extensions;
 using Microsoft.Win32;
 
@@ -11,12 +12,18 @@ namespace Builder.Windows;
 public partial class MainWindow
 {
     private enum CSharpProjectAction { Definition, References, Info, Diagnostics }
+    private enum CSharpProjectLoadResult { Loaded, Failed, Locked }
     private sealed record CSharpProjectResult(string? Message, CSharpProjectLocation[] Locations);
     private sealed record CSharpProjectLocation(string Path, int Line, int Column, string Label);
     private CancellationTokenSource? csharpProjectLoad;
     private CancellationTokenSource? csharpQuery;
     private FileDocumentView? csharpQueryView;
     private string? csharpProjectPath;
+    private string? csharpSelectedProject;
+    private int csharpSelectionRevision, csharpRefreshRetries;
+    private static readonly TimeSpan CSharpRefreshDelay = TimeSpan.FromMilliseconds(500);
+    private readonly DispatcherTimer csharpProjectRefresh = new(DispatcherPriority.Background) { Interval = CSharpRefreshDelay };
+    internal Func<string, CancellationToken, Task>? BeforeCSharpProjectLoad { get; set; }
 
     private sealed record SourceLocationItem(CSharpProjectLocation Location)
     {
@@ -26,6 +33,7 @@ public partial class MainWindow
 
     private void InitializeCSharpProjectCommands()
     {
+        csharpProjectRefresh.Tick += RefreshCSharpProjectOnTick;
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key != Key.F12 || Keyboard.Modifiers is not (ModifierKeys.None or ModifierKeys.Shift) ||
@@ -70,15 +78,58 @@ public partial class MainWindow
             return;
         }
         csharpManuallyUnloaded = false;
-        if (csharpProjectPath is { } loaded && !string.Equals(loaded, path, StringComparison.Ordinal)) ReleaseCSharpProject();
-        RestoreCSharpFolder(documentDemand: true, retry: true, autoProject: false);
-        if (csharpServer is { } server) await LoadRoslynProjectAsync(server, path, explicitLoad: true);
+        csharpSelectionRevision++;
+        csharpSelectedProject = path;
+        await StartCSharpProjectLoadAsync(path, explicitLoad: true);
     }
 
-    private async Task LoadRoslynProjectAsync(CSharpLanguageServer server, string path, bool explicitLoad)
+    private Task<CSharpProjectLoadResult> StartCSharpProjectLoadAsync(string path, bool explicitLoad)
+    {
+        // A picker choice wins over a refresh that may have started behind the dialog.
+        // Choosing the same entry intentionally reloads its on-disk project membership.
+        if (explicitLoad) csharpProjectRefresh.Stop();
+        if (csharpProjectPath is not null || csharpProjectLoad is not null) ReleaseCSharpProject(preserveSelection: true);
+        RestoreCSharpFolder(documentDemand: true, retry: true, autoProject: false);
+        return csharpServer is { } server ? LoadRoslynProjectAsync(server, path, explicitLoad, refreshing: !explicitLoad) : Task.FromResult(CSharpProjectLoadResult.Failed);
+    }
+
+    private void QueueCSharpProjectRefresh()
+    {
+        if ((csharpServer is null && csharpSelectedProject is null) || csharpManuallyUnloaded) return;
+        csharpRefreshRetries = 2;
+        csharpProjectRefresh.Stop();
+        csharpProjectRefresh.Interval = CSharpRefreshDelay;
+        csharpProjectRefresh.Start();
+    }
+
+    private async void RefreshCSharpProjectOnTick(object? sender, EventArgs e)
+    {
+        csharpProjectRefresh.Stop();
+        if (csharpManuallyUnloaded || !csharpEnabled) return;
+        if (csharpProjectLoad is not null)
+        {
+            csharpProjectRefresh.Start();
+            return;
+        }
+        if (csharpSelectedProject is not { } path)
+        {
+            if (csharpServer is { } server) TryLoadDefaultCSharpProject(server);
+            return;
+        }
+        if (CSharpFolderFor(path) is not { } root || !CSharpProjectAllowed(root)) return;
+        var revision = csharpSelectionRevision;
+        var result = await StartCSharpProjectLoadAsync(path, explicitLoad: false);
+        if (result == CSharpProjectLoadResult.Loaded || revision != csharpSelectionRevision || csharpProjectRefresh.IsEnabled) return;
+        if (result != CSharpProjectLoadResult.Locked && csharpRefreshRetries-- <= 0) return;
+        // Closing a read-only handle does not have to produce another watcher notification.
+        csharpProjectRefresh.Interval = TimeSpan.FromMilliseconds(Math.Min(8000, csharpProjectRefresh.Interval.TotalMilliseconds * 2));
+        csharpProjectRefresh.Start();
+    }
+
+    private async Task<CSharpProjectLoadResult> LoadRoslynProjectAsync(CSharpLanguageServer server, string path, bool explicitLoad, bool refreshing = false)
     {
         if (csharpProjectLoad is not null || CSharpFolderFor(path) is not { } root || !CSharpProjectAllowed(root) ||
-            string.Equals(csharpProjectPath, path, StringComparison.Ordinal)) return;
+            string.Equals(csharpProjectPath, path, StringComparison.Ordinal)) return CSharpProjectLoadResult.Failed;
         EndCSharpQuery();
         var token = ReplaceRequest(ref csharpProjectLoad);
         RefreshCSharpProjectCommands();
@@ -89,17 +140,26 @@ public partial class MainWindow
         }
         try
         {
+            if (BeforeCSharpProjectLoad is { } beforeLoad) await beforeLoad(path, token);
             await server.OpenProjectAsync(path, token);
-            if (token.IsCancellationRequested || !ReferenceEquals(server, csharpServer)) return;
+            if (token.IsCancellationRequested || !ReferenceEquals(server, csharpServer)) return CSharpProjectLoadResult.Failed;
             csharpProjectPath = path;
-            ShowCSharpResult("C# Project", $"Loaded {Path.GetFileName(path)}. Open a source file and press F12 on a symbol.", []);
+            var message = $"Loaded {Path.GetFileName(path)}. Open a source file and press F12 on a symbol.";
+            if (refreshing && CSharpResultsList.Items.Count > 0) CSharpResultsMessage.Text = message;
+            else ShowCSharpResult("C# Project", message, []);
             RefreshCSharpServerDocuments(preserveAnnotations: true);
+            return CSharpProjectLoadResult.Loaded;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
         {
             Debug.WriteLine(error);
-            if (!token.IsCancellationRequested) ShowCSharpResult("Couldn’t load C# project", error.Message, []);
+            if (!token.IsCancellationRequested)
+            {
+                if (refreshing && CSharpResultsList.Items.Count > 0) CSharpResultsMessage.Text = "Couldn’t reload C# project: " + error.Message;
+                else ShowCSharpResult("Couldn’t load C# project", error.Message, []);
+                if (error is MsBuildLocalFile.SharingViolationException) return CSharpProjectLoadResult.Locked;
+            }
         }
         finally
         {
@@ -109,17 +169,24 @@ public partial class MainWindow
                 RefreshCSharpProjectCommands();
             }
         }
+        return CSharpProjectLoadResult.Failed;
     }
 
-    private void ReleaseCSharpProject()
+    private void ReleaseCSharpProject(bool preserveSelection = false)
     {
         lock (goLaunchPolicyLock) csharpGrant = null;
         csharpIdle.Stop();
+        csharpProjectRefresh.Stop();
         var old = csharpServer;
         csharpServer = null;
         StopRequest(ref csharpProjectLoad);
         EndCSharpQuery();
         csharpProjectPath = null;
+        if (!preserveSelection)
+        {
+            csharpSelectedProject = null;
+            csharpSelectionRevision++;
+        }
         csharpAutomaticProjectAttempted = false;
         old?.Dispose();
         RefreshCSharpProjectCommands();

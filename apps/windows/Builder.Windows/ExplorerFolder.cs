@@ -5,6 +5,9 @@ using Builder.Core;
 
 namespace Builder.Windows;
 
+[Flags]
+internal enum WorkspaceChanges { Extensions = 1, Whiteboard = 2, CSharpProject = 4, All = Extensions | Whiteboard | CSharpProject }
+
 internal sealed class ExplorerFolder : IDisposable
 {
     private sealed record Branch(string Path, ObservableCollection<ExplorerNode> Children);
@@ -21,22 +24,22 @@ internal sealed class ExplorerFolder : IDisposable
     private readonly Dispatcher dispatcher;
     private readonly DispatcherTimer timer;
     private readonly Action<Action> applyChanges;
-    private readonly Action<ExplorerFolder, bool, bool> onInventoryChanged;
+    private readonly Action<ExplorerFolder, WorkspaceChanges> onInventoryChanged;
     private readonly CancellationTokenSource lifetime = new();
     private readonly object batchLock = new();
     private readonly Dictionary<string, Branch> branches = new(StringComparer.Ordinal);
     private readonly HashSet<Branch> needsRead = [];
     private readonly HashSet<Branch> failed = [];
     private FileSystemWatcher? watcher;
+    private FileSystemWatcher? directoryWatcher;
     private FileSystemWatcher? parentWatcher;
     private HashSet<string> changedPaths = new(StringComparer.Ordinal);
     private int pending;
-    private bool inventoryChanged;
-    private bool whiteboardChanged;
+    private WorkspaceChanges workspaceChanges;
     private bool reading;
     private bool disposed;
 
-    public ExplorerFolder(string path, Dispatcher dispatcher, Action<Action> applyChanges, Action<ExplorerFolder, bool, bool> onInventoryChanged)
+    public ExplorerFolder(string path, Dispatcher dispatcher, Action<Action> applyChanges, Action<ExplorerFolder, WorkspaceChanges> onInventoryChanged)
     {
         root = new(path, [ExplorerNode.Note("Loading…")]);
         branches.Add(path, root);
@@ -69,25 +72,26 @@ internal sealed class ExplorerFolder : IDisposable
         ScheduleNext();
     }
 
-    private FileSystemWatcher? StartWatch(string directory, string? rootName)
+    private FileSystemWatcher? StartWatch(string directory, string? rootName, bool directories)
     {
         FileSystemWatcher? watch = null;
         try
         {
-            // One subtree watch avoids holding handles to expanded directories, which can prevent moves on Windows.
+            // Both subtree subscriptions use the workspace root, never handles to expanded directories.
+            // Split names by kind so a vanished directory can still be distinguished from a vanished file.
             watch = new FileSystemWatcher(directory)
             {
                 IncludeSubdirectories = rootName is null,
-                NotifyFilter = rootName is null
-                    ? NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.Attributes | NotifyFilters.LastWrite
+                NotifyFilter = rootName is null && !directories
+                    ? NotifyFilters.FileName | NotifyFilters.Attributes | NotifyFilters.LastWrite
                     : NotifyFilters.DirectoryName
             };
             if (rootName is null)
             {
-                watch.Created += OnChange;
-                watch.Deleted += OnChange;
-                watch.Renamed += OnChange;
-                watch.Changed += OnChange;
+                watch.Created += (_, e) => OnChange(e, directories);
+                watch.Deleted += (_, e) => OnChange(e, directories);
+                watch.Renamed += (_, e) => OnChange(e, directories);
+                if (!directories) watch.Changed += (_, e) => OnChange(e, directories: false);
                 watch.Error += (_, e) => QueueRefresh(e.GetException() is InternalBufferOverflowException ? ScanAll : RestartContentsWatch);
             }
             else
@@ -109,15 +113,40 @@ internal sealed class ExplorerFolder : IDisposable
         }
     }
 
-    private void OnChange(object sender, FileSystemEventArgs e)
+    private void OnChange(FileSystemEventArgs e, bool directories)
     {
         var oldPath = (e as RenamedEventArgs)?.OldFullPath;
         var structural = e.ChangeType != WatcherChangeTypes.Changed;
-        var inventory = structural &&
-            (AffectsInventory(e.FullPath) || (oldPath is not null && AffectsInventory(oldPath)));
-        var whiteboard = WhiteboardIndex.AffectsMap(Path.GetRelativePath(root.Path, e.FullPath), structural) ||
-            (oldPath is not null && WhiteboardIndex.AffectsMap(Path.GetRelativePath(root.Path, oldPath), structural));
-        QueueRefresh(0, e.FullPath, oldPath, inventory, whiteboard);
+        var changes = Classify(e.FullPath, structural, directories);
+        if (oldPath is not null) changes |= Classify(oldPath, structural, directories);
+        QueueRefresh(0, e.FullPath, oldPath, changes);
+    }
+
+    private WorkspaceChanges Classify(string path, bool structural, bool directoryChange)
+    {
+        var relative = Path.GetRelativePath(root.Path, path);
+        var changes = WhiteboardIndex.AffectsMap(relative, structural) ? WorkspaceChanges.Whiteboard : 0;
+        if (structural && AffectsInventory(path)) changes |= WorkspaceChanges.Extensions;
+        if (AffectsCSharpProject(relative, structural, directoryChange)) changes |= WorkspaceChanges.CSharpProject;
+        return changes;
+    }
+
+    private static bool AffectsCSharpProject(string relative, bool structural, bool directoryChange)
+    {
+        var parts = relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (parts.Any(part => part.ToLowerInvariant() is ".git" or ".vs")) return false;
+        var extension = Path.GetExtension(parts[^1]).ToLowerInvariant();
+        // Filter common SDK output, not user folders that can contain included source such as TestResults.
+        var name = parts[^1].ToLowerInvariant();
+        var sdkOutput = parts.Any(part => part.Equals("obj", StringComparison.OrdinalIgnoreCase) || part.Equals("bin", StringComparison.OrdinalIgnoreCase));
+        if (name.EndsWith("_wpftmp.csproj", StringComparison.Ordinal) || sdkOutput &&
+            (name.EndsWith(".g.cs", StringComparison.Ordinal) || name.EndsWith(".g.i.cs", StringComparison.Ordinal) ||
+                name.EndsWith(".assemblyinfo.cs", StringComparison.Ordinal) || name.EndsWith(".assemblyattributes.cs", StringComparison.Ordinal) ||
+                name.EndsWith(".nuget.g.props", StringComparison.Ordinal) || name.EndsWith(".nuget.g.targets", StringComparison.Ordinal))) return false;
+        // A newly visible or renamed directory can contain source without per-file notifications.
+        // Don't guess that a vanished note or other unrelated file was a directory.
+        return (directoryChange && !sdkOutput) || (structural && extension == ".cs") || extension is
+            ".csproj" or ".sln" or ".slnx" or ".props" or ".targets" or ".projitems" or ".shproj";
     }
 
     private bool AffectsInventory(string path)
@@ -131,18 +160,15 @@ internal sealed class ExplorerFolder : IDisposable
 
     private void OnRootChange(object sender, FileSystemEventArgs e) => QueueRefresh(RestartContentsWatch);
 
-    private void QueueRefresh(int change, string? path = null, string? oldPath = null, bool inventory = false, bool whiteboard = false)
+    private void QueueRefresh(int change, string? path = null, string? oldPath = null, WorkspaceChanges changes = 0)
     {
         Interlocked.Increment(ref searchRevision);
         bool schedule;
         lock (batchLock)
         {
-            whiteboardChanged |= whiteboard || change != 0;
-            if (inventory || change != 0)
-            {
-                inventoryChanged = true;
-                Interlocked.Increment(ref inventoryRevision);
-            }
+            if (change != 0) changes = WorkspaceChanges.All;
+            workspaceChanges |= changes;
+            if ((changes & WorkspaceChanges.Extensions) != 0) Interlocked.Increment(ref inventoryRevision);
             schedule = pending == 0 && changedPaths.Count == 0;
             pending |= change;
             if (pending == 0)
@@ -169,28 +195,26 @@ internal sealed class ExplorerFolder : IDisposable
         timer.Start();
     }
 
-    internal bool WatchersReady => watcher is not null && (parentPath is null || parentWatcher is not null);
+    internal bool WatchersReady => watcher is not null && directoryWatcher is not null && (parentPath is null || parentWatcher is not null);
 
     private async void RefreshOnTick(object? sender, EventArgs e)
     {
         timer.Stop();
         int change;
-        bool updateInventory, updateWhiteboard;
+        WorkspaceChanges changes;
         HashSet<string> paths;
         lock (batchLock)
         {
             change = pending;
-            updateInventory = inventoryChanged;
-            updateWhiteboard = whiteboardChanged;
+            changes = workspaceChanges;
             paths = changedPaths;
             pending = 0;
-            inventoryChanged = false;
-            whiteboardChanged = false;
+            workspaceChanges = 0;
             changedPaths = new(StringComparer.Ordinal);
         }
         if ((change & RestartParentWatch) != 0) StopWatch(ref parentWatcher);
         if ((change & (RestartContentsWatch | RestartParentWatch)) != 0 || (parentPath is not null && parentWatcher is null))
-            StopWatch(ref watcher);
+            StopContentsWatches();
 
         var targets = new HashSet<Branch>(needsRead);
         targets.UnionWith(failed);
@@ -208,12 +232,12 @@ internal sealed class ExplorerFolder : IDisposable
                         targets.Add(branch);
         }
         var recoveringWatch = !WatchersReady;
-        if (updateInventory || updateWhiteboard) onInventoryChanged(this, updateInventory, updateWhiteboard);
+        if (changes != 0) onInventoryChanged(this, changes);
         await RefreshAsync(targets.OrderBy(branch => branch.Path.Length).ToArray());
         if (!disposed && recoveringWatch && WatchersReady)
         {
             Interlocked.Increment(ref inventoryRevision);
-            onInventoryChanged(this, true, true);
+            onInventoryChanged(this, WorkspaceChanges.All);
         }
     }
 
@@ -225,8 +249,9 @@ internal sealed class ExplorerFolder : IDisposable
         {
             // Install watches before the snapshot; events during the read are retained for the next batch.
             if (parentPath is not null && parentWatcher is null)
-                await StartWatchAsync(parentPath, Path.GetFileName(root.Path), token);
-            if (watcher is null) await StartWatchAsync(root.Path, null, token);
+                await StartWatchAsync(parentPath, Path.GetFileName(root.Path), directories: true, token);
+            if (watcher is null) await StartWatchAsync(root.Path, null, directories: false, token);
+            if (directoryWatcher is null) await StartWatchAsync(root.Path, null, directories: true, token);
             if (targets.Length == 0) return null;
             var snapshots = await Task.Run(() => Array.ConvertAll(targets, branch => Read(branch, token)), token);
             token.ThrowIfCancellationRequested();
@@ -251,7 +276,7 @@ internal sealed class ExplorerFolder : IDisposable
                         if (branch == root)
                         {
                             rootError = snapshot.Error;
-                            if (rootError is DirectoryNotFoundException) StopWatch(ref watcher);
+                            if (rootError is DirectoryNotFoundException) StopContentsWatches();
                         }
                     }
                 }
@@ -266,16 +291,17 @@ internal sealed class ExplorerFolder : IDisposable
         }
     }
 
-    private async Task StartWatchAsync(string directory, string? rootName, CancellationToken token)
+    private async Task StartWatchAsync(string directory, string? rootName, bool directories, CancellationToken token)
     {
-        var watch = await Task.Run(() => StartWatch(directory, rootName), token);
+        var watch = await Task.Run(() => StartWatch(directory, rootName, directories), token);
         if (token.IsCancellationRequested)
         {
             watch?.Dispose();
             token.ThrowIfCancellationRequested();
         }
-        if (rootName is null) watcher = watch;
-        else parentWatcher = watch;
+        if (rootName is not null) parentWatcher = watch;
+        else if (directories) directoryWatcher = watch;
+        else watcher = watch;
     }
 
     private static Snapshot Read(Branch branch, CancellationToken token)
@@ -333,6 +359,12 @@ internal sealed class ExplorerFolder : IDisposable
         watch = null;
     }
 
+    private void StopContentsWatches()
+    {
+        StopWatch(ref watcher);
+        StopWatch(ref directoryWatcher);
+    }
+
     public void Dispose()
     {
         if (disposed) return;
@@ -340,7 +372,7 @@ internal sealed class ExplorerFolder : IDisposable
         timer.Stop();
         lifetime.Cancel();
         lifetime.Dispose();
-        StopWatch(ref watcher);
+        StopContentsWatches();
         StopWatch(ref parentWatcher);
     }
 }

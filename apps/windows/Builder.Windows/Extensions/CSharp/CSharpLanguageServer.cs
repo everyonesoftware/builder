@@ -93,7 +93,7 @@ internal sealed class CSharpLanguageServer : IDisposable
             var parent = Path.GetDirectoryName(file)!;
             var parentId = MsBuildLocalFile.DirectoryIdentity(parent) ?? throw new IOException("The C# project directory is unavailable.");
             using var projectPins = MsBuildLocalFile.PinDirectoryPath(parent, parentId);
-            using var entry = MsBuildLocalFile.TryOpen(file, out _, ignoreCase: false, pin: true) ??
+            using var entry = MsBuildLocalFile.TryOpen(file, out _, ignoreCase: false, pin: true, reportSharingViolation: true) ??
                 throw new IOException("The C# project or solution is not a regular local file.");
             var uri = new Uri(file).AbsoluteUri;
             var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

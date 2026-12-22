@@ -23,9 +23,15 @@ internal static class CSharpProjectChecks
         var appFile = Path.Combine(consumer, "Usage.cs");
         File.WriteAllText(appFile, "namespace Fixture;\nclass Usage\n{\n\n    int Here() => Gadget.Value();\n}\n");
 
+        await RestoreAsync(root, appProject).ConfigureAwait(false);
+        return (appProject, appFile, libFile);
+    }
+
+    internal static async Task RestoreAsync(string root, string project)
+    {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var restore = new ProcessStartInfo("dotnet") { WorkingDirectory = root, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-        foreach (var arg in new[] { "restore", appProject, "-p:NuGetAudit=false", "--ignore-failed-sources" }) restore.ArgumentList.Add(arg);
+        foreach (var arg in new[] { "restore", project, "-p:NuGetAudit=false", "--ignore-failed-sources" }) restore.ArgumentList.Add(arg);
         using var process = Process.Start(restore) ?? throw new InvalidOperationException("Failed to start fixture restore.");
         var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
         var error = process.StandardError.ReadToEndAsync(timeout.Token);
@@ -33,6 +39,5 @@ internal static class CSharpProjectChecks
         finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
         if (process.ExitCode != 0)
             throw new InvalidOperationException($"C# project: fixture restore failed: {await output.ConfigureAwait(false)} {await error.ConfigureAwait(false)}");
-        return (appProject, appFile, libFile);
     }
 }
