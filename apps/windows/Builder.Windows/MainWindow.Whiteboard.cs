@@ -80,6 +80,6 @@ public partial class MainWindow
     private void RefreshWhiteboardScope()
     {
         if (ActiveWhiteboard?.SetFolder(workspacePath, whiteboardFolderIdentity) == true)
-            navigationBack.RemoveAll(stop => stop.Tab.Content is ProjectWhiteboardView);
+            RemoveNavigationStops(stop => stop.Tab.Content is ProjectWhiteboardView);
     }
 }

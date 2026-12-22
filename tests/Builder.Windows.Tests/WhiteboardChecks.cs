@@ -591,6 +591,9 @@ internal static class WhiteboardChecks
                     tabs.UpdateLayout();
                     Require(board.Scope == entryType.Parent && Camera() == sourceOriginCamera, "Back restores the exact board scope and camera");
                     Require(Descendants(tabs).Contains(board.TabActions), "returning to the Whiteboard restores its toolbar");
+                    Require(PressMouseButton(Find("Zoom in"), MouseButton.XButton2) && ReferenceEquals(tabs.SelectedItem, entryTab),
+                        "mouse Forward over Whiteboard controls returns to the same source tab");
+                    item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
                     Click("Return to the previous view");
                     Require(board.Scope == app.Id, "Up restores the parent scene");
                     Require(Find("Entry.cs, File").IsEnabled && Find("Many.cs, File").IsEnabled,

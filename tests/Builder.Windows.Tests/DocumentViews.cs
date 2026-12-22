@@ -2628,12 +2628,21 @@ internal static class DocumentViews
             ?? throw new InvalidOperationException("Markdown returned no source analysis for the fixture.");
     }
 
-    private static bool PressMouseBack(UIElement target)
+    private static bool PressMouseBack(UIElement target) => PressMouseButton(target, MouseButton.XButton1);
+
+    private static bool PressMouseButton(UIElement target, MouseButton button)
     {
-        var press = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.XButton1)
+        var press = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, button)
             { RoutedEvent = Mouse.PreviewMouseDownEvent };
         target.RaiseEvent(press);
         return press.Handled;
+    }
+
+    private sealed class ShortcutKeyboard() : KeyboardDevice(InputManager.Current)
+    {
+        internal bool Shift { get; set; }
+        protected override KeyStates GetKeyStatesFromSystem(Key key) =>
+            key == Key.LeftAlt || (Shift && key == Key.LeftShift) ? KeyStates.Down : KeyStates.None;
     }
 
     private static void CheckPowerShell(MainWindow window, string root, string settings)
@@ -2662,11 +2671,36 @@ internal static class DocumentViews
         go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
         if (viewport.CaretOffset != source.IndexOf("Get-Trail", StringComparison.Ordinal))
             throw new InvalidOperationException("Go to Definition must jump to the same-file declaration irrespective of case.");
+        var definition = viewport.CaretOffset;
+        var keyboard = new ShortcutKeyboard();
+        using var inputSource = new HwndSource(new HwndSourceParameters("Navigation keyboard test"));
+        bool PressAlt(Key direction)
+        {
+            var key = new KeyEventArgs(keyboard, inputSource, Environment.TickCount, direction)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            typeof(KeyEventArgs).GetMethod("MarkSystem", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(key, null);
+            viewport.RaiseEvent(key);
+            return key.Handled;
+        }
+        keyboard.Shift = true;
+        if (PressAlt(Key.Left) || viewport.CaretOffset != definition)
+            throw new InvalidOperationException("Alt+Shift+Left must not trigger navigation history.");
+        keyboard.Shift = false;
+        if (!PressAlt(Key.Left) || viewport.CaretOffset != origin + 1)
+            throw new InvalidOperationException("Alt+Left must restore the call site.");
+        if (!PressAlt(Key.Right) || viewport.CaretOffset != definition)
+            throw new InvalidOperationException("Alt+Right must restore the definition.");
         if (!PressMouseBack(viewport) || viewport.CaretOffset != origin + 1)
             throw new InvalidOperationException("Mouse Back must restore the same-file definition's origin.");
+        if (!PressMouseButton(viewport, MouseButton.XButton2) || viewport.CaretOffset != definition ||
+            !PressAlt(Key.Left) || viewport.CaretOffset != origin + 1)
+            throw new InvalidOperationException("Mouse Forward and keyboard Back must traverse the same history.");
         viewport.HandleEditingKey(Key.Left, ModifierKeys.None);
         if (viewport.CaretOffset != origin || PressMouseBack(viewport))
             throw new InvalidOperationException("Back must restore the selection and not add another jump to history.");
+        go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
+        if (PressAlt(Key.Right) || viewport.CaretOffset != definition || !PressMouseBack(viewport))
+            throw new InvalidOperationException("A new definition jump must clear Forward history.");
         var insertion = source.IndexOf("+ )", StringComparison.Ordinal) + 2;
         try
         {

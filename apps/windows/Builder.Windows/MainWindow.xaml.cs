@@ -43,7 +43,8 @@ public partial class MainWindow : Window
     {
         this.readDocumentAsync = readDocumentAsync ?? ((path, token) => Task.Run(() => TextDocument.Open(path, token), token));
         InitializeComponent();
-        PreviewMouseDown += NavigateBackOnMouseDown;
+        PreviewMouseDown += NavigateOnMouseDown;
+        PreviewKeyDown += NavigateOnKeyDown;
         OpenFileItem.CommandTarget = OpenFolderItem.CommandTarget = this;
         InitializeMarkdown();
         InitializePowerShell();
@@ -157,7 +158,7 @@ public partial class MainWindow : Window
     {
         var index = DocumentTabs.Items.IndexOf(tab);
         if (index < 0) return;
-        navigationBack.RemoveAll(stop => stop.Tab == tab);
+        RemoveNavigationStops(stop => stop.Tab == tab);
 
         if (tab.Tag is string path)
         {
