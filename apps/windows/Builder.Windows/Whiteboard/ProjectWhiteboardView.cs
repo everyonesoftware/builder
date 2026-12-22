@@ -217,7 +217,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     internal void ShowSourceError() => status.Text = "Source is no longer available. Refresh the map and try again.";
 
     private IEnumerable<MapNode> Children(string id) => children.TryGetValue(id, out var result) ? result : [];
-    private bool CanLookInside(string id) => Graph?.Nodes[id].Kind == MapKind.Project || children.ContainsKey(id);
+    private bool CanLookInside(string id) => Graph?.Nodes[id].Kind is MapKind.Project or MapKind.File || children.ContainsKey(id);
     private static IOrderedEnumerable<MapNode> Sort(IEnumerable<MapNode> items) => items.OrderBy(n => n.Kind).ThenBy(n => n.Name, StringComparer.OrdinalIgnoreCase).ThenBy(n => n.Id, StringComparer.Ordinal);
 
     private void Render()
@@ -252,10 +252,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }
         crumbs.Children.Add(Body(focused ? "Connections" : graph.Nodes[scope].Name, heading: true));
         var direct = focused ? [graph.Nodes[scope]] : Children(scope).ToArray();
-        var overview = scope == WhiteboardGraph.Root || graph.Nodes[scope].Kind == MapKind.Project;
         var directIds = direct.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
-        var related = !overview ? direct.SelectMany(n => Connections(n.Id)).Select(e => directIds.Contains(e.From) ? e.To : e.From)
-            .Concat(Connections(scope).Select(e => e.From == scope ? e.To : e.From)).Where(id => id != scope && !directIds.Contains(id))
+        var related = focused ? Connections(scope).Select(e => e.From == scope ? e.To : e.From).Where(id => id != scope)
             .Distinct(StringComparer.Ordinal).Select(id => graph.Nodes[id]).Where(n => OwningProject(n) == OwningProject(graph.Nodes[scope])).ToArray() : [];
         var query = filter.Text.Trim();
         var all = direct.Concat(Sort(related)).ToArray();
@@ -263,19 +261,19 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             n.Detail.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
         noMatches = query.Length != 0 && visible.Length == 0;
         var fullEdges = scopeEdges = ProjectEdges(graph, all);
-        PositionCards(all, fullEdges, overview && !focused);
+        PositionCards(all, fullEdges, !focused && graph.Nodes[scope].Kind != MapKind.Type);
         var shown = visible.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
         sceneEdges = fullEdges.Where(e => shown.Contains(e.From) && shown.Contains(e.To)).ToArray();
         LayoutCards(visible, directIds);
         DrawEdges();
         UpdateSelection();
         Fit();
+    }
 
-        string? OwningProject(MapNode node)
-        {
-            while (node.Kind != MapKind.Project && node.Parent is { } parent) node = graph.Nodes[parent];
-            return node.Kind == MapKind.Project ? node.Id : null;
-        }
+    private string? OwningProject(MapNode node)
+    {
+        while (node.Kind != MapKind.Project && node.Parent is { } parent) node = Graph!.Nodes[parent];
+        return node.Kind == MapKind.Project ? node.Id : null;
     }
 
     private void PositionCards(MapNode[] nodes, MapEdge[] edges, bool flow)
@@ -350,7 +348,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }
         foreach (var edge in graph.Edges)
         {
-            if (scope == WhiteboardGraph.Root && edge.Verb != "References") continue;
+            if ((scope == WhiteboardGraph.Root && edge.Verb != "References") ||
+                (graph.Nodes[scope].Kind == MapKind.Project && edge.Verb == "Contains type")) continue;
             var from = ProjectToCard(edge.From);
             var to = ProjectToCard(edge.To);
             if (focused && visibleIds.Contains(scope))
@@ -438,11 +437,12 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         inspector.Children.Add(Body(node.Detail));
         if (selection is { } idSelected && CanLookInside(idSelected)) Tool(inspector, "Look inside", "Open " + node.Name, () => Open(idSelected));
         if (node.Source is { } source && SourceRequested is not null)
-            Tool(inspector, "Open source", "Open " + System.IO.Path.GetFileName(source.Path), () => OpenSource(source));
+            Tool(inspector, "Open source", (node.Kind == MapKind.File ? "Open source: " : "Open ") + System.IO.Path.GetFileName(source.Path), () => OpenSource(source));
         if (selection is not null)
         {
             var links = scopeEdges.Where(e => e.From == node.Id || e.To == node.Id).ToArray();
-            if (node.Kind == MapKind.Function && !(focused && node.Id == scope) && links.Length != 0)
+            if (node.Kind == MapKind.Function && !(focused && node.Id == scope) && Connections(node.Id).Any(e =>
+                (e.From != e.To) && OwningProject(graph.Nodes[e.From == node.Id ? e.To : e.From]) == OwningProject(node)))
                 Tool(inspector, "Focus connections", $"Show {node.Name} and its connections on the map", () => Navigate(node.Id, focusConnections: true));
             if (links.Length > 0) inspector.Children.Add(Body("CONNECTIONS"));
             else inspector.Children.Add(Body("No indexed connections within this view."));
@@ -455,9 +455,13 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             }
             if (links.Length > 30) inspector.Children.Add(Body($"{links.Length - 30} more connections not listed."));
         }
-        var hint = graph.Nodes[scope].Kind switch { MapKind.Workspace => "C# projects", MapKind.Project => "Project types", _ => "Types & calls" };
-        status.Text = (noMatches ? "No matching cards in this view." : graph.Nodes[scope].Kind == MapKind.Project && !children.ContainsKey(scope)
-            ? "No indexed types in this project." : $"{hint} · {cards.Count:N0} cards · Drag cards to pin · Drag background to pan · Scroll to zoom") +
+        var hint = focused ? "Connections" : graph.Nodes[scope].Kind switch
+        {
+            MapKind.Workspace => "C# projects", MapKind.Project => "Project source files", MapKind.File => "File types", _ => "Type functions"
+        };
+        status.Text = (noMatches ? "No matching cards in this view." : !focused && cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.Project
+            ? "No indexed C# source files in this project." : !focused && cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.File
+            ? "No indexed types in this file." : $"{hint} · {cards.Count:N0} cards · Drag cards to pin · Drag background to pan · Scroll to zoom") +
             (graph.Notice is { } notice ? "  |  " + notice : "");
     }
 

@@ -54,7 +54,7 @@ internal static class WhiteboardIndex
         {
             using (workspace.Pin(root)) { }
             Add(new(WhiteboardGraph.Root, null, Path.GetFileName(root) is { Length: > 0 } name ? name : root,
-                MapKind.Workspace, "C# project files and their declared project references. Double-click a project to see its types."));
+                MapKind.Workspace, "C# projects and their declared project references. Double-click a project to see its source files."));
             var paths = Discover();
             var manifests = paths.Where(p => Extension(p, ".csproj")).ToArray();
             var projects = new Dictionary<string, Project>(StringComparer.Ordinal);
@@ -203,7 +203,12 @@ internal static class WhiteboardIndex
                     // Default SDK directory ownership only; project item globs and conditional compilation aren't evaluated.
                     foreach (var owner in owners)
                     {
-                        if (owner.Property("EnableDefaultCompileItems")?.Equals("false", StringComparison.OrdinalIgnoreCase) != true) owner.Trees.Add(tree);
+                        if (owner.Property("EnableDefaultCompileItems")?.Equals("false", StringComparison.OrdinalIgnoreCase) != true)
+                        {
+                            owner.Trees.Add(tree);
+                            Add(new(FileId(owner, path), owner.Id, Path.GetFileName(path), MapKind.File,
+                                Path.GetRelativePath(Path.GetDirectoryName(owner.Path)!, path), new(path)));
+                        }
                         else partial = true;
                     }
                 }
@@ -244,15 +249,15 @@ internal static class WhiteboardIndex
                 var firstGlobal = root.Members.OfType<GlobalStatementSyntax>().FirstOrDefault();
                 var topLevel = firstGlobal is null ? null : TopLevel(project, firstGlobal, compilation.GetEntryPoint(token)?.ContainingType);
                 var topLevelOwner = topLevel is null ? null : nodes.GetValueOrDefault(topLevel)?.Parent;
-                foreach (var syntax in root.DescendantNodes(n => n is not UsingDirectiveSyntax))
+                foreach (var syntax in root.DescendantNodes())
                 {
                     token.ThrowIfCancellationRequested();
                     if (!calls)
                     {
                         if (syntax is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax && semantic.GetDeclaredSymbol(syntax, token) is INamedTypeSymbol type)
-                            EnsureType(type, project);
+                            EnsureType(type, project, tree);
                         else if (syntax is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax && semantic.GetDeclaredSymbol(syntax, token) is IMethodSymbol method)
-                            EnsureMethod(method, project, TopLevelOwner(syntax));
+                            EnsureMethod(method, project, tree, TopLevelOwner(syntax));
                     }
                     else if (syntax is InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax)
                     {
@@ -261,47 +266,51 @@ internal static class WhiteboardIndex
                         var caller = source switch
                         {
                             GlobalStatementSyntax => topLevel,
-                            BaseTypeDeclarationSyntax declaration when semantic.GetDeclaredSymbol(declaration, token) is INamedTypeSymbol owner => SymbolId(owner),
-                            not null when semantic.GetDeclaredSymbol(source, token) is IMethodSymbol method => EnsureMethod(method, project, TopLevelOwner(source)),
+                            BaseTypeDeclarationSyntax declaration when semantic.GetDeclaredSymbol(declaration, token) is INamedTypeSymbol owner => TypeId(owner, tree),
+                            not null when semantic.GetDeclaredSymbol(source, token) is IMethodSymbol method => EnsureMethod(method, project, tree, TopLevelOwner(source)),
                             _ => null,
                         };
                         if (caller is null) continue;
                         target = (target.ReducedFrom ?? target).OriginalDefinition;
-                        var id = SymbolId(target);
+                        var id = MethodId(target.PartialImplementationPart ?? target);
                         if (nodes.ContainsKey(id)) Link(caller, id, "Calls");
-                        else if (target.ContainingType is { } targetType) Link(caller, SymbolId(targetType), "Uses type");
+                        else if (target.ContainingType is { } targetType) Link(caller, TypeId(targetType, DeclarationTree(target, tree)), "Uses type");
                     }
-                    else if (syntax is BaseTypeDeclarationSyntax && semantic.GetDeclaredSymbol(syntax, token) is INamedTypeSymbol type)
+                    else if (syntax is BaseTypeDeclarationSyntax { BaseList: { } bases } && semantic.GetDeclaredSymbol(syntax, token) is INamedTypeSymbol type)
                     {
-                        var from = SymbolId(type);
-                        if (type.BaseType is { } parent && nodes.ContainsKey(SymbolId(parent))) Link(from, SymbolId(parent), "Inherits");
-                        foreach (var contract in type.Interfaces)
-                            if (nodes.ContainsKey(SymbolId(contract))) Link(from, SymbolId(contract), type.TypeKind == TypeKind.Interface ? "Inherits" : "Implements");
+                        var from = TypeId(type, tree);
+                        foreach (var entry in bases.Types)
+                            if (semantic.GetTypeInfo(entry.Type, token).Type is INamedTypeSymbol parent)
+                                Link(from, TypeId(parent, tree), type.TypeKind != TypeKind.Interface && parent.TypeKind == TypeKind.Interface ? "Implements" : "Inherits");
                     }
-                    else if (syntax is SimpleNameSyntax name)
+                    else if (syntax is SimpleNameSyntax or ElementAccessExpressionSyntax or ElementBindingExpressionSyntax or ImplicitElementAccessSyntax)
                     {
-                        var referenced = semantic.GetSymbolInfo(name, token).Symbol;
+                        var referenced = semantic.GetSymbolInfo(syntax, token).Symbol;
                         var target = referenced switch
                         {
                             INamedTypeSymbol named => named,
                             IAliasSymbol { Target: INamedTypeSymbol alias } => alias,
-                            IMethodSymbol method when !IsInvokedName(name) => (method.ReducedFrom ?? method).ContainingType,
+                            IMethodSymbol method when syntax is SimpleNameSyntax name && !IsInvokedName(name) => (method.ReducedFrom ?? method).ContainingType,
                             IPropertySymbol or IFieldSymbol or IEventSymbol => referenced.ContainingType,
                             _ => null,
                         };
                         if (target?.ContainingAssembly?.Name != project.Assembly) continue;
-                        var owner = semantic.GetEnclosingSymbol(name.SpanStart, token);
+                        var owner = semantic.GetEnclosingSymbol(syntax.SpanStart, token);
                         var containing = owner as INamedTypeSymbol ?? owner?.ContainingType;
-                        var declaration = name.FirstAncestorOrSelf<MemberDeclarationSyntax>(n => n is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax);
+                        var declaration = syntax.FirstAncestorOrSelf<MemberDeclarationSyntax>(n => n is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax);
                         if (declaration is not null && semantic.GetDeclaredSymbol(declaration, token) is INamedTypeSymbol declared) containing = declared;
-                        var from = containing is null ? null : SymbolId(containing);
-                        if (topLevel is not null && name.FirstAncestorOrSelf<GlobalStatementSyntax>() is not null)
+                        var from = containing is null ? null : TypeId(containing, tree);
+                        if (syntax.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not null || syntax.FirstAncestorOrSelf<AttributeListSyntax>()?.Target?.Identifier.ValueText is "assembly" or "module")
+                            from = FileId(project, tree.FilePath);
+                        if (topLevel is not null && syntax.FirstAncestorOrSelf<GlobalStatementSyntax>() is not null)
                         {
-                            var local = name.FirstAncestorOrSelf<LocalFunctionStatementSyntax>();
+                            var local = syntax.FirstAncestorOrSelf<LocalFunctionStatementSyntax>();
                             from = local is not null && semantic.GetDeclaredSymbol(local, token) is IMethodSymbol method
                                 ? SymbolId(method) : topLevel;
                         }
-                        var to = SymbolId(target);
+                        var targetTree = referenced is IMethodSymbol member ? DeclarationTree(member.ReducedFrom ?? member, tree) :
+                            referenced is IPropertySymbol or IFieldSymbol or IEventSymbol ? DeclarationTree(referenced, tree) : tree;
+                        var to = TypeId(target, targetTree);
                         if (from is not null && from != to) Link(from, to, "Uses type");
                     }
                 }
@@ -313,29 +322,31 @@ internal static class WhiteboardIndex
 
         private string TopLevel(Project project, GlobalStatementSyntax syntax, INamedTypeSymbol? program)
         {
-            var hasDeclaredProgram = program is not null && program.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax(token) is BaseTypeDeclarationSyntax);
-            var parent = hasDeclaredProgram ? EnsureType(program!, project) : project.Id + ":top-level";
+            var hasDeclaredProgram = program is not null && program.DeclaringSyntaxReferences.Any(reference => reference.SyntaxTree == syntax.SyntaxTree && reference.GetSyntax(token) is BaseTypeDeclarationSyntax);
+            var parent = hasDeclaredProgram ? EnsureType(program!, project, syntax.SyntaxTree) : FileId(project, syntax.SyntaxTree.FilePath) + ":top-level";
             if (!hasDeclaredProgram)
-                Add(new(parent, project.Id, Path.GetFileName(syntax.SyntaxTree.FilePath), MapKind.Type, "Top-level C# code", Source(syntax.GetLocation())));
-            var id = project.Id + ":top-level:entry";
+                Add(new(parent, FileId(project, syntax.SyntaxTree.FilePath), "Top-level code", MapKind.Type, "Top-level C# code", Source(syntax.GetLocation())));
+            var id = FileId(project, syntax.SyntaxTree.FilePath) + ":entry";
             Add(new(id, parent, "Top-level statements", MapKind.Function, "Synthesized entry point", Source(syntax.GetLocation())));
             return id;
         }
 
-        private string EnsureType(INamedTypeSymbol type, Project project)
+        private string EnsureType(INamedTypeSymbol type, Project project, SyntaxTree tree)
         {
-            var id = SymbolId(type);
+            var id = TypeId(type, tree);
             if (nodes.ContainsKey(id)) return id;
-            Add(new(id, project.Id, type.Name, MapKind.Type, type.ToDisplayString(), Source(type.Locations.FirstOrDefault(l => l.IsInSource))));
-            if (type.ContainingType is { } container) Link(EnsureType(container, project), id, "Contains type");
+            var source = Source(type.Locations.FirstOrDefault(l => l.SourceTree == tree && l.IsInSource));
+            if (source is null) return id;
+            Add(new(id, FileId(project, source.Path), type.Name, MapKind.Type, type.ToDisplayString(), source));
+            if (type.ContainingType is { } container) Link(EnsureType(container, project, tree), id, "Contains type");
             return id;
         }
 
-        private string EnsureMethod(IMethodSymbol method, Project project, string? owner)
+        private string EnsureMethod(IMethodSymbol method, Project project, SyntaxTree tree, string? owner)
         {
-            var id = SymbolId(method);
+            var id = MethodId(method);
             if (nodes.ContainsKey(id)) return id;
-            var parent = owner ?? EnsureType(method.ContainingType, project);
+            var parent = owner ?? EnsureType(method.ContainingType, project, tree);
             Add(new(id, parent, Signature(method), MapKind.Function, method.ContainingType.ToDisplayString(), Source(method.Locations.FirstOrDefault(l => l.IsInSource))));
             return id;
         }
@@ -362,6 +373,23 @@ internal static class WhiteboardIndex
         }
     }
 
+    private static string FileId(Project project, string path) => project.Id + ":file:" + path;
+
+    private static SyntaxTree DeclarationTree(ISymbol member, SyntaxTree fallback) =>
+        member.OriginalDefinition.Locations.FirstOrDefault(l => l.IsInSource)?.SourceTree ?? fallback;
+
+    private static string TypeId(INamedTypeSymbol type, SyntaxTree tree)
+    {
+        type = type.OriginalDefinition;
+        var id = SymbolId(type);
+        // A partial type has one card per declaring file. A bare reference prefers the
+        // local declaration; outside those files, use Roslyn's first declaration.
+        var primary = type.Locations.FirstOrDefault(l => l.IsInSource)?.SourceTree;
+        return primary != tree && type.Locations.Any(l => l.SourceTree == tree) ? id + ":part:" + tree.FilePath : id;
+    }
+
+    private static string MethodId(IMethodSymbol method) => SymbolId(method) + (method.PartialDefinitionPart is null ? "" : ":implementation");
+
     private static MapSource? Source(Location? location)
     {
         if (location is null || !location.IsInSource) return null;
@@ -374,6 +402,8 @@ internal static class WhiteboardIndex
         symbol = symbol.OriginalDefinition;
         var location = symbol.Locations.FirstOrDefault(l => l.IsInSource);
         var declaration = symbol is IMethodSymbol { MethodKind: MethodKind.LocalFunction } ? null : symbol.GetDocumentationCommentId();
+        for (var type = symbol as INamedTypeSymbol ?? symbol.ContainingType; type is not null; type = type.ContainingType)
+            if (type.IsFileLocal) { declaration = null; break; }
         return symbol.ContainingAssembly?.Name + ":" + (declaration ?? $"{symbol.Kind}:{location?.SourceTree?.FilePath}:{location?.SourceSpan.Start}:{symbol.Name}");
     }
 

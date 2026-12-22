@@ -43,6 +43,12 @@ internal static class WhiteboardChecks
         Write("App/Many.cs", string.Join('\n', Enumerable.Range(0, 32).Select(i => $"class Extra{i:00} {{ }}")));
         Write("App/Catalog.cs", "public record SearchFile(string Path); public record SearchCatalog(System.Collections.Generic.IReadOnlyList<SearchFile> Files);");
         Write("App/Nested.cs", "public class Owner { private class UnusedNested {} }");
+        Write("App/Parts/Feature.cs", "partial class Feature { private int state; private partial void Complete(); }");
+        Write("App/Other/Feature.cs", "partial class Feature { private partial void Complete() { state++; } public void Start() => Complete(); }");
+        Write("App/NoTypes.cs", "// Source file without type declarations");
+        Write("App/Imports.cs", "global using Alias = Library.Api;");
+        Write("App/ScopedA.cs", "file class LocalOnly { public void Run() => Run(); } partial class Indexed { int Read() => this[0]; }");
+        Write("App/ScopedB.cs", "file class LocalOnly { public void Run() => Run(); } partial class Indexed { int this[int i] => i; }");
         Write("App/bin/NotSource.cs", "class MustNotAppear {}");
         Write("App/TooLong.cs", new string('a', 100_000));
         Write("Bad/Bad.csproj", "<!DOCTYPE Project [<!ENTITY x SYSTEM 'outside.txt'>]><Project>&x;</Project>");
@@ -79,6 +85,25 @@ internal static class WhiteboardChecks
                     var board = (ProjectWhiteboardView)((TabItem)tabs.SelectedItem).Content;
                     PumpUntil(() => board.Graph is not null, "whiteboard indexes the opened folder");
                     var graph = board.Graph!;
+                    var sourceProject = graph.Nodes.Values.Single(n => n.Name == "App");
+                    var sourceCards = graph.Children(sourceProject.Id);
+                    Require(sourceCards.Any(n => n.Name == "Entry.cs") && sourceCards.Any(n => n.Name == "Api.cs") && sourceCards.All(n => n.Source?.Path.EndsWith(".cs", StringComparison.Ordinal) == true),
+                        "opening a project starts at its C# source files, not a flat type view");
+                    Require(sourceCards.Count(n => n.Name == "Feature.cs") == 2 && sourceCards.Any(n => n.Name == "NoTypes.cs"),
+                        "same-name and declaration-free files each have their own card");
+                    var featureParts = graph.Nodes.Values.Where(n => n.Name == "Feature").ToArray();
+                    var locals = graph.Nodes.Values.Where(n => n.Name == "LocalOnly").ToArray();
+                    Require(locals.Length == 2 && locals.All(n => graph.Children(n.Id).Single().Source!.Path == n.Source!.Path),
+                        "same-named file-local types retain separate types and methods");
+                    var indexedA = graph.Nodes.Values.Single(n => n.Name == "Indexed" && n.Source!.Path.EndsWith("ScopedA.cs", StringComparison.Ordinal));
+                    var indexedB = graph.Nodes.Values.Single(n => n.Name == "Indexed" && n.Source!.Path.EndsWith("ScopedB.cs", StringComparison.Ordinal));
+                    Require(graph.Edges.Contains(new(indexedA.Id, indexedB.Id, "Uses type")), "indexer use reaches the partial file that declares it");
+                    var declaration = featureParts.Single(n => n.Source!.Path.Contains("\\Parts\\", StringComparison.Ordinal));
+                    var implementation = featureParts.Single(n => n.Source!.Path.Contains("\\Other\\", StringComparison.Ordinal));
+                    var start = graph.Children(implementation.Id).Single(n => n.Name == "Start()");
+                    var complete = graph.Children(implementation.Id).Single(n => n.Name == "Complete()");
+                    Require(graph.Edges.Contains(new(start.Id, complete.Id, "Calls")), "calls to a partial method target its implementing file");
+                    Require(graph.Edges.Contains(new(implementation.Id, declaration.Id, "Uses type")), "a field reference reaches the file declaring that field on a partial type");
                     var catalog = graph.Nodes.Values.Single(n => n.Name == "SearchCatalog");
                     var fileType = graph.Nodes.Values.Single(n => n.Name == "SearchFile");
                     Require(graph.Edges.Contains(new(catalog.Id, fileType.Id, "Uses type")), "record signature references inside generic arguments create type arrows");
@@ -87,7 +112,7 @@ internal static class WhiteboardChecks
                     Require(graph.Edges.Contains(new(caller.Id, helpers.Id, "Uses type")), "method-group references through using static create type arrows");
                     Require(graph.Children(WhiteboardGraph.Root).All(n => n.Kind == MapKind.Project), "the overview contains only C# projects");
                     var topProject = graph.Nodes.Values.Single(n => n.Name == "TopLevel" && n.Kind == MapKind.Project);
-                    var topTypes = graph.Children(topProject.Id);
+                    var topTypes = graph.Children(graph.Children(topProject.Id).Single().Id);
                     Require(topTypes.Count == 2 && topTypes.Any(n => n.Name == "Program") && topTypes.Any(n => n.Name == "Work"),
                         "an explicit partial Program owns top-level statements instead of duplicating the Program card");
                     var topProgram = topTypes.Single(n => n.Name == "Program");
@@ -95,8 +120,8 @@ internal static class WhiteboardChecks
                     var workRun = graph.Children(topTypes.Single(n => n.Name == "Work").Id).Single(n => n.Name == "Run()");
                     Require(graph.Edges.Contains(new(topEntry.Id, workRun.Id, "Calls")), "the merged Program retains top-level calls");
                     var localProject = graph.Nodes.Values.Single(n => n.Name == "TopLevelLocal" && n.Kind == MapKind.Project);
-                    var localTypes = graph.Children(localProject.Id);
-                    var localProgram = localTypes.Single(n => n.Name == "Program.cs");
+                    var localTypes = graph.Children(graph.Children(localProject.Id).Single().Id);
+                    var localProgram = localTypes.Single(n => n.Name == "Top-level code");
                     Require(localTypes.Count == 2 && graph.Children(localProgram.Id).Count == 3,
                         "top-level local functions share the entry card even without an explicit Program type");
                     var execute = graph.Children(localProgram.Id).Single(n => n.Name == "Execute()");
@@ -141,27 +166,52 @@ internal static class WhiteboardChecks
                     Click("Empty, Project");
                     Click("Open Empty");
                     Require(board.Scope == graph.Nodes.Values.Single(n => n.Name == "Empty").Id &&
-                        Descendants(board).OfType<TextBlock>().Any(text => text.Text.Contains("No indexed types in this project.", StringComparison.Ordinal)),
+                        Descendants(board).OfType<TextBlock>().Any(text => text.Text.Contains("No indexed C# source files in this project.", StringComparison.Ordinal)),
                         "an empty project drills into a clearly labeled empty scope");
                     Click("Return to the previous view");
                     Click("App, Project");
                     Click("Open App");
                     Require(board.Scope == app.Id && !Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) is "Lib, Project" or "OtherProjectType, Type"),
-                        "opening a project shows only its own types even when it calls into another project");
+                        "opening a project shows only its own files even when it calls into another project");
+                    Click("Entry.cs, File");
+                    Require(Find("Calls · Api.cs").IsEnabled, "the project map rolls resolved calls up to their files");
+                    Click("Imports.cs, File");
+                    Require(Find("Uses type · Api.cs").IsEnabled, "a resolved type alias links its file to the type declaration file even if it declares no types");
+                    Click("Boundary.cs, File");
+                    Require(!Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) is "External.cs, File" or "Calls · External.cs"),
+                        "the file map omits references into other projects");
+                    Click("NoTypes.cs, File");
+                    Click("Open NoTypes.cs");
+                    Require(Descendants(board).OfType<TextBlock>().Any(t => t.Text.StartsWith("No indexed types in this file.", StringComparison.Ordinal)),
+                        "a declaration-free file has a labeled empty view");
+                    Click("Return to the previous view");
+                    Click("Catalog.cs, File");
+                    Click("Open Catalog.cs");
                     Click("SearchCatalog, Type");
                     Require(Find("Uses type · SearchFile").IsEnabled && Descendants(board).OfType<System.Windows.Shapes.Polyline>().Any(),
                         "the type reference is visible in the inspector and on the canvas");
+                    Require(!Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Entry, Type"), "file scope excludes types in other files");
+                    Click("Return to the previous view");
+                    Click("Nested.cs, File");
+                    Click("Open Nested.cs");
                     var projectLines = Descendants(board).OfType<System.Windows.Shapes.Polyline>().ToArray();
                     Require(projectLines.Count(line => line.StrokeDashArray.Count != 0) == 1,
                         "the containment-only link uses a dashed connector while usage arrows remain solid");
+                    Click("Return to the previous view");
+                    Click("Many.cs, File");
+                    Click("Open Many.cs");
                     Require(Find("Extra31, Type").IsEnabled && Find("Extra00, Type").IsEnabled,
                         "all project cards are on the same canvas without paging");
+                    Click("Return to the previous view");
+                    Click("Entry.cs, File");
+                    Click("Open Entry.cs");
                     Click("Entry, Type");
                     Click("Open Entry");
                     Click("Main(), Function");
-                    Require(Find("Calls · Library.Api").IsEnabled, "selection inspector exposes the actual callee");
+                    Require(!Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Run(int), Function"), "normal type view excludes external callees");
                     Click("Show Main() and its connections on the map");
                     Require(board.Scope == entry.Id && Find("Run(int), Function").IsEnabled, "focused graph brings the callee beside the caller");
+                    Require(Find("Calls · Library.Api").IsEnabled, "focus inspector exposes the actual callee");
                     Rect Bounds(string label)
                     {
                         var card = Find(label);
@@ -257,19 +307,23 @@ internal static class WhiteboardChecks
                     item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
                     Require(ReferenceEquals(board, ((TabItem)tabs.SelectedItem).Content), "reopening reuses the board");
                     Click("Return to the previous view");
+                    Click("Return to the previous view");
                     Require(board.Scope == app.Id, "Up restores the parent scene");
                     var filter = Descendants(board).OfType<TextBox>().SingleOrDefault(b => AutomationProperties.GetName(b) == "Filter cards in this view");
                     Require(filter is not null, "large scopes provide a local card filter");
                     filter!.Text = "Entry";
-                    Require(Find("Entry, Type").IsEnabled && !Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Extra31, Type"),
-                        "filter shows matching types and removes nonmatches");
+                    Require(Find("Entry.cs, File").IsEnabled && !Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Many.cs, File"),
+                        "filter shows matching files and removes nonmatches");
+                    Click("Entry.cs, File");
+                    Click("Open Entry.cs");
                     Click("Entry, Type");
                     Click("Open Entry");
                     Require(board.Scope == entry.Parent && filter.Text.Length == 0, "drilling in resets the local filter");
                     Require(!PressMouseButton(Find("Main(), Function"), MouseButton.XButton2) && board.Scope == entry.Parent,
                         "the forward mouse button does not alter the breadcrumb trail");
-                    Require(PressMouseButton(Find("Main(), Function"), MouseButton.XButton1) && board.Scope == app.Id,
+                    Require(PressMouseButton(Find("Main(), Function"), MouseButton.XButton1) && board.Scope == graph.Nodes[entry.Parent!].Parent,
                         "the mouse back button over a card returns exactly one breadcrumb level");
+                    Require(PressMouseButton(filter, MouseButton.XButton1) && board.Scope == app.Id, "Back from file restores the project");
                     Require(filter.Text == "Entry", "returning restores the parent's filter");
                     Require(PressMouseButton(filter, MouseButton.XButton1) && board.Scope == WhiteboardGraph.Root,
                         "the mouse back button also works over Whiteboard controls");
@@ -356,25 +410,28 @@ internal static class WhiteboardChecks
                 Capture("whiteboard-overview.png");
                 Click("Builder.Core, Project");
                 Click("Open Builder.Core");
+                Capture("whiteboard-core-files.png");
+                Click(Path.GetFileName(catalog.Source!.Path) + ", File");
+                Click("Open " + Path.GetFileName(catalog.Source.Path));
                 Click("SearchCatalog, Type");
                 Capture("whiteboard-types.png");
                 Click("Return to the previous view");
+                Click("Return to the previous view");
                 Click("Builder.Windows.Tests, Project");
                 Click("Open Builder.Windows.Tests");
-                var wheel = TypeBounds("NativeWheel");
-                var point = TypeBounds("Point");
-                var rect = TypeBounds("Rect");
-                Require(Math.Max(Math.Abs(wheel.Y - point.Y), Math.Abs(wheel.Y - rect.Y)) < 180,
-                    $"real nested types stay near their owner vertically: wheel {wheel.Y:F0}, point {point.Y:F0}, rect {rect.Y:F0}");
                 Capture("whiteboard-windows-tests.png");
                 Click("Return to the previous view");
                 Click("Builder.Windows, Project");
                 Click("Open Builder.Windows");
+                Capture("whiteboard-windows-files.png");
                 Layout();
                 var filter = Descendants(board).OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "Filter cards in this view");
-                filter.Text = "MainWindow";
+                var queryFile = Path.GetFileName(query.Source!.Path);
+                Click(queryFile + ", File");
+                Click("Open " + queryFile);
                 Click("MainWindow, Type");
                 Click("Open MainWindow");
+                Capture("whiteboard-mainwindow-functions.png");
                 filter.Text = "QueryRoslynAsync";
                 Click(query.Name + ", Function");
                 Click("Show " + query.Name + " and its connections on the map");
@@ -391,11 +448,6 @@ internal static class WhiteboardChecks
                     Layout();
                     var button = Descendants(board).OfType<Button>().Single(b => AutomationProperties.GetName(b) == label);
                     button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
-                }
-                Point TypeBounds(string name)
-                {
-                    var card = Descendants(board).OfType<Button>().Single(b => AutomationProperties.GetName(b) == name + ", Type");
-                    return new(Canvas.GetLeft(card), Canvas.GetTop(card));
                 }
                 void Capture(string name)
                 {

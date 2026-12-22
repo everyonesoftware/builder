@@ -4,7 +4,7 @@ using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
 
-internal enum MapKind { Workspace, Project, Type, Function }
+internal enum MapKind { Workspace, Project, File, Type, Function }
 
 internal sealed record MapSource(string Path, int Line = 1, int Column = 1);
 internal sealed record MapNode(string Id, string? Parent, string Name, MapKind Kind, string Detail, MapSource? Source = null)
