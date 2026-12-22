@@ -19,11 +19,9 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private readonly ScaleTransform scale = new();
     private readonly TranslateTransform translation = new();
     private readonly WrapPanel crumbs = new();
-    private readonly StackPanel inspector = new() { Margin = new(14, 11, 14, 11) };
     private readonly TextBlock status = new() { Margin = new(9, 3, 9, 5), TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
     private readonly TextBlock zoomLabel = new() { Width = 37, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button refresh, back, fit, zoomIn, zoomOut, resetLayout;
-    private readonly FrameworkElement inspectorPane;
     private readonly Dictionary<string, (Button Card, Rect Box)> cards = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Rect> placements = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, (Point Point, bool Pinned)>> savedLayouts = new(StringComparer.Ordinal);
@@ -98,35 +96,11 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         });
         refresh = ActionButton("↻", "Reindex the opened folder", BeginScan);
 
-        var region = new Grid();
-        region.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        region.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        frame.Children.Add(region);
-        region.Children.Add(canvas);
-        var scroller = new ScrollViewer { Content = inspector, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        var border = new Border { Child = scroller, Width = 230, BorderThickness = new(1, 0, 0, 0) };
-        border.SetResourceReference(Border.BorderBrushProperty, SystemColors.ActiveBorderBrushKey);
-        border.SetResourceReference(Border.BackgroundProperty, "SolidBackgroundFillColorBaseBrush");
-        border.HorizontalAlignment = HorizontalAlignment.Right;
-        Grid.SetColumn(border, 1);
-        region.Children.Add(border);
-        inspectorPane = border;
-        var detailsOpen = false;
-        var details = ActionButton("◫", "Toggle selection details", () =>
-        {
-            detailsOpen = !detailsOpen;
-            inspectorPane.Visibility = detailsOpen ? Visibility.Visible : Visibility.Collapsed;
-        });
-        details.Visibility = Visibility.Collapsed;
-        region.SizeChanged += (_, e) =>
+        frame.Children.Add(canvas);
+        frame.SizeChanged += (_, e) =>
         {
             // Preserve the tab viewport when the window or Explorer splitter narrows the document area.
             DockPanel.SetDock(tools, e.NewSize.Width < 390 ? Dock.Bottom : Dock.Right);
-            var compact = e.NewSize.Width < 480;
-            details.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
-            inspectorPane.Visibility = !compact || detailsOpen ? Visibility.Visible : Visibility.Collapsed;
-            border.Width = compact ? Math.Clamp(e.NewSize.Width - 26, 130, 230) : 230;
-            Grid.SetColumn(border, compact ? 0 : 1);
         };
 
         var dot = new EllipseGeometry(new Point(1, 1), .75, .75);
@@ -397,7 +371,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         pinLabels.Clear();
         lines.Clear();
         crumbs.Children.Clear();
-        inspector.Children.Clear();
+        canvas.ContextMenu = null;
         refresh.IsEnabled = folder is not null;
         zoomIn.IsEnabled = zoomOut.IsEnabled = fit.IsEnabled = Graph is not null;
         back.IsEnabled = !trail.IsEmpty;
@@ -406,8 +380,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         {
             zoomLabel.Text = "";
             ShowStatus(folder is null ? "Open a folder to map a C# project." : scan is not null ? "Finding C# projects…" : "Couldn’t index this folder. Open a local folder or try Refresh.");
-            inspector.Children.Add(Body("Project Whiteboard", heading: true));
-            inspector.Children.Add(Body("Browse project structure, dependencies, and C# calls without running project code."));
             return;
         }
 
@@ -416,7 +388,14 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             Tool(crumbs, graph.Nodes[id].Name, "Return to " + graph.Nodes[id].Name, () => JumpBack(i));
             crumbs.Children.Add(Body("›"));
         }
-        crumbs.Children.Add(Body(graph.Nodes[scope].Name, heading: true));
+        var current = graph.Nodes[scope];
+        crumbs.Children.Add(Body(current.Name, heading: true));
+        if (current.Source is { } source && SourceRequested is not null)
+        {
+            var menu = new ContextMenu();
+            AddOpenSourceItem(menu, source, () => ReferenceEquals(canvas.ContextMenu, menu));
+            canvas.ContextMenu = menu;
+        }
         var visible = Children(scope);
         sceneEdges = ProjectEdges(graph, visible);
         PositionCards(visible, sceneEdges.Where(edge => edge.From != edge.To).ToArray());
@@ -464,6 +443,9 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             };
             card.SetResourceReference(BackgroundProperty, "SolidBackgroundFillColorSecondaryBrush");
             AutomationProperties.SetName(card, $"{node.Name}, {Kind(node)}");
+            var menu = new ContextMenu();
+            menu.Opened += (_, _) => PopulateCardMenu(menu, card, node);
+            card.ContextMenu = menu;
             card.Click += (_, _) => Select(node.Id);
             card.PreviewMouseLeftButtonDown += (_, e) =>
             {
@@ -721,29 +703,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             AutomationProperties.SetItemStatus(card, selection == id ? "Selected" : "");
         }
 
-        inspector.Children.Clear();
-        var node = graph.Nodes[selection ?? scope];
-        inspector.Children.Add(Body(selection is null ? "CURRENT VIEW" : "SELECTION"));
-        inspector.Children.Add(Body(node.Name, heading: true));
-        inspector.Children.Add(Body(Kind(node)));
-        inspector.Children.Add(Body(node.Detail));
-        if (selection is { } idSelected && CanLookInside(idSelected)) Tool(inspector, "Look inside", "Open " + node.Name, () => Open(idSelected));
-        if (node.Source is { } source && SourceRequested is not null)
-            Tool(inspector, "Open source", (node.Kind == MapKind.File ? "Open source: " : "Open ") + System.IO.Path.GetFileName(source.Path), () => OpenSource(source));
-        if (selection is not null)
-        {
-            var links = sceneEdges.Where(e => e.From == node.Id || e.To == node.Id).ToArray();
-            if (links.Length > 0) inspector.Children.Add(Body("CONNECTIONS"));
-            else inspector.Children.Add(Body("No indexed connections within this view."));
-            foreach (var edge in links.Take(30))
-            {
-                var target = graph.Nodes[edge.From == node.Id ? edge.To : edge.From];
-                Tool(inspector, (edge.From == node.Id ? "→ " : "← ") + target.Name, edge.Verb + " · " + target.Detail, () => Follow(target));
-                inspector.Children.Add(Body(edge.Count == 1 ? edge.Verb : edge.Verb == "Calls"
-                    ? $"Calls · {edge.Count} call sites" : $"{edge.Verb} · {edge.Count} relationships"));
-            }
-            if (links.Length > 30) inspector.Children.Add(Body($"{links.Length - 30} more connections not listed."));
-        }
         if (scope == indexingProject || scope == failedProject)
         {
             ShowStatus(scope == failedProject ? "Couldn’t index C# source. Go up and reopen the project, or try Refresh." : "Indexing C# source…");
@@ -754,6 +713,45 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             ? "No indexed C# source files in this project." : cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.File
             ? "No indexed types in this file." : null;
         ShowStatus(empty is not null && notice is not null ? $"{empty} {notice}" : empty ?? notice);
+    }
+
+    private void PopulateCardMenu(ContextMenu menu, Button card, MapNode node)
+    {
+        menu.Items.Clear();
+        bool IsCurrentCard() => cards.TryGetValue(node.Id, out var current) && ReferenceEquals(current.Card, card);
+        if (Graph is not { } graph || !IsCurrentCard()) return;
+
+        if (CanLookInside(node.Id))
+            AddMenuAction(menu, "Look inside", "Open " + node.Name, () => { if (IsCurrentCard()) Open(node.Id); });
+        if (node.Source is { } source && SourceRequested is not null)
+            AddOpenSourceItem(menu, source, IsCurrentCard);
+        var links = sceneEdges.Where(edge => edge.From == node.Id || edge.To == node.Id).Take(31).ToArray();
+        if (links.Length == 0) return;
+        var connections = new MenuItem { Header = "Connections" };
+        menu.Items.Add(connections);
+        foreach (var edge in links.Take(30))
+        {
+            var outgoing = edge.From == node.Id;
+            var target = graph.Nodes[outgoing ? edge.To : edge.From];
+            var relation = edge.Count == 1 ? edge.Verb : edge.Verb == "Calls"
+                ? $"Calls · {edge.Count} call sites" : $"{edge.Verb} · {edge.Count} relationships";
+            // Keep underscores in filenames and symbols literal instead of treating them as access keys.
+            AddMenuAction(connections, new TextBlock { Text = $"{(outgoing ? "→" : "←")} {target.Name} — {relation}" },
+                $"{relation} · {target.Detail}", () => { if (IsCurrentCard()) Follow(target); });
+        }
+        if (links.Length > 30) connections.Items.Add(new MenuItem { Header = "More connections on the canvas", IsEnabled = false });
+    }
+
+    private void AddOpenSourceItem(ContextMenu menu, MapSource source, Func<bool> isCurrent) =>
+        AddMenuAction(menu, "Open source", "Open source: " + System.IO.Path.GetFileName(source.Path),
+            () => { if (isCurrent()) OpenSource(source); });
+
+    private static void AddMenuAction(ItemsControl parent, object header, string name, Action action)
+    {
+        var item = new MenuItem { Header = header };
+        AutomationProperties.SetName(item, name);
+        item.Click += (_, _) => action();
+        parent.Items.Add(item);
     }
 
     private void Follow(MapNode target)
@@ -1117,8 +1115,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }, DispatcherPriority.Input);
     }
 
-    internal bool CanDropAt(Point point) => new Rect(canvas.RenderSize).Contains(point) &&
-        (inspectorPane.Visibility != Visibility.Visible || !new Rect(inspectorPane.RenderSize).Contains(canvas.TranslatePoint(point, inspectorPane)));
+    internal bool CanDropAt(Point point) => new Rect(canvas.RenderSize).Contains(point);
 
     private void RedrawMovedBoard()
     {
@@ -1187,7 +1184,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private static Button Tool(Panel parent, string text, string help, Action action)
     {
         var button = new Button { Content = text, ToolTip = help, Margin = new(2), Padding = new(7, 3, 7, 3), MaxWidth = 210 };
-        if (parent is StackPanel) button.Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
         AutomationProperties.SetName(button, help);
         button.Click += (_, _) => action();
         parent.Children.Add(button);

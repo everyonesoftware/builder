@@ -178,6 +178,10 @@ internal static class WhiteboardChecks
                             !Descendants(board).OfType<TextBox>().Any() &&
                             !Descendants(board).OfType<TextBlock>().Any(t => t.Text.Contains("Drag cards to pin", StringComparison.Ordinal)),
                             "the canvas extends to the bottom with no filter or instructional footer");
+                        Require(Math.Abs(canvas.TranslatePoint(new(canvas.ActualWidth, 0), board).X - board.ActualWidth) < 1 &&
+                            !Descendants(board).OfType<TextBlock>().Any(t => t.Text is "SELECTION" or "CURRENT VIEW") &&
+                            !Descendants(board.TabActions).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Toggle selection details"),
+                            "the canvas fills the document width without a Selection panel or toggle");
                     }
                     var overview = board.Graph!;
                     var appOverview = overview.Children(WhiteboardGraph.Root).Single(n => n.Name == "App");
@@ -272,9 +276,11 @@ internal static class WhiteboardChecks
                     }
                     void Click(string label)
                     {
-                        var button = Find(label);
-                        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
+                        Layout();
+                        ClickBoardAction(board, label);
                     }
+                    MenuItem[] Actions(string card) => CardActions(Find(card)).ToArray();
+                    MenuItem Action(string card, string name) => Actions(card).Single(item => AutomationProperties.GetName(item) == name);
                     WhiteboardGraph OpenProject(string name)
                     {
                         Click(name + ", Project");
@@ -307,22 +313,33 @@ internal static class WhiteboardChecks
                     Require(board.Scope == app.Id && !Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) is "Lib, Project" or "OtherProjectType, Type"),
                         "opening a project shows only its own files even when it calls into another project");
                     Click("Entry.cs, File");
-                    Require(Find("Calls · Api.cs").IsEnabled, "the project map rolls resolved calls up to their files");
+                    Require(Actions("Entry.cs, File").Any(action => AutomationProperties.GetName(action).StartsWith("Calls · ", StringComparison.Ordinal) &&
+                        AutomationProperties.GetName(action).EndsWith(" · Api.cs", StringComparison.Ordinal)), "the project map rolls resolved calls up to their files");
                     Click("Imports.cs, File");
-                    Require(Find("Uses type · Api.cs").IsEnabled, "a resolved type alias links its file to the type declaration file even if it declares no types");
+                    Require(Action("Imports.cs, File", "Uses type · Api.cs").IsEnabled, "a resolved type alias links its file to the type declaration file even if it declares no types");
                     Click("Boundary.cs, File");
-                    Require(!Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) is "External.cs, File" or "Calls · External.cs"),
+                    Require(!Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "External.cs, File") &&
+                        !Actions("Boundary.cs, File").Any(action => AutomationProperties.GetName(action).EndsWith(" · External.cs", StringComparison.Ordinal)),
                         "the file map omits references into other projects");
                     Click("NoTypes.cs, File");
                     Click("Open NoTypes.cs");
                     Require(Descendants(board).OfType<TextBlock>().Any(t => t.Text.StartsWith("No indexed types in this file.", StringComparison.Ordinal)),
                         "a declaration-free file has a labeled empty view");
+                    var emptyCanvas = Descendants(board).OfType<Canvas>().Single(c => c.ClipToBounds);
+                    var openEmptySource = CardActions(emptyCanvas).Single(action => AutomationProperties.GetName(action) == "Open source: NoTypes.cs");
+                    openEmptySource.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, openEmptySource));
+                    PumpUntil(() => tabs.SelectedItem is TabItem { Header: "NoTypes.cs", Content: FileDocumentView { Document: not null } },
+                        "the current file can be opened from the canvas even when there are no cards");
+                    item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
                     Click("Return to the previous view");
                     Click("Catalog.cs, File");
                     Click("Open Catalog.cs");
                     Click("SearchCatalog, Type");
-                    Require(Find("Uses type · SearchFile").IsEnabled && Descendants(board).OfType<System.Windows.Shapes.Polyline>().Any(),
-                        "the type reference is visible in the inspector and on the canvas");
+                    var follow = Action("SearchCatalog, Type", "Uses type · SearchFile");
+                    Require(follow.IsEnabled && Descendants(board).OfType<System.Windows.Shapes.Polyline>().Any(),
+                        "the type reference is visible in the card menu and on the canvas");
+                    follow.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, follow));
+                    Require(AutomationProperties.GetItemStatus(Find("SearchFile, Type")) == "Selected", "following a connection selects its target card");
                     Require(!Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Entry, Type"), "file scope excludes types in other files");
                     Click("Return to the previous view");
                     Click("Relationships.cs, File");
@@ -335,10 +352,10 @@ internal static class WhiteboardChecks
                         .SequenceEqual([new MapEdge(relationSource.Id, relationMember.Id, "Has field")]),
                         "direct nullable instance fields create one semantic edge; static fields and computed properties do not");
                     Require(graph.Edges.Contains(new MapEdge(relationSource.Id, relationReference.Id, "Uses type")) &&
-                        Find("Uses type · LineReference").IsEnabled && Find("Has field · LineMember").IsEnabled &&
-                        !Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) is
+                        Action("LineSource, Type", "Uses type · LineReference").IsEnabled && Action("LineSource, Type", "Has field · LineMember").IsEnabled &&
+                        !Actions("LineSource, Type").Any(b => AutomationProperties.GetName(b) is
                             "Uses type · LineBase" or "Uses type · ILineContract" or "Uses type · LineMember"),
-                        "plain references are a fallback rather than duplicate type connections in Details");
+                        "plain references are a fallback rather than duplicate connections in the card menu");
 
                     var triangle = Descendants(board).OfType<System.Windows.Shapes.Polygon>().Single(shape => shape.Points.Count == 3);
                     var diamond = Descendants(board).OfType<System.Windows.Shapes.Polygon>().Single(shape => shape.Points.Count == 4);
@@ -372,10 +389,10 @@ internal static class WhiteboardChecks
                     Require(Find("UnusedNested, Type").IsEnabled && !graph.Edges.Any(e => e.From == unused || e.To == unused),
                         "an otherwise unused nested type is indexed as a standalone card without relationships");
                     Require(graph.Edges.Contains(new MapEdge(owner, nodes["StoredNested"].Id, "Has field")) &&
-                        Find("Has field · Owner.StoredNested").IsEnabled &&
-                        !Descendants(board).OfType<Button>().Any(button =>
+                        Action("Owner, Type", "Has field · Owner.StoredNested").IsEnabled &&
+                        !Actions("Owner, Type").Any(button =>
                             AutomationProperties.GetName(button).StartsWith("Contains type ·", StringComparison.Ordinal)),
-                        "Details keeps the field relationship without treating nesting as a relationship");
+                        "the card menu keeps the field relationship without treating nesting as a relationship");
                     var stored = Bounds("StoredNested, Type");
                     var fieldMarker = Descendants(board).OfType<System.Windows.Shapes.Polygon>().Single(shape => shape.Points.Count == 4);
                     var fieldLine = Descendants(board).OfType<System.Windows.Shapes.Polyline>().Single();
@@ -384,7 +401,7 @@ internal static class WhiteboardChecks
                         "the only connector to the nested type stored in a field is a solid diamond connector");
                     Click("Return to the previous view");
                     Click("ParentLinks.cs, File");
-                    Require(!Descendants(board).OfType<Button>().Any(button =>
+                    Require(!Actions("ParentLinks.cs, File").Any(button =>
                         AutomationProperties.GetName(button).StartsWith("Has field ·", StringComparison.Ordinal)),
                         "no storage loop rolls up to the file card");
                     Click("Open ParentLinks.cs");
@@ -395,7 +412,7 @@ internal static class WhiteboardChecks
                     Require(selfEdges.SetEquals([new MapEdge(parentId, parentId, MapEdge.HasField), new MapEdge(fieldId, fieldId, MapEdge.HasField)]),
                         "a stored auto-property and explicit fields each make one self edge; computed, static and collection properties do not");
                     Click("ParentIgnore, Type");
-                    Require(Find("Has field · ParentIgnore").IsEnabled, "the self-reference is listed as storage in Details");
+                    Require(Action("ParentIgnore, Type", "Has field · ParentIgnore").IsEnabled, "the self-reference is listed as storage in the card menu");
                     var initialLoop = CheckParentLoop().Points.ToArray();
                     var parentBox = Bounds("ParentIgnore, Type");
                     Require(board.MoveCard(linkTypes["ComputedIgnore"].Id, new Point(parentBox.Right + 16, parentBox.Top)),
@@ -453,7 +470,9 @@ internal static class WhiteboardChecks
                     Click("Open Entry.cs");
                     Click("Entry, Type");
                     var entryType = graph.Nodes[entry.Parent!];
-                    Require(!Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Open Entry"),
+                    var typeActions = Actions("Entry, Type");
+                    Require(typeActions.Any(action => Equals(action.Header, "Open source")) &&
+                        !typeActions.Any(action => Equals(action.Header, "Look inside")),
                         "a type offers Open source, not Look inside");
                     ActivateCard(board, entryType);
                     PumpUntil(() => tabs.SelectedItem is TabItem { Header: "Entry.cs", Content: FileDocumentView { Document: not null } },
@@ -507,8 +526,8 @@ internal static class WhiteboardChecks
                     Require(Descendants(board).OfType<System.Windows.Shapes.Polyline>().Where(line => line.Points.Count == 2)
                         .Any(line => Math.Abs(line.Points[0].X - line.Points[1].X) > 2 && Math.Abs(line.Points[0].Y - line.Points[1].Y) > 2),
                         "an unobstructed relationship is drawn as a direct diagonal line");
-                    Require(Descendants(board).OfType<TextBlock>().Any(text => text.Text == "Calls · 4 call sites"),
-                        "the inspector explains the strong connection using static call-site count");
+                    Require(Action("LayoutCaller, Type", "Calls · 4 call sites · Strong").IsEnabled,
+                        "the card menu explains the strong connection using static call-site count");
                     Click("Return to the previous view");
                     OpenLayout();
                     Require(Bounds("LayoutCaller, Type") == mainBox && Bounds("Strong, Type") == strongBox && Bounds("Weak, Type") == weakBox,
@@ -562,21 +581,18 @@ internal static class WhiteboardChecks
                         "reset restores the automatic layout for the pinned card and displaced neighbor");
                     LayoutShell(715);
                     var compactCanvas = Descendants(board).OfType<Canvas>().Single(c => c.ClipToBounds);
-                    var details = Descendants(board.TabActions).OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Toggle selection details");
                     var rightSide = new Point(compactCanvas.ActualWidth - 10, 20);
-                    Require(board.CanDropAt(rightSide), "the unobscured compact canvas accepts a drop");
-                    details.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, details));
-                    board.UpdateLayout();
-                    Require(!board.CanDropAt(rightSide) && board.CanDropAt(new Point(10, 20)) && !board.CanDropAt(new Point(-1, 20)),
-                        "an open compact details overlay and points outside the canvas reject a drop");
-                    details.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, details));
+                    Require(board.CanDropAt(rightSide) && board.CanDropAt(new Point(10, 20)) &&
+                        !board.CanDropAt(new Point(-1, 20)) && !board.CanDropAt(new Point(compactCanvas.ActualWidth + 1, 20)),
+                        "the compact canvas accepts drops on either side, but not outside its bounds");
                     Layout();
                     Click("Return to the previous view");
                     Click("Entry.cs, File");
                     Click("Open Entry.cs");
                     Click("Zoom in");
                     var sourceOriginCamera = Camera();
-                    Click("Open source: Entry.cs");
+                    var openEntry = Action("Entry, Type", "Open source: Entry.cs");
+                    openEntry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, openEntry));
                     PumpUntil(() => ReferenceEquals(tabs.SelectedItem, entryTab), "Open source reuses the source document tab");
                     tabs.UpdateLayout();
                     Require(!Descendants(tabs).Contains(board.TabActions), "the Whiteboard toolbar does not appear on a source tab");
@@ -702,7 +718,7 @@ internal static class WhiteboardChecks
                     var tabCount = tabs.Items.Count;
                     item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
                     Click("App, Project");
-                    Click("Open App.csproj");
+                    Click("Open source: App.csproj");
                     PumpUntil(() => tabs.SelectedItem != null && !ReferenceEquals(((TabItem)tabs.SelectedItem).Content, board), "source jump finishes");
                     Require(ReferenceEquals(tabs.SelectedItem, aliasTab) && tabs.Items.Count == tabCount,
                         "source jump reuses a matching file identity under alternate casing");
@@ -715,7 +731,7 @@ internal static class WhiteboardChecks
                         return Task.Delay(Timeout.Infinite, token).ContinueWith(_ => { }, TaskScheduler.Default);
                     }
                     board.SourceRequested += ObserveSource;
-                    Click("Open App.csproj");
+                    Click("Open source: App.csproj");
                     Click("Lib, Project");
                     Require(sourceToken.IsCancellationRequested && ReferenceEquals(((TabItem)tabs.SelectedItem).Content, board),
                         "selecting a different card cancels the pending source jump");
@@ -1024,9 +1040,7 @@ internal static class WhiteboardChecks
                 void Click(string label)
                 {
                     Layout();
-                    var button = Descendants(board).Concat(Descendants(board.TabActions)).OfType<Button>()
-                        .Single(b => AutomationProperties.GetName(b) == label);
-                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
+                    ClickBoardAction(board, label);
                 }
                 RenderTargetBitmap Render()
                 {
@@ -1050,6 +1064,29 @@ internal static class WhiteboardChecks
         thread.Start();
         thread.Join();
         failure?.Throw();
+    }
+
+    private static IEnumerable<MenuItem> CardActions(FrameworkElement card)
+    {
+        var menu = card.ContextMenu ?? throw new InvalidOperationException("Whiteboard card has no action menu.");
+        menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent, menu));
+        return menu.Items.OfType<MenuItem>().SelectMany(item => item.HasItems ? item.Items.OfType<MenuItem>() : [item]);
+    }
+
+    private static void ClickBoardAction(ProjectWhiteboardView board, string label)
+    {
+        var buttons = Descendants(board).Concat(Descendants(board.TabActions)).OfType<Button>();
+        if (label.StartsWith("Open ", StringComparison.Ordinal))
+        {
+            var card = buttons.Single(button => AutomationProperties.GetItemStatus(button) == "Selected");
+            var action = CardActions(card).Single(item => AutomationProperties.GetName(item) == label);
+            action.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, action));
+        }
+        else
+        {
+            var button = buttons.Single(b => AutomationProperties.GetName(b) == label);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
+        }
     }
 
     private static void ActivateCard(ProjectWhiteboardView board, MapNode node) =>
