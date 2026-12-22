@@ -13,8 +13,8 @@
   <ItemGroup><PackageReference Include="Velopack" Version="[1.2.161]" /></ItemGroup>
   <ItemGroup><PackageReference Include="Markdig" Version="[1.6.0]" /></ItemGroup>
   <ItemGroup>
-    <PackageReference Include="YamlDotNet" Version="[18.1.1]" />
-    <!-- Upstream LICENSE.txt from the v18.1.1 tag; NuGet declares MIT but omits the text. -->
+    <PackageReference Include="YamlDotNet" Version="[18.1.2]" />
+    <!-- Upstream LICENSE.txt from the v18.1.2 tag; NuGet declares MIT but omits the text. -->
     <None Update="Extensions/Compose/YamlDotNet.LICENSE.txt" TargetPath="ThirdPartyLicenses/YamlDotNet.txt"
           CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
