@@ -11,7 +11,10 @@ internal sealed record MapNode(string Id, string? Parent, string Name, MapKind K
 {
     public override string ToString() => Name;
 }
-internal sealed record MapEdge(string From, string To, string Verb, int Count = 1);
+internal sealed record MapEdge(string From, string To, string Verb, int Count = 1)
+{
+    internal const string HasField = "Has field";
+}
 internal sealed record WhiteboardGraph(IReadOnlyDictionary<string, MapNode> Nodes, IReadOnlyList<MapEdge> Edges, string? Notice, WhiteboardWorkspace Workspace)
 {
     internal const string Root = "workspace";

@@ -4,14 +4,15 @@ namespace Builder.Windows;
 
 internal static class WhiteboardEdgeRoute
 {
-    internal static Point[] Route(IReadOnlyDictionary<string, Rect> boxes, string from, string to, bool reciprocal)
+    internal static Point[] Route(IReadOnlyDictionary<string, Rect> boxes, string from, string to, bool reciprocal,
+        double laneOffset = 0, double clearance = 5)
     {
         var source = boxes[from];
         var target = boxes[to];
-        var (start, end) = Endpoints(source, target, reciprocal);
+        var (start, end) = Endpoints(source, target, reciprocal, laneOffset);
         var direction = end - start;
         direction.Normalize();
-        var blockers = boxes.Select(pair => pair.Key == from || pair.Key == to ? pair.Value : Expanded(pair.Value, 5)).ToArray();
+        var blockers = boxes.Select(pair => pair.Key == from || pair.Key == to ? pair.Value : Expanded(pair.Value, clearance)).ToArray();
         if (Clear(start, end)) return [start, end];
 
         // Find the shortest clear polyline in a visibility graph of expanded card corners.
@@ -58,19 +59,19 @@ internal static class WhiteboardEdgeRoute
         }
     }
 
-    internal static Point[] Direct(Rect source, Rect target, bool reciprocal)
+    internal static Point[] Direct(Rect source, Rect target, bool reciprocal, double laneOffset = 0)
     {
-        var (start, end) = Endpoints(source, target, reciprocal);
+        var (start, end) = Endpoints(source, target, reciprocal, laneOffset);
         return [start, end];
     }
 
-    private static (Point Start, Point End) Endpoints(Rect source, Rect target, bool reciprocal)
+    private static (Point Start, Point End) Endpoints(Rect source, Rect target, bool reciprocal, double laneOffset)
     {
         var a = Center(source);
         var b = Center(target);
         var direction = b - a;
         direction.Normalize();
-        var lane = reciprocal ? new Vector(-direction.Y, direction.X) * 7 : default;
+        var lane = new Vector(-direction.Y, direction.X) * ((reciprocal ? 7 : 0) + laneOffset);
         return (Port(source, a + lane, direction) + direction * 2, Port(target, b + lane, -direction) - direction * 3);
     }
 

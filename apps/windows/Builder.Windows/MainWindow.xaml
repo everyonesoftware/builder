@@ -412,6 +412,9 @@
                                             <Setter Property="StrokeEndLineCap" Value="Round"/>
                                         </Style>
                                     </DockPanel.Resources>
+                                    <ContentPresenter HorizontalAlignment="Right" VerticalAlignment="Top"
+                                                      DockPanel.Dock="{Binding Content.(DockPanel.Dock), RelativeSource={RelativeSource Self}, FallbackValue=Right}"
+                                                      Content="{Binding WhiteboardTabActions, RelativeSource={RelativeSource AncestorType=local:MainWindow}}"/>
                                     <StackPanel x:Name="MsBuildInlayModes" DockPanel.Dock="Right" Orientation="Horizontal"
                                                 Margin="4,0,2,0" VerticalAlignment="Center" Visibility="Collapsed">
                                         <ToggleButton x:Name="MsBuildSourceOnly" Style="{StaticResource DocumentViewButton}"

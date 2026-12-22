@@ -121,6 +121,7 @@ public partial class MainWindow : Window
         if (tab != ExtensionsTab) ExtensionModeHelpPopup.IsOpen = false;
         if (tab?.Content is FileDocumentView) lastFileTab = tab;
         SetValue(ShowNewTerminalButtonPropertyKey, tab?.Content is WorkspaceSearchView or TerminalSessionView);
+        SetValue(WhiteboardTabActionsPropertyKey, (tab?.Content as ProjectWhiteboardView)?.TabActions);
         RefreshCSharpProjectCommands();
         RefreshPowerShellCommands();
         RefreshMarkdownModes();

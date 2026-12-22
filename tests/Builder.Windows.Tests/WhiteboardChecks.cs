@@ -46,7 +46,24 @@ internal static class WhiteboardChecks
         Write("App/Boundary.cs", "public class Boundary { public static void Test() => OtherProjectType.Invoke(); }");
         Write("App/Many.cs", string.Join('\n', Enumerable.Range(0, 32).Select(i => $"class Extra{i:00} {{ }}")));
         Write("App/Catalog.cs", "public record SearchFile(string Path); public record SearchCatalog(System.Collections.Generic.IReadOnlyList<SearchFile> Files);");
-        Write("App/Nested.cs", "public class Owner { private class UnusedNested {} }");
+        Write("App/Nested.cs", "public class Owner { private class UnusedNested {} private class StoredNested {} private StoredNested? value; }");
+        Write("App/MarkerClearance.cs", "class MarkerSource : MarkerTarget {} class MarkerTarget {} class MarkerBlocker {}");
+        Write("App/Relationships.cs", """
+            #nullable enable
+            class LineSource : LineBase, ILineContract
+            {
+                LineMember? first, second;
+                static LineReference? shared;
+                LineReference? Computed { get; set; }
+                LineReference? Read(LineReference input) => input;
+                LineBase? ReadBase() => this;
+                class NestedOnly { }
+            }
+            class LineBase { }
+            interface ILineContract { }
+            class LineMember { }
+            class LineReference { }
+            """);
         Write("App/Parts/Feature.cs", "partial class Feature { private int state; private partial void Complete(); }");
         Write("App/Other/Feature.cs", "partial class Feature { private partial void Complete() { state++; } public void Start() => Complete(); }");
         Write("App/NoTypes.cs", "// Source file without type declarations");
@@ -72,8 +89,13 @@ internal static class WhiteboardChecks
         var thread = new Thread(() =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            var relationshipCapture = Environment.GetEnvironmentVariable("BUILDER_WHITEBOARD_RELATIONSHIP_CAPTURE");
             try
             {
+#pragma warning disable WPF0001
+                if (!string.IsNullOrEmpty(relationshipCapture))
+                    _ = new Application { ThemeMode = ThemeMode.Dark, ShutdownMode = ShutdownMode.OnExplicitShutdown };
+#pragma warning restore WPF0001
                 var window = new MainWindow(Path.Combine(root, "map-settings"));
                 try
                 {
@@ -88,9 +110,53 @@ internal static class WhiteboardChecks
                     var tabs = (TabControl)window.FindName("DocumentTabs");
                     PumpUntil(() => tabs.SelectedItem is TabItem { Header: "Project Whiteboard" }, "whiteboard tab opens");
                     var board = (ProjectWhiteboardView)((TabItem)tabs.SelectedItem).Content;
-                    double layoutWidth = 360;
+                    double layoutWidth = 625;
+                    var shell = (FrameworkElement)window.Content;
+                    void LayoutShell(double width)
+                    {
+                        shell.Measure(new(width, 650));
+                        shell.Arrange(new(0, 0, width, 650));
+                        shell.UpdateLayout();
+                    }
                     Matrix Camera() => Descendants(board).OfType<Canvas>().Single(c => c.RenderTransform is TransformGroup).RenderTransform.Value;
                     PumpUntil(() => board.Graph is not null, "whiteboard discovers project manifests");
+                    CheckTabStrip(1100, sameRow: true);
+                    CheckTabStrip(600, sameRow: false);
+                    var columns = ((Grid)VisualTreeHelper.GetParent(tabs)).ColumnDefinitions;
+                    var explorerWidth = columns[0].Width;
+                    columns[0].Width = new(890);
+                    CheckTabStrip(1135, sameRow: false);
+                    var narrowTab = (TabItem)tabs.SelectedItem;
+                    var tabScroller = Descendants(tabs).OfType<ScrollViewer>().Single(s => Descendants(s).Contains(narrowTab));
+                    var close = Descendants(narrowTab).OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Close Project Whiteboard");
+                    var closeAt = close.TranslatePoint(new(close.ActualWidth, close.ActualHeight / 2), tabScroller);
+                    Require(tabScroller.ViewportWidth >= 140 && closeAt.X <= tabScroller.ViewportWidth && closeAt.X > close.ActualWidth,
+                        $"the selected tab and its close button remain reachable with Explorer widened (viewport: {tabScroller.ViewportWidth})");
+                    columns[0].Width = explorerWidth;
+
+                    void CheckTabStrip(double width, bool sameRow)
+                    {
+                        LayoutShell(width);
+                        var zoom = Descendants(tabs).OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Zoom in");
+                        var up = Descendants(tabs).OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Return to the previous view");
+                        var header = (TabItem)tabs.SelectedItem;
+                        var actions = Descendants(board.TabActions).OfType<Button>().Where(b => b.Visibility == Visibility.Visible).ToArray();
+                        var toolbarRight = actions.Max(b => b.TranslatePoint(new(b.ActualWidth, 0), tabs).X);
+                        var toolbarBottom = actions.Max(b => b.TranslatePoint(new(0, b.ActualHeight), tabs).Y);
+                        var tabCenter = header.TranslatePoint(new(0, header.ActualHeight / 2), tabs);
+                        var zoomCenter = zoom.TranslatePoint(new(0, zoom.ActualHeight / 2), tabs);
+                        var canvas = Descendants(board).OfType<Canvas>().Single(c => c.ClipToBounds);
+                        var upLeft = up.TranslatePoint(default, tabs).X;
+                        Require(!Descendants(board).Contains(zoom) && upLeft >= 0 && toolbarRight <= tabs.ActualWidth && tabs.ActualWidth - toolbarRight < 8 &&
+                            toolbarBottom <= board.TranslatePoint(default, tabs).Y &&
+                            (sameRow ? Math.Abs(zoomCenter.Y - tabCenter.Y) < 4 && upLeft > tabCenter.X + 30
+                                     : zoomCenter.Y > header.TranslatePoint(new(0, header.ActualHeight), tabs).Y && zoomCenter.Y < board.TranslatePoint(default, tabs).Y),
+                            $"Whiteboard actions stay right-aligned inside the tab strip ({width}: header center {tabCenter}, zoom center {zoomCenter}, actions right {toolbarRight}, strip width {tabs.ActualWidth})");
+                        Require(Math.Abs(canvas.TranslatePoint(new(0, canvas.ActualHeight), board).Y - board.ActualHeight) < 1 &&
+                            !Descendants(board).OfType<TextBox>().Any() &&
+                            !Descendants(board).OfType<TextBlock>().Any(t => t.Text.Contains("Drag cards to pin", StringComparison.Ordinal)),
+                            "the canvas extends to the bottom with no filter or instructional footer");
+                    }
                     var overview = board.Graph!;
                     var appOverview = overview.Children(WhiteboardGraph.Root).Single(n => n.Name == "App");
                     var libOverview = overview.Children(WhiteboardGraph.Root).Single(n => n.Name == "Lib");
@@ -106,7 +172,7 @@ internal static class WhiteboardChecks
                     Require(board.Scope == appOverview.Id, "drill-down enters the project without waiting for source analysis");
                     Click("Return to the previous view");
                     var rootCard = Find("App, Project");
-                    Require(Camera() == parentCamera, "Up restores the zoom and pan after the loading footer changes the canvas height");
+                    Require(Camera() == parentCamera, "Up restores the zoom and pan after the loading status changes the canvas height");
                     PumpUntil(() => board.Graph!.Children(appOverview.Id).Any(n => n.Name == "Entry.cs"), "drilling in indexes the newly unlocked source");
                     Require(board.Scope == WhiteboardGraph.Root && ReferenceEquals(Find("App, Project"), rootCard) &&
                         overview.Children(appOverview.Id).Count == 0,
@@ -116,7 +182,7 @@ internal static class WhiteboardChecks
                         "opening App skips source belonging to referenced or nested projects");
                     Require(!board.Graph.Nodes.Values.Any(n => n.Name is "BrokenNested" or "OwnedByBroken.cs"),
                         "an unreadable nested manifest still prevents its source from leaking into the parent project");
-                    layoutWidth = 920;
+                    layoutWidth = 1185;
                     var graph = board.Graph!;
                     var sourceProject = graph.Nodes.Values.Single(n => n.Name == "App");
                     var sourceCards = graph.Children(sourceProject.Id);
@@ -175,16 +241,12 @@ internal static class WhiteboardChecks
                     Require(graph.Notice?.StartsWith("Partial map", StringComparison.Ordinal) == true && !graph.Nodes.Values.Any(n => n.Name == "Bad"),
                         "invalid XML is skipped and coverage notice remains visible");
 
-                    void Layout()
-                    {
-                        board.Measure(new Size(layoutWidth, 570));
-                        board.Arrange(new Rect(0, 0, layoutWidth, 570));
-                        board.UpdateLayout();
-                    }
+                    void Layout() => LayoutShell(layoutWidth);
                     Button Find(string label)
                     {
                         Layout();
-                        return Descendants(board).OfType<Button>().Single(b => AutomationProperties.GetName(b) == label);
+                        return Descendants(board).Concat(Descendants(board.TabActions)).OfType<Button>()
+                            .Single(b => AutomationProperties.GetName(b) == label);
                     }
                     void Click(string label)
                     {
@@ -241,11 +303,66 @@ internal static class WhiteboardChecks
                         "the type reference is visible in the inspector and on the canvas");
                     Require(!Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Entry, Type"), "file scope excludes types in other files");
                     Click("Return to the previous view");
+                    Click("Relationships.cs, File");
+                    Click("Open Relationships.cs");
+                    Click("LineSource, Type");
+                    var relationSource = graph.Nodes.Values.Single(n => n.Name == "LineSource");
+                    var relationMember = graph.Nodes.Values.Single(n => n.Name == "LineMember");
+                    var relationReference = graph.Nodes.Values.Single(n => n.Name == "LineReference");
+                    Require(graph.Edges.Where(e => e.From == relationSource.Id && e.Verb == "Has field")
+                        .SequenceEqual([new MapEdge(relationSource.Id, relationMember.Id, "Has field")]),
+                        "direct nullable instance fields create one semantic edge; static fields and auto-properties do not");
+                    Require(graph.Edges.Contains(new MapEdge(relationSource.Id, relationReference.Id, "Uses type")) &&
+                        Find("Uses type · LineReference").IsEnabled && Find("Has field · LineMember").IsEnabled &&
+                        !Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) is
+                            "Uses type · LineBase" or "Uses type · ILineContract" or "Uses type · LineMember"),
+                        "plain references are a fallback rather than duplicate type connections in Details");
+
+                    var triangle = Descendants(board).OfType<System.Windows.Shapes.Polygon>().Single(shape => shape.Points.Count == 3);
+                    var diamond = Descendants(board).OfType<System.Windows.Shapes.Polygon>().Single(shape => shape.Points.Count == 4);
+                    var circle = Descendants(board).OfType<System.Windows.Shapes.Path>().Single(shape => shape.Data is EllipseGeometry);
+                    var originBounds = Bounds("LineSource, Type");
+                    var triangleTip = triangle.Points[1];
+                    var diamondTip = diamond.Points[0];
+                    var circleGeometry = (EllipseGeometry)circle.Data;
+                    var circleCenter = circleGeometry.Center;
+                    Require(triangle.Fill is null && PortDistance(triangleTip, Bounds("LineBase, Type")) < 5,
+                        "inheritance has a hollow triangle at the base type");
+                    Require(diamond.Fill == diamond.Stroke && PortDistance(diamondTip, originBounds) < 5,
+                        "field links have a filled diamond at the declaring type");
+                    Require(circle.Fill is null && PortDistance(circleCenter, originBounds) < 12,
+                        "implementation has a hollow circle at the implementing type");
+                    Require(!originBounds.Contains(circleCenter) && PortDistance(circleCenter, originBounds) >= circleGeometry.RadiusX,
+                        "an oblique connector leaves the full circle outside the card rather than clipping it");
+                    var polylines = Descendants(board).OfType<System.Windows.Shapes.Polyline>().ToArray();
+                    var referenceBounds = Bounds("LineReference, Type");
+                    var referenceArrow = polylines.Single(line => line.Points.Count == 3 && PortDistance(line.Points[1], referenceBounds) < 5);
+                    Require(polylines.All(line => line.StrokeDashArray.Count == 0 ||
+                        PortDistance(line.Points[^1], Bounds("NestedOnly, Type")) < 5),
+                        "only lexical nesting can produce a dashed connector in the type view");
+                    CheckRelationshipPixels(shell, triangle, circle, diamond, referenceArrow, relationshipCapture);
+                    Click("Return to the previous view");
                     Click("Nested.cs, File");
                     Click("Open Nested.cs");
                     var projectLines = Descendants(board).OfType<System.Windows.Shapes.Polyline>().ToArray();
-                    Require(projectLines.Count(line => line.StrokeDashArray.Count != 0) == 1,
-                        "the containment-only link uses a dashed connector while usage arrows remain solid");
+                    var stored = Bounds("StoredNested, Type");
+                    var nesting = projectLines.Where(line => line.StrokeDashArray.Count != 0).ToArray();
+                    var fieldMarker = Descendants(board).OfType<System.Windows.Shapes.Polygon>().Single(shape => shape.Points.Count == 4);
+                    var fieldLine = projectLines.Single(line => line.StrokeDashArray.Count == 0 && line.Points[0] == fieldMarker.Points[2]);
+                    Require(nesting.Length == 2 && nesting.Any(line => PortDistance(line.Points[^1], stored) < 5 && line.Points[^1] != fieldLine.Points[^1]),
+                        "a nested type stored in a field has separate dashed and diamond connectors on different ports");
+                    Click("Return to the previous view");
+                    Click("MarkerClearance.cs, File");
+                    Click("Open MarkerClearance.cs");
+                    var markerNodes = graph.Children(board.Scope).ToDictionary(n => n.Name);
+                    Require(board.MoveCard(markerNodes["MarkerSource"].Id, new Point(0, 0)) &&
+                        board.MoveCard(markerNodes["MarkerTarget"].Id, new Point(500, 0)) &&
+                        board.MoveCard(markerNodes["MarkerBlocker"].Id, new Point(273, 45.5)), "place a blocker six DIPs from the direct inheritance stem");
+                    Click("MarkerSource, Type");
+                    var routedMarker = Descendants(board).OfType<System.Windows.Shapes.Polygon>().Single(shape => shape.Points.Count == 3);
+                    var footprint = routedMarker.RenderedGeometry.GetRenderBounds(new Pen(routedMarker.Stroke, routedMarker.StrokeThickness));
+                    Require(!footprint.IntersectsWith(Bounds("MarkerBlocker, Type")) && footprint.Height >= 8,
+                        "the painted triangle clears a nearby third card and remains readable");
                     Click("Return to the previous view");
                     Click("Many.cs, File");
                     Click("Open Many.cs");
@@ -266,6 +383,9 @@ internal static class WhiteboardChecks
                         var card = Find(label);
                         return new(Canvas.GetLeft(card), Canvas.GetTop(card), card.Width, card.Height);
                     }
+                    static double PortDistance(Point p, Rect r) => r.Contains(p)
+                        ? Math.Min(Math.Min(p.X - r.Left, r.Right - p.X), Math.Min(p.Y - r.Top, r.Bottom - p.Y))
+                        : (p - new Point(Math.Clamp(p.X, r.Left, r.Right), Math.Clamp(p.Y, r.Top, r.Bottom))).Length;
                     var mainBox = Bounds("Main(), Function");
                     var strongBox = Bounds("Run(int), Function");
                     var weakBox = Bounds("Weak(), Function");
@@ -332,11 +452,9 @@ internal static class WhiteboardChecks
                     Click("Reset card positions in this view");
                     Require(Bounds("Main(), Function") == mainBox && Bounds("Run(int), Function") == strongBox,
                         "reset restores the automatic layout for the pinned card and displaced neighbor");
-                    board.Measure(new Size(450, 570));
-                    board.Arrange(new Rect(0, 0, 450, 570));
-                    board.UpdateLayout();
+                    LayoutShell(715);
                     var compactCanvas = Descendants(board).OfType<Canvas>().Single(c => c.ClipToBounds);
-                    var details = Descendants(board).OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Toggle selection details");
+                    var details = Descendants(board.TabActions).OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Toggle selection details");
                     var rightSide = new Point(compactCanvas.ActualWidth - 10, 20);
                     Require(board.CanDropAt(rightSide), "the unobscured compact canvas accepts a drop");
                     details.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, details));
@@ -348,6 +466,8 @@ internal static class WhiteboardChecks
                     Click("Return to the previous view");
                     Click("Open Entry.cs");
                     PumpUntil(() => tabs.SelectedItem is TabItem { Header: "Entry.cs" }, "Open source activates the source document tab");
+                    tabs.UpdateLayout();
+                    Require(!Descendants(tabs).Contains(board.TabActions), "the Whiteboard toolbar does not appear on a source tab");
                     Require(((TabItem)tabs.SelectedItem).Content is FileDocumentView { DeferCSharpAnalysis: true },
                         "a whiteboard source jump does not authorize C# project analysis");
                     window.OpenStartupPath(entry.Source!.Path).GetAwaiter().GetResult();
@@ -355,28 +475,27 @@ internal static class WhiteboardChecks
                         "explicitly opening the same file restores normal editor analysis policy");
                     item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
                     Require(ReferenceEquals(board, ((TabItem)tabs.SelectedItem).Content), "reopening reuses the board");
+                    tabs.UpdateLayout();
+                    Require(Descendants(tabs).Contains(board.TabActions), "returning to the Whiteboard restores its toolbar");
                     Click("Return to the previous view");
                     Click("Return to the previous view");
                     Require(board.Scope == app.Id, "Up restores the parent scene");
-                    var filter = Descendants(board).OfType<TextBox>().SingleOrDefault(b => AutomationProperties.GetName(b) == "Filter cards in this view");
-                    Require(filter is not null, "large scopes provide a local card filter");
-                    filter!.Text = "Entry";
-                    Require(Find("Entry.cs, File").IsEnabled && !Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Many.cs, File"),
-                        "filter shows matching files and removes nonmatches");
+                    Require(Find("Entry.cs, File").IsEnabled && Find("Many.cs, File").IsEnabled,
+                        "large scopes keep all their file cards available");
                     Click("Entry.cs, File");
                     Click("Open Entry.cs");
                     Click("Entry, Type");
                     Click("Open Entry");
-                    Require(board.Scope == entry.Parent && filter.Text.Length == 0, "drilling in resets the local filter");
+                    Require(board.Scope == entry.Parent, "drilling in opens the type's functions");
                     Require(!PressMouseButton(Find("Main(), Function"), MouseButton.XButton2) && board.Scope == entry.Parent,
                         "the forward mouse button does not alter the breadcrumb trail");
                     Require(PressMouseButton(Find("Main(), Function"), MouseButton.XButton1) && board.Scope == graph.Nodes[entry.Parent!].Parent,
                         "the mouse back button over a card returns exactly one breadcrumb level");
-                    Require(PressMouseButton(filter, MouseButton.XButton1) && board.Scope == app.Id, "Back from file restores the project");
-                    Require(filter.Text == "Entry", "returning restores the parent's filter");
-                    Require(PressMouseButton(filter, MouseButton.XButton1) && board.Scope == WhiteboardGraph.Root,
+                    var toolbarButton = Find("Zoom in");
+                    Require(PressMouseButton(toolbarButton, MouseButton.XButton1) && board.Scope == app.Id, "Back from file restores the project");
+                    Require(PressMouseButton(toolbarButton, MouseButton.XButton1) && board.Scope == WhiteboardGraph.Root,
                         "the mouse back button also works over Whiteboard controls");
-                    Require(!PressMouseButton(filter, MouseButton.XButton1) && board.Scope == WhiteboardGraph.Root,
+                    Require(!PressMouseButton(toolbarButton, MouseButton.XButton1) && board.Scope == WhiteboardGraph.Root,
                         "the mouse back button does nothing at the root");
 
                     var alias = Path.Combine(workspace.FullName, "App", "APP.csproj");
@@ -401,9 +520,9 @@ internal static class WhiteboardChecks
                     }
                     board.SourceRequested += ObserveSource;
                     Click("Open App.csproj");
-                    filter.Text = "Lib";
+                    Click("Lib, Project");
                     Require(sourceToken.IsCancellationRequested && ReferenceEquals(((TabItem)tabs.SelectedItem).Content, board),
-                        "filtering away a selected card cancels its pending source jump");
+                        "selecting a different card cancels the pending source jump");
                     board.SourceRequested -= ObserveSource;
 
                     var replacedFile = entry.Source.Path;
@@ -434,21 +553,80 @@ internal static class WhiteboardChecks
         Console.WriteLine("PASS whiteboard opens from View and maps local projects, type references, and overloads");
     }
 
+    private static void CheckRelationshipPixels(FrameworkElement shell, System.Windows.Shapes.Polygon triangle,
+        System.Windows.Shapes.Path circle, System.Windows.Shapes.Polygon diamond, System.Windows.Shapes.Polyline arrow, string? capture)
+    {
+        var width = (int)Math.Ceiling(shell.ActualWidth);
+        var height = (int)Math.Ceiling(shell.ActualHeight);
+        var visible = Render();
+        var pixels = Bytes(visible);
+        var triangleCenter = triangle.Points[0] + ((triangle.Points[1] - triangle.Points[0]) + (triangle.Points[2] - triangle.Points[0])) / 3;
+        var diamondCenter = diamond.Points[0] + (diamond.Points[2] - diamond.Points[0]) / 2;
+        Check(triangle, triangleCenter, filled: false);
+        Check(circle, ((EllipseGeometry)circle.Data).Center, filled: false);
+        Check(diamond, diamondCenter, filled: true);
+        Check(arrow, null, filled: false);
+        if (!string.IsNullOrEmpty(capture))
+        {
+            var png = new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(visible));
+            using var file = File.Create(capture);
+            png.Save(file);
+        }
+
+        void Check(System.Windows.Shapes.Shape marker, Point? sample, bool filled)
+        {
+            var opacity = marker.Opacity;
+            marker.Opacity = 0;
+            var hidden = Bytes(Render());
+            marker.Opacity = opacity;
+            Require(!pixels.AsSpan().SequenceEqual(hidden), $"{marker.GetType().Name} endpoint paints in the actual Whiteboard");
+            if (sample is not { } point) return;
+            var position = marker.TranslatePoint(point, shell);
+            var (x, y) = ((int)position.X, (int)position.Y);
+            Require(x >= 0 && x < width && y >= 0 && y < height, "the endpoint interior is within the rendered viewport");
+            var offset = (y * width + x) * 4;
+            Require(pixels.AsSpan(offset, 4).SequenceEqual(hidden.AsSpan(offset, 4)) != filled,
+                $"{marker.GetType().Name} endpoint paints only the intended interior");
+        }
+
+        RenderTargetBitmap Render()
+        {
+            shell.UpdateLayout();
+            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(shell);
+            return bitmap;
+        }
+        byte[] Bytes(RenderTargetBitmap bitmap)
+        {
+            var data = new byte[width * height * 4];
+            bitmap.CopyPixels(data, width * 4, 0);
+            return data;
+        }
+    }
+
     internal static void InspectBuilderCheckout(string repo, string captures)
     {
         ExceptionDispatchInfo? failure = null;
         var thread = new Thread(() =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            MainWindow? window = null;
             try
             {
 #pragma warning disable WPF0001
                 _ = new Application { ThemeMode = ThemeMode.Dark, ShutdownMode = ShutdownMode.OnExplicitShutdown };
 #pragma warning restore WPF0001
-                using var board = new ProjectWhiteboardView();
-                board.SetResourceReference(Control.BackgroundProperty, "SolidBackgroundFillColorBaseBrush");
+                window = new MainWindow(Path.Combine(captures, "settings"));
+                var shell = (FrameworkElement)window.Content;
+                var opening = window.OpenStartupPath(repo);
+                PumpUntil(() => opening.IsCompleted, "real Builder workspace opens");
+                opening.GetAwaiter().GetResult();
                 var timer = System.Diagnostics.Stopwatch.StartNew();
-                board.SetFolder(repo, MsBuildLocalFile.DirectoryIdentity(repo));
+                var menu = (MenuItem)window.FindName("ProjectWhiteboardItem");
+                menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
+                var tabs = (TabControl)window.FindName("DocumentTabs");
+                var board = (ProjectWhiteboardView)((TabItem)tabs.SelectedItem).Content;
                 PumpUntil(() => board.Graph is not null, "real Builder project discovery completes", 90000);
                 var overviewTime = timer.Elapsed;
                 Require(board.Graph!.Nodes.Values.All(n => n.Kind is MapKind.Workspace or MapKind.Project), "overview does not index real Builder source");
@@ -490,35 +668,34 @@ internal static class WhiteboardChecks
                 Console.WriteLine($"PASS live Builder checkout: overview {overviewTime.TotalMilliseconds:F0} ms; Builder.Core {coreTime.TotalSeconds:F2}s; Builder.Windows {windowsTime.TotalSeconds:F2}s");
                 Capture("whiteboard-windows-files.png");
                 Layout();
-                var filter = Descendants(board).OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "Filter cards in this view");
                 var queryFile = Path.GetFileName(query.Source!.Path);
                 Click(queryFile + ", File");
                 Click("Open " + queryFile);
                 Click("MainWindow, Type");
                 Click("Open MainWindow");
                 Capture("whiteboard-mainwindow-functions.png");
-                filter.Text = "QueryRoslynAsync";
                 Click(query.Name + ", Function");
                 Click("Show " + query.Name + " and its connections on the map");
                 Capture("whiteboard-calls.png");
 
                 void Layout()
                 {
-                    board.Measure(new(1180, 675));
-                    board.Arrange(new(0, 0, 1180, 675));
-                    board.UpdateLayout();
+                    shell.Measure(new(1440, 760));
+                    shell.Arrange(new(0, 0, 1440, 760));
+                    shell.UpdateLayout();
                 }
                 void Click(string label)
                 {
                     Layout();
-                    var button = Descendants(board).OfType<Button>().Single(b => AutomationProperties.GetName(b) == label);
+                    var button = Descendants(board).Concat(Descendants(board.TabActions)).OfType<Button>()
+                        .Single(b => AutomationProperties.GetName(b) == label);
                     button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
                 }
                 void Capture(string name)
                 {
                     Layout();
-                    var bitmap = new RenderTargetBitmap(1180, 675, 96, 96, PixelFormats.Pbgra32);
-                    bitmap.Render(board);
+                    var bitmap = new RenderTargetBitmap(1440, 760, 96, 96, PixelFormats.Pbgra32);
+                    bitmap.Render(shell);
                     var png = new PngBitmapEncoder();
                     png.Frames.Add(BitmapFrame.Create(bitmap));
                     using var file = File.Create(Path.Combine(captures, name));
@@ -526,6 +703,7 @@ internal static class WhiteboardChecks
                 }
             }
             catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+            finally { window?.Close(); }
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();

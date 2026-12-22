@@ -289,6 +289,19 @@ internal static class WhiteboardIndex
                             if (semantic.GetTypeInfo(entry.Type, token).Type is INamedTypeSymbol parent)
                                 Link(from, TypeId(parent, tree), type.TypeKind != TypeKind.Interface && parent.TypeKind == TypeKind.Interface ? "Implements" : "Inherits");
                     }
+                    else if (syntax is FieldDeclarationSyntax field)
+                    {
+                        // A field edge describes the declared type, not object ownership or a
+                        // generic argument/array element that the field might refer to indirectly.
+                        foreach (var variable in field.Declaration.Variables)
+                            if (semantic.GetDeclaredSymbol(variable, token) is IFieldSymbol
+                                { IsStatic: false, Type: INamedTypeSymbol { TypeKind: not TypeKind.Error } member } symbol)
+                            {
+                                var from = TypeId(symbol.ContainingType, tree);
+                                var to = TypeId(member, tree);
+                                if (from != to) Link(from, to, MapEdge.HasField);
+                            }
+                    }
                     else if (syntax is SimpleNameSyntax or ElementAccessExpressionSyntax or ElementBindingExpressionSyntax or ImplicitElementAccessSyntax)
                     {
                         var referenced = semantic.GetSymbolInfo(syntax, token).Symbol;

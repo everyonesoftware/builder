@@ -6,6 +6,11 @@ namespace Builder.Windows;
 
 public partial class MainWindow
 {
+    private static readonly DependencyPropertyKey WhiteboardTabActionsPropertyKey = DependencyProperty.RegisterReadOnly(
+        nameof(WhiteboardTabActions), typeof(FrameworkElement), typeof(MainWindow), new PropertyMetadata(null));
+    public static readonly DependencyProperty WhiteboardTabActionsProperty = WhiteboardTabActionsPropertyKey.DependencyProperty;
+    public FrameworkElement? WhiteboardTabActions => (FrameworkElement?)GetValue(WhiteboardTabActionsProperty);
+
     private MsBuildLocalFile.Identity? whiteboardFolderIdentity;
     private ProjectWhiteboardView? ActiveWhiteboard => DocumentTabs.Items.OfType<TabItem>()
         .Select(tab => tab.Content).OfType<ProjectWhiteboardView>().FirstOrDefault();

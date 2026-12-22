@@ -19,9 +19,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private readonly TranslateTransform translation = new();
     private readonly WrapPanel crumbs = new();
     private readonly StackPanel inspector = new() { Margin = new(14, 11, 14, 11) };
-    private readonly TextBlock status = new() { Margin = new(9, 3, 9, 5), TextWrapping = TextWrapping.Wrap };
-    private readonly TextBlock zoomLabel = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new(6, 0, 6, 0) };
-    private readonly TextBox filter = new() { Width = 132, Margin = new(4, 2, 5, 2), MaxLength = 160, ToolTip = "Filter cards in this view" };
+    private readonly TextBlock status = new() { Margin = new(9, 3, 9, 5), TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+    private readonly TextBlock zoomLabel = new() { Width = 37, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button refresh, back, fit, zoomIn, zoomOut, resetLayout;
     private readonly FrameworkElement inspectorPane;
     private readonly Dictionary<string, (Button Card, Rect Box)> cards = new(StringComparer.Ordinal);
@@ -29,7 +28,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private readonly Dictionary<(string Scope, bool Focused), Dictionary<string, (Point Point, bool Pinned)>> savedLayouts = [];
     private readonly Dictionary<string, TextBlock> pinLabels = new(StringComparer.Ordinal);
     private readonly List<(string From, string To, Shape[] Shapes)> lines = [];
-    private readonly Stack<(string Scope, string? Selected, bool Focused, string Filter, double Zoom, double X, double Y)> trail = new();
+    private readonly Stack<(string Scope, string? Selected, bool Focused, double Zoom, double X, double Y)> trail = new();
     private CancellationTokenSource? scan, sourceRequest;
     private WhiteboardIndex.Overview? overview;
     private readonly List<(string Id, WhiteboardGraph Graph)> recentProjects = [];
@@ -37,8 +36,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private string? folder, selection;
     private MsBuildLocalFile.Identity? identity;
     private string scope = WhiteboardGraph.Root;
-    private bool settingFilter, focused;
-    private bool noMatches;
+    private bool focused;
     private double fitScale = 1;
     private Point? dragStart;
     private Vector dragOrigin;
@@ -52,10 +50,10 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private Dictionary<string, MapNode[]> children = new(StringComparer.Ordinal);
     private ILookup<string, MapEdge>? incoming, outgoing;
     private MapEdge[] sceneEdges = [];
-    private MapEdge[] scopeEdges = [];
 
     internal WhiteboardGraph? Graph { get; private set; }
     internal string Scope => scope;
+    internal FrameworkElement TabActions { get; }
     internal event Func<MapSource, WhiteboardGraph, CancellationToken, Task>? SourceRequested;
 
     internal ProjectWhiteboardView()
@@ -68,37 +66,35 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         var top = new StackPanel { Margin = new(6, 5, 6, 4) };
         DockPanel.SetDock(top, Dock.Top);
         frame.Children.Add(top);
-        var tools = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         top.Children.Add(crumbs);
-        top.Children.Add(tools);
-        back = Tool(tools, "Up", "Return to the previous view", () => Up());
-        zoomOut = Tool(tools, "−", "Zoom out", () => Zoom(.81, ZoomAnchor()));
+        top.Children.Add(status);
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        var tools = new WrapPanel { Margin = new(4, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
+        DockPanel.SetDock(tools, Dock.Right);
+        TabActions = tools;
+        tools.PreviewMouseDown += MouseNavigation;
+        tools.PreviewKeyDown += KeyboardInput;
+        Button ActionButton(string text, string help, Action action)
+        {
+            var button = Tool(tools, text, help, action);
+            button.MinWidth = 0;
+            button.Width = 25;
+            button.Height = 28;
+            button.Margin = new(.5, 1, .5, 1);
+            button.Padding = new(0);
+            return button;
+        }
+        back = ActionButton("Up", "Return to the previous view", Up);
+        zoomOut = ActionButton("−", "Zoom out", () => Zoom(.81, ZoomAnchor()));
         tools.Children.Add(zoomLabel);
-        zoomIn = Tool(tools, "+", "Zoom in", () => Zoom(1.24, ZoomAnchor()));
-        fit = Tool(tools, "Fit", "Fit map to viewport", Fit);
-        resetLayout = Tool(tools, "Reset layout", "Reset card positions in this view", () =>
+        zoomIn = ActionButton("+", "Zoom in", () => Zoom(1.24, ZoomAnchor()));
+        fit = ActionButton("Fit", "Fit map to viewport", Fit);
+        resetLayout = ActionButton("↶", "Reset card positions in this view", () =>
         {
             savedLayouts.Remove((scope, focused));
             Render();
         });
-        refresh = Tool(tools, "Refresh", "Reindex the opened folder", BeginScan);
-        DockPanel.SetDock(status, Dock.Bottom);
-        frame.Children.Add(status);
-        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
-
-        var bottom = new WrapPanel { Margin = new(6, 4, 6, 2), HorizontalAlignment = HorizontalAlignment.Right };
-        DockPanel.SetDock(bottom, Dock.Bottom);
-        frame.Children.Add(bottom);
-        bottom.Children.Add(Body("Filter"));
-        bottom.Children.Add(filter);
-        AutomationProperties.SetName(filter, "Filter cards in this view");
-        filter.TextChanged += (_, _) =>
-        {
-            if (settingFilter) return;
-            CancelSource();
-            selection = null;
-            Render();
-        };
+        refresh = ActionButton("↻", "Reindex the opened folder", BeginScan);
 
         var region = new Grid();
         region.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
@@ -114,7 +110,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         region.Children.Add(border);
         inspectorPane = border;
         var detailsOpen = false;
-        var details = Tool(tools, "Details", "Toggle selection details", () =>
+        var details = ActionButton("◫", "Toggle selection details", () =>
         {
             detailsOpen = !detailsOpen;
             inspectorPane.Visibility = detailsOpen ? Visibility.Visible : Visibility.Collapsed;
@@ -122,6 +118,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         details.Visibility = Visibility.Collapsed;
         region.SizeChanged += (_, e) =>
         {
+            // Preserve the tab viewport when the window or Explorer splitter narrows the document area.
+            DockPanel.SetDock(tools, e.NewSize.Width < 390 ? Dock.Bottom : Dock.Right);
             var compact = e.NewSize.Width < 480;
             details.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
             inspectorPane.Visibility = !compact || detailsOpen ? Visibility.Visible : Visibility.Collapsed;
@@ -169,7 +167,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         trail.Clear();
         selection = null;
         focused = false;
-        SetFilter("");
         if (folder is not { } path || identity is not { } id) { Render(); return; }
         var request = scan = new CancellationTokenSource();
         var token = request.Token;
@@ -276,7 +273,13 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         sourceRequest = null;
     }
 
-    internal void ShowSourceError() => status.Text = "Source is no longer available. Refresh the map and try again.";
+    internal void ShowSourceError() => ShowStatus("Source is no longer available. Refresh the map and try again.");
+
+    private void ShowStatus(string? message)
+    {
+        status.Text = message ?? "";
+        status.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
+    }
 
     private IEnumerable<MapNode> Children(string id) => children.TryGetValue(id, out var result) ? result : [];
     private bool CanLookInside(string id) => Graph?.Nodes[id].Kind is MapKind.Project or MapKind.File || children.ContainsKey(id);
@@ -294,14 +297,13 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         crumbs.Children.Clear();
         inspector.Children.Clear();
         refresh.IsEnabled = folder is not null;
-        filter.IsEnabled = Graph is not null;
         zoomIn.IsEnabled = zoomOut.IsEnabled = fit.IsEnabled = Graph is not null;
         back.IsEnabled = trail.Count > 0;
         resetLayout.IsEnabled = Graph is not null && savedLayouts.ContainsKey((scope, focused));
         if (Graph is not { } graph)
         {
             zoomLabel.Text = "";
-            status.Text = folder is null ? "Open a folder to map a C# project." : scan is not null ? "Finding C# projects…" : "Couldn’t index this folder. Open a local folder or try Refresh.";
+            ShowStatus(folder is null ? "Open a folder to map a C# project." : scan is not null ? "Finding C# projects…" : "Couldn’t index this folder. Open a local folder or try Refresh.");
             inspector.Children.Add(Body("Project Whiteboard", heading: true));
             inspector.Children.Add(Body("Browse project structure, dependencies, and C# calls without running project code."));
             return;
@@ -317,16 +319,10 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         var directIds = direct.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
         var related = focused ? Connections(scope).Select(e => e.From == scope ? e.To : e.From).Where(id => id != scope)
             .Distinct(StringComparer.Ordinal).Select(id => graph.Nodes[id]).Where(n => OwningProject(n) == OwningProject(graph.Nodes[scope])).ToArray() : [];
-        var query = filter.Text.Trim();
         var all = direct.Concat(Sort(related)).ToArray();
-        var visible = all.Where(n => query.Length == 0 || n.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-            n.Detail.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
-        noMatches = query.Length != 0 && visible.Length == 0;
-        var fullEdges = scopeEdges = ProjectEdges(graph, all);
-        PositionCards(all, fullEdges, !focused && graph.Nodes[scope].Kind != MapKind.Type);
-        var shown = visible.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
-        sceneEdges = fullEdges.Where(e => shown.Contains(e.From) && shown.Contains(e.To)).ToArray();
-        LayoutCards(visible, directIds);
+        sceneEdges = ProjectEdges(graph, all);
+        PositionCards(all, sceneEdges, !focused && graph.Nodes[scope].Kind != MapKind.Type);
+        LayoutCards(all, directIds);
         DrawEdges();
         UpdateSelection();
         Fit();
@@ -421,38 +417,165 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             }
             if (from is not null && to is not null && from != to)
             {
+                // Fields still contribute their ordinary type references to the file view.
+                // The diamond only describes a relationship between actual type cards.
+                if (edge.Verb == MapEdge.HasField && !BetweenTypes(from, to)) continue;
                 var projected = new MapEdge(from, to, edge.Verb);
                 scene[projected] = scene.GetValueOrDefault(projected) + edge.Count;
             }
         }
-        return scene.Select(pair => pair.Key with { Count = pair.Value }).OrderBy(e => e.From, StringComparer.Ordinal).ThenBy(e => e.To, StringComparer.Ordinal)
+        var specific = scene.Keys.Where(e => TypeEnd(e.Verb) != EdgeEnd.Arrow && BetweenTypes(e.From, e.To))
+            .Select(e => (e.From, e.To)).ToHashSet();
+        return scene.Where(pair => pair.Key.Verb != "Uses type" || !specific.Contains((pair.Key.From, pair.Key.To)))
+            .Select(pair => pair.Key with { Count = pair.Value }).OrderBy(e => e.From, StringComparer.Ordinal).ThenBy(e => e.To, StringComparer.Ordinal)
             .ThenBy(e => e.Verb, StringComparer.Ordinal).ToArray();
+
+        bool BetweenTypes(string from, string to) => graph.Nodes[from].Kind == MapKind.Type && graph.Nodes[to].Kind == MapKind.Type;
     }
+
+    private enum EdgeEnd { Arrow, Diamond, Circle, Triangle }
+
+    private static EdgeEnd TypeEnd(string verb) => verb switch
+    {
+        "Inherits" => EdgeEnd.Triangle,
+        "Implements" => EdgeEnd.Circle,
+        MapEdge.HasField => EdgeEnd.Diamond,
+        _ => EdgeEnd.Arrow,
+    };
 
     private void DrawEdges()
     {
         var boxes = cards.ToDictionary(pair => pair.Key, pair => pair.Value.Box, StringComparer.Ordinal);
         var directions = sceneEdges.Select(edge => (edge.From, edge.To)).ToHashSet();
+        var semanticPairs = sceneEdges.Where(edge => edge.Verb != "Contains type").Select(edge => (edge.From, edge.To)).ToHashSet();
         var routingBudget = 96;
-        // One arrow per direction. Keep individual relationship kinds in the inspector.
-        var arrows = sceneEdges.GroupBy(e => (e.From, e.To)).Select(g => (g.Key.From, g.Key.To,
-            Count: g.Sum(e => (long)e.Count), Containment: g.All(e => e.Verb == "Contains type")));
-        foreach (var edge in arrows.OrderByDescending(e => e.From == selection || e.To == selection)
+        // One semantic line per direction, with lexical nesting in a separate dashed lane.
+        // Additional specific relationships still appear separately in Details.
+        var connectors = sceneEdges.GroupBy(e => (e.From, e.To, Containment: e.Verb == "Contains type")).Select(g => (g.Key.From, g.Key.To,
+            Count: g.Sum(e => (long)e.Count), g.Key.Containment,
+            End: Graph!.Nodes[g.Key.From].Kind == MapKind.Type && Graph.Nodes[g.Key.To].Kind == MapKind.Type
+                ? g.Max(e => TypeEnd(e.Verb)) : EdgeEnd.Arrow));
+        foreach (var edge in connectors.OrderByDescending(e => e.From == selection || e.To == selection)
             .ThenBy(e => e.Containment).ThenByDescending(e => e.Count))
         {
             var reciprocal = directions.Contains((edge.To, edge.From));
-            var points = routingBudget-- > 0 ? WhiteboardEdgeRoute.Route(boxes, edge.From, edge.To, reciprocal) : [];
-            if (points.Length < 2) points = WhiteboardEdgeRoute.Direct(boxes[edge.From], boxes[edge.To], reciprocal);
-            var end = points[^1];
-            var tangent = end - points[^2];
-            tangent.Normalize();
-            var normal = new Vector(-tangent.Y, tangent.X) * 4;
-            var line = new Polyline { Points = new(points), IsHitTestVisible = false, StrokeThickness = 1.4 };
-            var arrow = new Polyline { Points = [end - tangent * 8 + normal, end, end - tangent * 8 - normal], IsHitTestVisible = false, StrokeThickness = 1.4 };
+            var lane = edge.Containment && semanticPairs.Contains((edge.From, edge.To)) ? 14 : 0;
+            var source = boxes[edge.From];
+            var target = boxes[edge.To];
+            // Reserve space for the marker's full half-width plus the selected stroke, not just the stem.
+            var points = routingBudget-- > 0 ? WhiteboardEdgeRoute.Route(boxes, edge.From, edge.To, reciprocal, lane,
+                clearance: edge.End == EdgeEnd.Arrow ? 6 : 10) : [];
+            var fallback = points.Length < 2;
+            if (fallback) points = WhiteboardEdgeRoute.Direct(source, target, reciprocal, lane);
+            var markerRoom = fallback ? MarkerRoom(boxes, edge.From, edge.To,
+                edge.End is EdgeEnd.Circle or EdgeEnd.Diamond ? points[0] : points[^1]) : double.PositiveInfinity;
+            var (marker, stub) = CreateEdgeMarker(edge.End, points, source, target, markerRoom);
+            var line = new Polyline { Points = new(points), IsHitTestVisible = false };
             if (edge.Containment) line.StrokeDashArray = [3, 2];
-            lines.Add((edge.From, edge.To, [line, arrow]));
-            world.Children.Add(line);
-            world.Children.Add(arrow);
+            Shape[] shapes = stub is null ? [line, marker] : [line, marker, stub];
+            lines.Add((edge.From, edge.To, shapes));
+            foreach (var shape in shapes) world.Children.Add(shape);
+        }
+    }
+
+    private static double MarkerRoom(Dictionary<string, Rect> boxes, string from, string to, Point port)
+    {
+        var room = double.PositiveInfinity;
+        foreach (var (id, box) in boxes)
+        {
+            if (id == from || id == to) continue;
+            var x = port.X - Math.Clamp(port.X, box.Left, box.Right);
+            var y = port.Y - Math.Clamp(port.Y, box.Top, box.Bottom);
+            room = Math.Min(room, x * x + y * y);
+        }
+        return Math.Max(0, Math.Sqrt(room) - 1.25);
+    }
+
+    private static (Shape Marker, Line? Stub) CreateEdgeMarker(EdgeEnd kind, Point[] route, Rect source, Rect target, double markerRoom)
+    {
+        var atSource = kind is EdgeEnd.Circle or EdgeEnd.Diamond;
+        var tip = atSource ? route[0] : route[^1];
+        var inward = (atSource ? route[1] : route[^2]) - tip;
+        var length = inward.Length;
+        inward.Normalize();
+        var normal = new Vector(-inward.Y, inward.X);
+        // Stop the stem at the marker so hollow shapes don't have a line through them.
+        // Short endpoint segments proportionally shrink the marker rather than passing its bend.
+        var size = kind == EdgeEnd.Diamond ? 24 : kind == EdgeEnd.Arrow ? 8 : 16;
+        var width = kind == EdgeEnd.Arrow ? 4 : 8;
+        var ratio = Math.Min(1, length / size);
+        var lead = 0.0;
+        if (kind != EdgeEnd.Arrow)
+            (ratio, lead) = MarkerClearance(kind, atSource ? source : target, tip, inward, length, size);
+        // The routing-budget fallback can cut across cards. Fit the endpoint within a
+        // conservative clear radius around its port, even when the rest of the stem takes a shortcut.
+        var reach = new Vector(lead + size * ratio, width * ratio).Length;
+        var fit = reach > 0 ? Math.Min(1, markerRoom / reach) : 1;
+        ratio *= fit;
+        lead *= fit;
+        Line? stub = null;
+        if (lead > .01)
+        {
+            var port = tip;
+            tip += inward * lead;
+            stub = new Line { X1 = port.X, Y1 = port.Y, X2 = tip.X, Y2 = tip.Y, IsHitTestVisible = false };
+        }
+        var join = tip + inward * (size * ratio);
+        var halfWidth = normal * (width * ratio);
+        Shape marker;
+        switch (kind)
+        {
+            case EdgeEnd.Triangle:
+                route[^1] = join;
+                marker = new Polygon { Points = [join + halfWidth, tip, join - halfWidth] };
+                break;
+            case EdgeEnd.Circle:
+                route[0] = join;
+                var radius = 8 * ratio;
+                marker = new Path { Data = new EllipseGeometry(tip + inward * radius, radius, radius) };
+                break;
+            case EdgeEnd.Diamond:
+                route[0] = join;
+                var center = tip + inward * (12 * ratio);
+                marker = new Polygon { Points = [tip, center + halfWidth, join, center - halfWidth] };
+                marker.SetBinding(Shape.FillProperty, new System.Windows.Data.Binding(nameof(Shape.Stroke)) { Source = marker });
+                break;
+            default:
+                marker = new Polyline { Points = [join + halfWidth, tip, join - halfWidth] };
+                break;
+        }
+        marker.IsHitTestVisible = false;
+        marker.StrokeLineJoin = PenLineJoin.Round;
+        return (marker, stub);
+    }
+
+    private static (double Scale, double Lead) MarkerClearance(EdgeEnd kind, Rect card, Point port, Vector inward, double length, int size)
+    {
+        var bestScale = 0.0;
+        var bestLead = 0.0;
+        Consider(port.X - card.Right, inward.X);
+        Consider(card.Left - port.X, -inward.X);
+        Consider(port.Y - card.Bottom, inward.Y);
+        Consider(card.Top - port.Y, -inward.Y);
+        return bestScale > 0 ? (bestScale, bestLead) : (Math.Min(1, length / size), 0);
+
+        void Consider(double clearance, double perpendicular)
+        {
+            if (clearance < 0 || perpendicular < 0) return;
+            // Project the marker's widest point onto the outward normal of this card face.
+            // Leave room for the selected stroke, without bending the connector away from its route.
+            clearance = Math.Max(0, clearance - 1.25);
+            var sideways = Math.Sqrt(Math.Max(0, 1 - perpendicular * perpendicular));
+            var overhang = kind switch
+            {
+                EdgeEnd.Circle => 8 * (1 - perpendicular),
+                EdgeEnd.Diamond => 8 * sideways - 12 * perpendicular,
+                _ => 8 * sideways - 16 * perpendicular,
+            };
+            var scale = Math.Min(1, length / size);
+            if (overhang > 0) scale = Math.Min(scale, (clearance + perpendicular * length) / (overhang + perpendicular * size));
+            var lead = perpendicular > 0 ? Math.Max(0, (scale * overhang - clearance) / perpendicular) : 0;
+            if (scale > bestScale || scale == bestScale && lead < bestLead) (bestScale, bestLead) = (scale, lead);
         }
     }
 
@@ -502,7 +625,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             Tool(inspector, "Open source", (node.Kind == MapKind.File ? "Open source: " : "Open ") + System.IO.Path.GetFileName(source.Path), () => OpenSource(source));
         if (selection is not null)
         {
-            var links = scopeEdges.Where(e => e.From == node.Id || e.To == node.Id).ToArray();
+            var links = sceneEdges.Where(e => e.From == node.Id || e.To == node.Id).ToArray();
             if (node.Kind == MapKind.Function && !(focused && node.Id == scope) && Connections(node.Id).Any(e =>
                 (e.From != e.To) && OwningProject(graph.Nodes[e.From == node.Id ? e.To : e.From]) == OwningProject(node)))
                 Tool(inspector, "Focus connections", $"Show {node.Name} and its connections on the map", () => Navigate(node.Id, focusConnections: true));
@@ -517,20 +640,16 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             }
             if (links.Length > 30) inspector.Children.Add(Body($"{links.Length - 30} more connections not listed."));
         }
-        var hint = focused ? "Connections" : graph.Nodes[scope].Kind switch
-        {
-            MapKind.Workspace => "C# projects", MapKind.Project => "Project source files", MapKind.File => "File types", _ => "Type functions"
-        };
         if (scope == indexingProject || scope == failedProject)
         {
-            status.Text = scope == failedProject ? "Couldn’t index C# source. Go up and reopen the project, or try Refresh." : "Indexing C# source…";
+            ShowStatus(scope == failedProject ? "Couldn’t index C# source. Go up and reopen the project, or try Refresh." : "Indexing C# source…");
             return;
         }
         var notice = scope == WhiteboardGraph.Root ? overview?.Graph.Notice : graph.Notice;
-        status.Text = (noMatches ? "No matching cards in this view." : !focused && cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.Project
+        var empty = !focused && cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.Project
             ? "No indexed C# source files in this project." : !focused && cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.File
-            ? "No indexed types in this file." : $"{hint} · {cards.Count:N0} cards · Drag cards to pin · Drag background to pan · Scroll to zoom") +
-            (notice is not null ? "  |  " + notice : "");
+            ? "No indexed types in this file." : null;
+        ShowStatus(empty is not null && notice is not null ? $"{empty} {notice}" : empty ?? notice);
     }
 
     private void Follow(MapNode target)
@@ -538,7 +657,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         if (cards.TryGetValue(target.Id, out var card)) { Select(target.Id); Reveal(card.Box, readable: true); card.Card.Focus(); return; }
         if (target.Parent is not { } parent) return;
         if (parent != scope) Navigate(parent);
-        if (filter.Text.Length != 0) { SetFilter(""); Render(); }
         Select(target.Id);
         if (cards.TryGetValue(target.Id, out card)) { Reveal(card.Box, readable: true); card.Card.Focus(); }
     }
@@ -579,11 +697,10 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private void Navigate(string id, bool focusConnections = false)
     {
         CancelSource();
-        trail.Push((scope, selection, focused, filter.Text, scale.ScaleX, translation.X, translation.Y));
+        trail.Push((scope, selection, focused, scale.ScaleX, translation.X, translation.Y));
         scope = id;
         focused = focusConnections;
         selection = focused ? id : null;
-        SetFilter("");
         Render();
         canvas.Focus();
     }
@@ -600,20 +717,12 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         scope = parent.Scope;
         selection = parent.Selected;
         focused = parent.Focused;
-        SetFilter(parent.Filter);
         Render();
-        // Let a wrapping status or toolbar resize the canvas before restoring the saved camera.
+        // Let the breadcrumb and status resize the canvas before restoring the saved camera.
         UpdateLayout();
         SetZoom(parent.Zoom, parent.X, parent.Y);
         if (selection is { } previousId && cards.TryGetValue(previousId, out var card)) card.Card.Focus();
         else canvas.Focus();
-    }
-
-    private void SetFilter(string text)
-    {
-        settingFilter = true;
-        filter.Text = text;
-        settingFilter = false;
     }
 
     private void Fit()
@@ -864,7 +973,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         {
             if (from != preview?.Id && to != preview?.Id && !settlingOffsets.ContainsKey(from) && !settlingOffsets.ContainsKey(to)) continue;
             ((Polyline)shapes[0]).Points = [Center(from), Center(to)];
-            shapes[1].Opacity = 0;
+            foreach (var marker in shapes.Skip(1)) marker.Opacity = 0;
         }
 
         Point Center(string id)
@@ -896,9 +1005,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }
         if (Graph is null || Keyboard.Modifiers != ModifierKeys.None) return;
         if (e.Key == Key.Escape && movingCard) EndCardDrag();
-        else if (e.Key == Key.Escape && filter.IsKeyboardFocusWithin && filter.Text.Length > 0) filter.Clear();
         else if (e.Key == Key.F5) BeginScan();
-        else if (filter.IsKeyboardFocusWithin) return;
         else if (e.Key == Key.Escape && trail.Count > 0) Up();
         else if (e.Key is Key.Add or Key.OemPlus) Zoom(1.24, ZoomAnchor());
         else if (e.Key is Key.Subtract or Key.OemMinus) Zoom(.81, ZoomAnchor());
