@@ -1,16 +1,16 @@
-using System.IO;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using Builder.Extensions.Api;
 using Markdig;
 using Markdig.Extensions.Tables;
 using Markdig.Renderers;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.Markdown;
 
-internal sealed record MarkdownAnalysis(HighlightSpan[] Highlights, SourceDiagnostic[] Warnings, XElement? Preview)
+public sealed class MarkdownExtension : ISourceAnalysisExtension
 {
     private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
         .DisableHtml().UsePipeTables(new PipeTableOptions { UseGfmRules = true }).UseTaskLists().UseAutoLinks().UseEmphasisExtras(Markdig.Extensions.EmphasisExtras.EmphasisExtraOptions.Strikethrough)
@@ -19,36 +19,42 @@ internal sealed record MarkdownAnalysis(HighlightSpan[] Highlights, SourceDiagno
     private const int MaxPreviewLength = 512 * 1024;
     private const int MaxPreviewNodes = 12_000;
 
-    internal static MarkdownAnalysis Parse(string text, CancellationToken cancellation)
+    // Source analysis has no extra size limit beyond the host's document limit. Preview has its own budget.
+    public int MaxSourceLength => int.MaxValue;
+
+    public bool Supports(string filePath) => Path.GetExtension(filePath).ToLowerInvariant() is ".md" or ".markdown";
+
+    public SourceAnalysis Analyze(IExtensionDocument snapshot, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
+        var text = snapshot.Text;
         var document = Markdig.Markdown.Parse(text, Pipeline);
-        List<HighlightSpan> tokens = [];
+        List<SourceHighlight> tokens = [];
         List<SourceDiagnostic> warnings = [];
         foreach (var item in document.Descendants())
         {
             cancellation.ThrowIfCancellationRequested();
             switch (item)
             {
-                case HeadingBlock: Add(item.Span, 0); break;
+                case HeadingBlock: Add(item.Span, SourceHighlightKind.Heading); break;
                 case QuoteBlock when item.Span.Start < text.Length:
-                    Add(new SourceSpan(item.Span.Start, item.Span.Start), 3); break;
+                    Add(new SourceSpan(item.Span.Start, item.Span.Start), SourceHighlightKind.Markup); break;
                 case ListItemBlock:
-                    Add(new SourceSpan(item.Span.Start, Math.Min(item.Span.End, item.Span.Start + 1)), 3); break;
-                case ThematicBreakBlock: Add(item.Span, 3); break;
-                case LinkInline or AutolinkInline: Add(item.Span, 0); break;
-                case CodeInline: Add(item.Span, 2); break;
-                case EmphasisInline: Add(item.Span, 1); break;
+                    Add(new SourceSpan(item.Span.Start, Math.Min(item.Span.End, item.Span.Start + 1)), SourceHighlightKind.Markup); break;
+                case ThematicBreakBlock: Add(item.Span, SourceHighlightKind.Markup); break;
+                case LinkInline or AutolinkInline: Add(item.Span, SourceHighlightKind.Link); break;
+                case CodeInline: Add(item.Span, SourceHighlightKind.Code); break;
+                case EmphasisInline: Add(item.Span, SourceHighlightKind.Emphasis); break;
                 case FencedCodeBlock fence:
-                    Add(fence.Span, 2);
+                    Add(fence.Span, SourceHighlightKind.Code);
                     if (fence.ClosingFencedCharCount == 0 && warnings.Count < 2_000)
                         warnings.Add(new(fence.Span.Start, fence.OpeningFencedCharCount, "Code fence is not closed."));
                     break;
-                case CodeBlock: Add(item.Span, 2); break;
+                case CodeBlock: Add(item.Span, SourceHighlightKind.Code); break;
                 case ParagraphBlock paragraph when warnings.Count < 2_000: FindIncompleteLinks(paragraph); break;
             }
         }
-        var highlights = new List<HighlightSpan>(tokens.Count);
+        var highlights = new List<SourceHighlight>(tokens.Count);
         foreach (var token in tokens.OrderBy(t => t.Start).ThenByDescending(t => t.Length))
         {
             var start = highlights.Count == 0 ? token.Start : Math.Max(token.Start, highlights[^1].Start + highlights[^1].Length);
@@ -71,9 +77,9 @@ internal sealed record MarkdownAnalysis(HighlightSpan[] Highlights, SourceDiagno
             }
             catch (XmlException) { /* A preview conversion failure must not discard source analysis. */ }
         }
-        return new(highlights.ToArray(), warnings.OrderBy(w => w.Start).ToArray(), preview);
+        return new(highlights.ToArray(), warnings.OrderBy(w => w.Start).ToArray(), [], preview);
 
-        void Add(SourceSpan span, int kind)
+        void Add(SourceSpan span, SourceHighlightKind kind)
         {
             if (tokens.Count < 250_000 && span.Start >= 0 && span.Start < text.Length && span.End >= span.Start)
                 tokens.Add(new(span.Start, Math.Min(span.End, text.Length - 1) - span.Start + 1, kind));

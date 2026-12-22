@@ -9,15 +9,11 @@
     <WindowsCommonVersion>0.1.18</WindowsCommonVersion>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Core/Builder.Core.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Api/Builder.Extensions.Api.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Compose/Builder.Extensions.Compose.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Markdown/Builder.Extensions.Markdown.csproj" /></ItemGroup>
   <ItemGroup><InternalsVisibleTo Include="Builder.Windows.Tests" /></ItemGroup>
   <ItemGroup><PackageReference Include="Velopack" Version="[1.2.161]" /></ItemGroup>
-  <ItemGroup><PackageReference Include="Markdig" Version="[1.6.0]" /></ItemGroup>
-  <ItemGroup>
-    <PackageReference Include="YamlDotNet" Version="[18.1.2]" />
-    <!-- Upstream LICENSE.txt from the v18.1.2 tag; NuGet declares MIT but omits the text. -->
-    <None Update="Extensions/Compose/YamlDotNet.LICENSE.txt" TargetPath="ThirdPartyLicenses/YamlDotNet.txt"
-          CopyToPublishDirectory="PreserveNewest" />
-  </ItemGroup>
   <ItemGroup>
     <None Update="Extensions/PowerShell/native/Builder.PowerShell.Native.dll" TargetPath="Builder.PowerShell.Native.dll"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

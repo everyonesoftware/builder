@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Builder.Extensions.Api/Builder.Extensions.Api.csproj" />
+    <PackageReference Include="YamlDotNet" Version="[18.1.2]" />
+    <!-- The upstream license is not included in the NuGet package. -->
+    <None Update="YamlDotNet.LICENSE.txt" TargetPath="ThirdPartyLicenses/YamlDotNet.txt" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

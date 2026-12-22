@@ -16,8 +16,11 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Builder.Extensions.Compose;
+using Builder.Extensions.Markdown;
 using Builder.Windows;
 using Builder.Windows.Extensions;
+using ExtensionApi = Builder.Extensions.Api;
 
 internal static class DocumentViews
 {
@@ -58,6 +61,8 @@ internal static class DocumentViews
                             CheckGoStartsWhileFolderScanIsPending(root);
                             CheckAlwaysGoProcessRetry(root);
                         }
+                        else if (languageOnly == "--compose") CheckCompose(window, root, settings);
+                        else if (languageOnly == "--markdown") CheckMarkdown(window, root, settings);
                         else CheckWebScript(window, root, settings);
                         return;
                     }
@@ -2432,22 +2437,37 @@ internal static class DocumentViews
 
     private static void CheckMarkdown(MainWindow window, string root, string settings)
     {
+        ExtensionApi.ISourceAnalysisExtension extension = new MarkdownExtension();
+        CheckExtensionReferences(extension, "Markdig");
+        if (!extension.Supports("README.MD") || !extension.Supports("notes.markdown") || extension.Supports("notes.txt"))
+            throw new InvalidOperationException("Markdown must recognize its extensions through the public API.");
         var path = Path.Combine(root, "README.MD");
         const string source = "# Trail\r\n\r\n- [x] Ready\r\n\r\n| Route | Distance |\r\n| --- | --- |\r\n| Ridge | 4 mi |\r\n\r\n[Packing](packing.md\r\n\r\n```js\r\nconst track = 1;";
-        var analysis = MarkdownAnalysis.Parse(source, default);
-        if (!analysis.Warnings.Select(w => w.Start).SequenceEqual(new[] { source.IndexOf("[Packing]", StringComparison.Ordinal), source.IndexOf("```", StringComparison.Ordinal) }))
-            throw new InvalidOperationException("Markdown should flag both likely mistakes at the original UTF-16 offsets: " + string.Join(", ", analysis.Warnings));
+        var analysis = Parse(source);
+        if (!analysis.Diagnostics.Select(w => w.Start).SequenceEqual(new[] { source.IndexOf("[Packing]", StringComparison.Ordinal), source.IndexOf("```", StringComparison.Ordinal) }))
+            throw new InvalidOperationException("Markdown should flag both likely mistakes at the original UTF-16 offsets: " + string.Join(", ", analysis.Diagnostics));
         const string incompleteUrl = "😀 [Trail](https://example.test/route";
-        if (MarkdownAnalysis.Parse(incompleteUrl, default).Warnings is not [{ Start: 3 }])
+        if (Parse(incompleteUrl).Diagnostics is not [{ Start: 3 }])
             throw new InvalidOperationException("A recognized URL inside an incomplete link must not hide its warning or shift its UTF-16 offset.");
-        var entities = MarkdownAnalysis.Parse("# Heading\n\n&#x1; 😀\n\n[Link](incomplete", default);
-        if (entities.Highlights.Length == 0 || entities.Warnings.Length != 1 || entities.Preview?.Element("h1")?.Value != "Heading" ||
+        var entities = Parse("# Heading\n\n&#x1; 😀\n\n[Link](incomplete");
+        if (!entities.Highlights.Any(highlight => highlight.Kind == ExtensionApi.SourceHighlightKind.Heading) ||
+            entities.Diagnostics.Count != 1 || entities.Preview?.Element("h1")?.Value != "Heading" ||
             !entities.Preview.Value.Contains("😀"))
             throw new InvalidOperationException("An invalid XML character decoded from a Markdown entity must not disable analysis or damage valid Unicode.");
         const string valid = "`[no](warning`\r\n\r\n\\[escaped](literal\n\n[OK](path.md)\n\n~~~\n[also](literal\n~~~\n\n![Alt](https://example.test/image.png)\n\n<script src=\"https://example.test\"></script>";
-        var safe = MarkdownAnalysis.Parse(valid, default);
-        if (safe.Warnings.Length != 0 || safe.Preview is null || safe.Preview.Descendants("script").Any())
-            throw new InvalidOperationException($"Markdown should ignore valid fences, code spans and escaped brackets; raw HTML must not create preview elements. Warnings: {string.Join(", ", safe.Warnings)}. Preview: {safe.Preview}");
+        var safe = Parse(valid);
+        if (safe.Diagnostics.Count != 0 || safe.Preview is null || safe.Preview.Descendants("script").Any())
+            throw new InvalidOperationException($"Markdown should ignore valid fences, code spans and escaped brackets; raw HTML must not create preview elements. Warnings: {string.Join(", ", safe.Diagnostics)}. Preview: {safe.Preview}");
+        var large = Parse("# Heading\n\n[Link](incomplete\n\n" + string.Concat(Enumerable.Repeat(new string('x', 4096) + "\n", 128)));
+        if (large.Preview is not null || large.Highlights.Count == 0 || large.Diagnostics.Count != 1)
+            throw new InvalidOperationException("Markdown must retain source analysis when its preview size budget is exceeded.");
+        try
+        {
+            _ = extension.Analyze(new TestExtensionDocument(path, source), new CancellationToken(canceled: true));
+            throw new InvalidOperationException("Markdown must honor cancellation through the public API.");
+        }
+        catch (OperationCanceledException) { }
+        Console.WriteLine("PASS Markdown analysis and optional preview through the separate, platform-neutral extension API");
         File.WriteAllText(path, source);
         window.OpenStartupPath(path);
         var tabs = (TabControl)window.FindName("DocumentTabs");
@@ -2480,6 +2500,18 @@ internal static class DocumentViews
             viewport.WarningAt(new Point(55, 9 * 22 + 12)) is not null || viewport.WarningAt(new Point(55, 10 * 22 + 12)) != "Code fence is not closed.")
             throw new InvalidOperationException("Warning hover text should resolve only at the annotated source ranges.");
 
+        viewport.PlaceCaret(source.IndexOf("packing.md", StringComparison.Ordinal) + "packing.md".Length);
+        try
+        {
+            viewport.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+                new TextComposition(InputManager.Current, viewport, ")")) { RoutedEvent = TextCompositionManager.TextInputEvent });
+            WaitFor(window, () => VisibleText(tabs)?.Contains("[Packing](packing.md)", StringComparison.Ordinal) == true &&
+                viewport.WarningAt(new Point(55, 8 * 22 + 12)) is null &&
+                new TextRange(preview.Document.ContentStart, preview.Document.ContentEnd).Text.Contains("\r\nPacking", StringComparison.Ordinal));
+        }
+        finally { viewport.HandleEditingKey(Key.Z, ModifierKeys.Control); }
+        WaitFor(window, () => VisibleText(tabs) == source && viewport.WarningAt(new Point(55, 8 * 22 + 12)) == linkWarning);
+
         var menu = (MenuItem)window.FindName("ExtensionsItem");
         menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
         if (modes.Visibility != Visibility.Collapsed) throw new InvalidOperationException("Tool tabs should hide Markdown view controls.");
@@ -2499,7 +2531,10 @@ internal static class DocumentViews
         toggle.SelectedIndex = 1;
         WaitFor(window, () => modes.Visibility == Visibility.Visible && preview.Visibility == Visibility.Visible);
         while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
-        Console.WriteLine("PASS Markdown source colors, inline diagnostic pixels, safe GFM preview, tab modes and persistent toggle");
+        Console.WriteLine("PASS Markdown source colors, inline diagnostics, safe GFM preview, live editing, tab modes and persistent toggle");
+
+        ExtensionApi.SourceAnalysis Parse(string input) => extension.Analyze(new TestExtensionDocument(path, input), default)
+            ?? throw new InvalidOperationException("Markdown returned no source analysis for the fixture.");
     }
 
     private static void CheckPowerShell(MainWindow window, string root, string settings)
@@ -2920,6 +2955,7 @@ internal static class DocumentViews
                 throw new InvalidOperationException("The disabled Compose setting must persist.");
         }
         finally { second.Close(); }
+        CheckExtensionAnnotationOrder(window, (FileDocumentView)file.Content, source);
         toggle.SelectedIndex = 1;
         WaitFor(window, () => Doc(3, "image") is not null && Warning(6) is not null);
         Uri? opened = null;
@@ -2934,14 +2970,52 @@ internal static class DocumentViews
         Console.WriteLine("PASS Docker Compose highlights, field hover, duplicate-key diagnostics, live editing and persistent toggle");
     }
 
+    private static void CheckExtensionAnnotationOrder(MainWindow window, FileDocumentView view, string source)
+    {
+        var later = source.LastIndexOf("image", StringComparison.Ordinal);
+        var first = new ExtensionApi.SourceHighlight(0, 7, ExtensionApi.SourceHighlightKind.Key);
+        var last = new ExtensionApi.SourceHighlight(later, 5, ExtensionApi.SourceHighlightKind.QuotedValue);
+        var firstWarning = new ExtensionApi.SourceDiagnostic(0, 7, "First diagnostic");
+        var lastWarning = new ExtensionApi.SourceDiagnostic(later, 5, "Last diagnostic");
+        var documentation = new ExtensionApi.SourceDocumentation("Public API", "Fixture help", new Uri("https://example.com"), "Fixture");
+        var firstHover = new ExtensionApi.SourceHover(0, 7, documentation);
+        var lastHover = new ExtensionApi.SourceHover(later, 5, documentation);
+        bool HasFirstAnnotation() => Enumerable.Range(45, 160).Any(x =>
+            view.Viewport.WarningAt(new Point(x, 12)) == firstWarning.Message && view.Viewport.DocumentationAt(new Point(x, 12)) is not null);
+        view.ShowSourceAnalysis(new([first, last], [firstWarning, lastWarning], [firstHover, lastHover]));
+        WaitFor(window, HasFirstAnnotation);
+        var ordered = Capture();
+        view.ShowSourceAnalysis(new(
+            [last, first, new(1, 2, ExtensionApi.SourceHighlightKind.Comment), new(0, int.MaxValue, ExtensionApi.SourceHighlightKind.Comment)],
+            [lastWarning, firstWarning, new(1, 2, "Overlap"), new(-1, 3, "Invalid")],
+            [lastHover, firstHover, new(1, 2, documentation), new(source.Length, 2, documentation)]));
+        WaitFor(window, () => true);
+        if (!Capture().AsSpan().SequenceEqual(ordered) || !HasFirstAnnotation())
+            throw new InvalidOperationException("The extension adapter must preserve valid annotations regardless of order and discard invalid or conflicting ranges.");
+        view.ShowSourceAnalysis(null);
+        Console.WriteLine("PASS public extension annotations render consistently with unsorted, overlapping and out-of-range entries");
+
+        byte[] Capture()
+        {
+            const int width = 250, height = 175;
+            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(view.Viewport);
+            var pixels = new byte[width * height * 4];
+            bitmap.CopyPixels(pixels, width * 4, 0);
+            return pixels;
+        }
+    }
+
     private static void CheckComposeParser()
     {
+        ExtensionApi.ISourceAnalysisExtension extension = new ComposeExtension();
+        CheckExtensionReferences(extension, "YamlDotNet");
         const string valid = "# Compose fixture\nx-defaults: &defaults { image: nginx }\r\ninclude: [not-opened.yaml]\rservices:\n" +
             "  frontend: { <<: *defaults, environment: { LABEL: '🏔', PORT: '${PORT:-80}' }, 'ports': !override [\"8080:80\"] }\n" +
             "  worker: { image: alpine, command: [echo, done] }\n";
         var analysis = Parse(valid);
         var ports = valid.IndexOf("'ports'", StringComparison.Ordinal);
-        if (analysis.Diagnostics.Length != 0 || !analysis.Highlights.Contains(new HighlightSpan(0, "# Compose fixture".Length, 4)) ||
+        if (analysis.Diagnostics.Count != 0 || !analysis.Highlights.Contains(new ExtensionApi.SourceHighlight(0, "# Compose fixture".Length, ExtensionApi.SourceHighlightKind.Comment)) ||
             !analysis.Hovers.Any(hover => hover.Start == ports && hover.Length == 7 && hover.Documentation.Name == "ports"))
             throw new InvalidOperationException("Compose must keep exact UTF-16 spans and accept anchors, flow syntax, interpolation, includes and override tags without evaluating them.");
         const string invalid = "services:\r\n  web:\n    image: '🏔'\r    ports: [80, }\n";
@@ -2959,17 +3033,43 @@ internal static class DocumentViews
         }
         if (Parse("services: [web]").Diagnostics is not [{ IsError: true }] ||
             Parse("services: { web: nginx }").Diagnostics is not [{ IsError: true }] ||
-            Parse("services:\n  web:\n").Diagnostics.Length != 0 ||
-            ComposeAnalysis.Parse(new string('[', 100) + new string(']', 100), default) is not null ||
-            ComposeAnalysis.Parse(new string(' ', ComposeAnalysis.MaxSourceLength + 1), default) is not null)
+            Parse("services:\n  web:\n").Diagnostics.Count != 0 ||
+            Analyze(new string('[', 100) + new string(']', 100)) is not null ||
+            Analyze(new string(' ', extension.MaxSourceLength + 1)) is not null)
             throw new InvalidOperationException("Compose must diagnose malformed service mappings and stop at its depth and size limits.");
         string[] supported = ["compose.yml", "compose.yaml", "docker-compose.yml", "Docker-Compose.YAML",
             "compose.override.yml", "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml"];
-        if (!supported.All(ComposeAnalysis.Supports) || ComposeAnalysis.Supports("workflow.yml") || ComposeAnalysis.Supports("compose.txt"))
+        if (!supported.All(extension.Supports) || extension.Supports("workflow.yml") || extension.Supports("compose.txt"))
             throw new InvalidOperationException("Only conventional Compose filenames should activate the extension.");
-        static ComposeAnalysis Parse(string input) => ComposeAnalysis.Parse(input, default)
+        try
+        {
+            _ = Analyze(valid, new CancellationToken(canceled: true));
+            throw new InvalidOperationException("The Compose extension must honor cancellation through the public API.");
+        }
+        catch (OperationCanceledException) { }
+        Console.WriteLine("PASS Compose analysis through the separate, platform-neutral extension API");
+        ExtensionApi.SourceAnalysis? Analyze(string input, CancellationToken cancellation = default) =>
+            extension.Analyze(new TestExtensionDocument("compose.yml", input), cancellation);
+        ExtensionApi.SourceAnalysis Parse(string input) => Analyze(input)
             ?? throw new InvalidOperationException("A small Compose fixture exceeded the analysis limit.");
     }
+
+    private static void CheckExtensionReferences(ExtensionApi.ISourceAnalysisExtension extension, string parserAssembly)
+    {
+        var assembly = extension.GetType().Assembly;
+        var api = typeof(ExtensionApi.ISourceAnalysisExtension).Assembly;
+        var apiName = api.GetName().Name;
+        var references = assembly.GetReferencedAssemblies();
+        if (assembly == typeof(MainWindow).Assembly || assembly == api ||
+            !references.Any(reference => reference.Name == apiName) ||
+            references.Any(reference => reference.Name != apiName && reference.Name != parserAssembly && !IsFrameworkLibrary(reference)) ||
+            api.GetReferencedAssemblies().Any(reference => !IsFrameworkLibrary(reference)))
+            throw new InvalidOperationException($"{assembly.GetName().Name} must use Builder only through the platform-neutral public API.");
+        static bool IsFrameworkLibrary(AssemblyName reference) => reference.Name is { } name && name.StartsWith("System.", StringComparison.Ordinal) &&
+            !name.StartsWith("System.Windows", StringComparison.Ordinal);
+    }
+
+    private sealed record TestExtensionDocument(string FilePath, string Text) : ExtensionApi.IExtensionDocument;
 
     private static void CheckPowerShellWorker(string root)
     {

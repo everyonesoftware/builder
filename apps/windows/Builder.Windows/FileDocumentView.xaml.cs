@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using Builder.Core;
 using Builder.Windows.Extensions;
+using ExtensionApi = Builder.Extensions.Api;
 
 namespace Builder.Windows;
 
@@ -66,15 +67,11 @@ public partial class FileDocumentView : UserControl
         LanguageStatus.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    internal void ShowMarkdown(MarkdownAnalysis? analysis, string? error = null)
+    internal void ShowMarkdown(ExtensionApi.SourceAnalysis? analysis, string? error = null)
     {
-        Viewport.ShowHighlights(analysis?.Highlights ?? []);
-        Viewport.ShowWarnings(analysis?.Warnings ?? []);
         MarkdownPreview.Document = analysis?.Preview is { } preview ? MarkdownPreviewDocument.Create(preview) : null;
         SetMarkdownMode(Mode);
-        var message = error ?? (analysis is { Preview: null } ? "Markdown preview unavailable for this document." : null);
-        LanguageStatus.Text = message ?? "";
-        LanguageStatus.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
+        ShowSourceAnalysis(analysis, error ?? (analysis is { Preview: null } ? "Markdown preview unavailable for this document." : null));
     }
 
     internal void ShowMsBuild(MsBuildAnalysis? analysis)
@@ -111,13 +108,46 @@ public partial class FileDocumentView : UserControl
         LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    internal void ShowCompose(ComposeAnalysis? analysis, string? status = null)
+    internal void ShowSourceAnalysis(ExtensionApi.SourceAnalysis? analysis, string? status = null)
     {
-        Viewport.ShowHighlights(analysis?.Highlights ?? []);
-        Viewport.ShowWarnings(analysis?.Diagnostics ?? []);
-        Viewport.ShowDocumentation(analysis?.Hovers ?? []);
+        var sourceLength = Document?.Text.Length ?? 0;
+        Viewport.ShowHighlights(analysis is null ? [] : [.. Normalize(analysis.Highlights, span => (span.Start, span.Length)).Select(span =>
+            new HighlightSpan(span.Start, span.Length, span.Kind switch
+            {
+                ExtensionApi.SourceHighlightKind.Key or ExtensionApi.SourceHighlightKind.Heading or ExtensionApi.SourceHighlightKind.Link => 0,
+                ExtensionApi.SourceHighlightKind.QuotedValue or ExtensionApi.SourceHighlightKind.Emphasis => 1,
+                ExtensionApi.SourceHighlightKind.PlainValue or ExtensionApi.SourceHighlightKind.Code => 2,
+                ExtensionApi.SourceHighlightKind.Alias or ExtensionApi.SourceHighlightKind.Markup => 3,
+                ExtensionApi.SourceHighlightKind.Comment => 4,
+                _ => 2,
+            }))]);
+        Viewport.ShowWarnings(analysis is null ? [] : [.. Normalize(analysis.Diagnostics, item => (item.Start, item.Length), allowInsertion: true).Select(item =>
+            new SourceDiagnostic(item.Start, item.Length, item.Message, item.IsError))]);
+        Viewport.ShowDocumentation(analysis is null ? [] : [.. Normalize(analysis.Hovers, hover => (hover.Start, hover.Length)).Select(hover =>
+        {
+            var doc = hover.Documentation;
+            var link = doc.Link.IsAbsoluteUri && doc.Link.Scheme == Uri.UriSchemeHttps ? doc.Link : null;
+            return new DocumentationSpan(hover.Start, hover.Length, new(doc.Name, doc.Description, link, LinkLabel: doc.LinkLabel));
+        })]);
         LanguageStatus.Text = status ?? "";
         LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
+
+        IEnumerable<T> Normalize<T>(IReadOnlyList<T> items, Func<T, (int Start, int Length)> range, bool allowInsertion = false)
+        {
+            var end = 0;
+            foreach (var (item, (start, length)) in items.Select(item => (Item: item, Range: range(item))).OrderBy(item => item.Range.Start))
+            {
+                if (start < 0 || start > sourceLength || length < 0 || length > sourceLength - start) continue;
+                if (length == 0)
+                {
+                    if (allowInsertion) yield return item;
+                    continue;
+                }
+                if (start < end) continue;
+                end = start + length;
+                yield return item;
+            }
+        }
     }
 
     internal void SetMsBuildInlayVisibility(bool visible)

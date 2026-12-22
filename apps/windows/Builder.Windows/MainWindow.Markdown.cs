@@ -1,18 +1,18 @@
 using System.Diagnostics;
-using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Xml;
 using System.Xml.Linq;
-using Builder.Windows.Extensions;
+using Builder.Extensions.Api;
+using Builder.Extensions.Markdown;
 
 namespace Builder.Windows;
 
 public partial class MainWindow
 {
-    private bool markdownEnabled => ExtensionEnabled(WorkspaceLanguage.Markdown);
+    private static readonly ISourceAnalysisExtension markdownExtension = new MarkdownExtension();
 
     private void InitializeMarkdown()
     {
@@ -25,25 +25,28 @@ public partial class MainWindow
         MarkdownIconGeometry.Data = outline;
     }
 
-    private static bool IsMarkdown(string path) => Path.GetExtension(path).ToLowerInvariant() is ".md" or ".markdown";
+    private static bool IsMarkdown(string path) => markdownExtension.Supports(path);
 
     private async void AnalyzeMarkdown(string path, TabItem tab, FileDocumentView view)
     {
-        if (!markdownEnabled || !IsMarkdown(path) || !WorkspaceAllows(WorkspaceLanguage.Markdown, path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+        if (!ExtensionEnabled(WorkspaceLanguage.Markdown) || !IsMarkdown(path) || !WorkspaceAllows(WorkspaceLanguage.Markdown, path) ||
+            view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+        var snapshot = new ExtensionDocumentSnapshot(path, document.Text);
         var request = new CancellationTokenSource();
         pendingAnalysis.Add(tab, request);
         var cancellation = request.Token;
         try
         {
-            var analysis = await Task.Run(() => MarkdownAnalysis.Parse(document.Text, cancellation), cancellation);
-            if (cancellation.IsCancellationRequested) return;
-            view.ShowMarkdown(analysis);
+            var analysis = await Task.Run(() => markdownExtension.Analyze(snapshot, cancellation), cancellation);
+            if (!cancellation.IsCancellationRequested && ReferenceEquals(view.Document, document))
+                view.ShowMarkdown(analysis, analysis is null ? "Markdown preview unavailable for this document." : null);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception error) when (error is XmlException or ArgumentException or InvalidOperationException)
         {
             Debug.WriteLine(error);
-            if (!cancellation.IsCancellationRequested) view.ShowMarkdown(null, "Markdown preview unavailable.");
+            if (!cancellation.IsCancellationRequested && ReferenceEquals(view.Document, document))
+                view.ShowMarkdown(null, "Markdown preview unavailable.");
         }
         finally
         {

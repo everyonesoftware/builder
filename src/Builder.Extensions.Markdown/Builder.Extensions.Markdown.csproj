@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Builder.Extensions.Api/Builder.Extensions.Api.csproj" />
+    <PackageReference Include="Markdig" Version="[1.6.0]" />
+    <!-- NuGet provides only the license identifier; the notice is from its pinned upstream commit. -->
+    <None Update="Markdig.LICENSE.txt" TargetPath="ThirdPartyLicenses/Markdig.txt" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

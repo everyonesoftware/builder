@@ -63,7 +63,7 @@ public partial class MainWindow
             new(WorkspaceLanguage.WebScript, "TypeScript / JavaScript", WebScriptExtensionIcon, path => WebScriptAnalysis.GrammarFor(path) is not null,
                 AnalyzeStandaloneSyntax, view => view.ShowSyntax(null)),
             new(WorkspaceLanguage.Go, "Go", GoExtensionIcon, IsGo, AnalyzeGo, ClearGoView),
-            new(WorkspaceLanguage.Compose, "Docker Compose", ComposeExtensionIcon, ComposeAnalysis.Supports, AnalyzeCompose, view => view.ShowCompose(null)),
+            new(WorkspaceLanguage.Compose, "Docker Compose", ComposeExtensionIcon, composeExtension.Supports, AnalyzeCompose, view => view.ShowSourceAnalysis(null)),
         ];
         workspaceExtensionApprovalDirectory = FilePath.Combine(settingsDirectory, "workspace-extension-approvals");
         workspaceExtensionRefresh.Tick += (_, _) =>

@@ -1,13 +1,13 @@
 using System.Diagnostics;
-using System.IO;
+using Builder.Extensions.Api;
 using YamlDotNet.Core;
 using YamlDotNet.Core.Events;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.Compose;
 
-internal sealed record ComposeAnalysis(HighlightSpan[] Highlights, SourceDiagnostic[] Diagnostics, DocumentationSpan[] Hovers)
+public sealed class ComposeExtension : ISourceAnalysisExtension
 {
-    internal const int MaxSourceLength = 512 * 1024;
+    public int MaxSourceLength => 512 * 1024;
     private const int MaxEvents = 40_000;
     private const int MaxDepth = 64;
     private const string Reference = "https://docs.docker.com/reference/compose-file/";
@@ -22,12 +22,13 @@ internal sealed record ComposeAnalysis(HighlightSpan[] Highlights, SourceDiagnos
         internal string? PendingKey { get; set; }
     }
 
-    internal static bool Supports(string path) => Path.GetFileNameWithoutExtension(path).ToLowerInvariant() is
+    public bool Supports(string path) => Path.GetFileNameWithoutExtension(path).ToLowerInvariant() is
         "compose" or "docker-compose" or "compose.override" or "docker-compose.override" &&
         Path.GetExtension(path).ToLowerInvariant() is ".yaml" or ".yml";
 
-    internal static ComposeAnalysis? Parse(string source, CancellationToken cancellation)
+    public SourceAnalysis? Analyze(IExtensionDocument document, CancellationToken cancellation)
     {
+        var source = document.Text;
         if (source.Length > MaxSourceLength) return null;
         cancellation.ThrowIfCancellationRequested();
         var budget = Stopwatch.StartNew();
@@ -35,9 +36,9 @@ internal sealed record ComposeAnalysis(HighlightSpan[] Highlights, SourceDiagnos
         var scanner = new Scanner(reader, skipComments: false);
         var parser = new Parser(scanner);
         var stack = new Stack<Container>();
-        var highlights = new List<HighlightSpan>();
+        var highlights = new List<SourceHighlight>();
         var diagnostics = new List<SourceDiagnostic>();
-        var hovers = new List<DocumentationSpan>();
+        var hovers = new List<SourceHover>();
         var documents = 0;
         try
         {
@@ -49,7 +50,7 @@ internal sealed record ComposeAnalysis(HighlightSpan[] Highlights, SourceDiagnos
                 switch (parser.Current)
                 {
                     case Comment comment:
-                        Highlight(comment, 4);
+                        Highlight(comment, SourceHighlightKind.Comment);
                         continue;
                     case DocumentStart start:
                         if (++documents == 2) Diagnose(start, "Use one YAML document per Compose file.", true);
@@ -111,7 +112,8 @@ internal sealed record ComposeAnalysis(HighlightSpan[] Highlights, SourceDiagnos
                     if (stack.Count >= MaxDepth) return null;
                     stack.Push(new(node is MappingStart, scope));
                 }
-                else Highlight(node, isKey ? 0 : node is AnchorAlias ? 3 : scalar!.Style == ScalarStyle.Plain ? 2 : 1);
+                else Highlight(node, isKey ? SourceHighlightKind.Key : node is AnchorAlias ? SourceHighlightKind.Alias :
+                    scalar!.Style == ScalarStyle.Plain ? SourceHighlightKind.PlainValue : SourceHighlightKind.QuotedValue);
             }
         }
         catch (YamlException error)
@@ -137,7 +139,7 @@ internal sealed record ComposeAnalysis(HighlightSpan[] Highlights, SourceDiagnos
 
         highlights.Sort((left, right) => left.Start.CompareTo(right.Start));
         var end = 0;
-        var spans = new List<HighlightSpan>(highlights.Count);
+        var spans = new List<SourceHighlight>(highlights.Count);
         foreach (var highlight in highlights)
         {
             if (highlight.Start < end) continue;
@@ -152,7 +154,7 @@ internal sealed record ComposeAnalysis(HighlightSpan[] Highlights, SourceDiagnos
             return (start, (int)Math.Clamp(item.End.Index - start, 0, source.Length - start));
         }
 
-        void Highlight(ParsingEvent item, int kind)
+        void Highlight(ParsingEvent item, SourceHighlightKind kind)
         {
             var (start, length) = Range(item);
             if (length != 0) highlights.Add(new(start, length, kind));
@@ -174,12 +176,12 @@ internal sealed record ComposeAnalysis(HighlightSpan[] Highlights, SourceDiagnos
         }
     }
 
-    private static ElementDocumentation Field(string name, string description, string page) =>
+    private static SourceDocumentation Field(string name, string description, string page) =>
         new(name, description, new Uri(Reference + page), LinkLabel: "Docker documentation");
-    private static ElementDocumentation ContainerField(string name, string description) => Field(name, description, "container-spec/#" + name);
-    private static ElementDocumentation WorkloadField(string name, string description) => Field(name, description, "workload-spec/#" + name);
+    private static SourceDocumentation ContainerField(string name, string description) => Field(name, description, "container-spec/#" + name);
+    private static SourceDocumentation WorkloadField(string name, string description) => Field(name, description, "workload-spec/#" + name);
 
-    private static readonly Dictionary<string, ElementDocumentation> RootFields = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, SourceDocumentation> RootFields = new(StringComparer.Ordinal)
     {
         ["services"] = Field("services", "Lists the named services in this application and their container settings.", "services/"),
         ["name"] = Field("name", "Sets a default project name for this Compose application.", "version-and-name/#name-top-level-element"),
@@ -191,7 +193,7 @@ internal sealed record ComposeAnalysis(HighlightSpan[] Highlights, SourceDiagnos
         ["include"] = Field("include", "Includes other Compose application models. Builder does not load these files.", "include/")
     };
 
-    private static readonly Dictionary<string, ElementDocumentation> ServiceFields = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, SourceDocumentation> ServiceFields = new(StringComparer.Ordinal)
     {
         ["image"] = ContainerField("image", "Selects the container image, optionally with a tag or digest, such as nginx:alpine."),
         ["build"] = Field("build", "Builds an image from a context path or a structured build configuration.", "build/"),
