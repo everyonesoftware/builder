@@ -4,6 +4,51 @@ namespace Builder.Windows;
 
 internal static class WhiteboardLayout
 {
+    internal static Dictionary<string, Rect> MakeRoom(IReadOnlyDictionary<string, Rect> boxes, string droppedId, Rect drop, double gap)
+    {
+        var blockers = boxes.Where(pair => pair.Key != droppedId && Collides(pair.Value, drop, gap)).ToArray();
+        var blocked = blockers.Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
+        var occupied = boxes.Where(pair => pair.Key != droppedId && !blocked.Contains(pair.Key)).Select(pair => pair.Value).ToList();
+        occupied.Add(drop);
+        var moved = new Dictionary<string, Rect>(StringComparer.Ordinal);
+        foreach (var (id, box) in blockers)
+        {
+            // Find the first free slot on each axis. Skip occupied intervals in one sweep;
+            // dense clusters cannot trap the drop in an unbounded retry loop.
+            var target = new[] { Escape(box, true, 1), Escape(box, true, -1), Escape(box, false, 1), Escape(box, false, -1) }
+                .MinBy(rect => (rect.TopLeft - box.TopLeft).LengthSquared);
+            moved.Add(id, target);
+            occupied.Add(target);
+        }
+        return moved;
+
+        Rect Escape(Rect box, bool horizontal, int sign)
+        {
+            var position = horizontal ? box.X : box.Y;
+            var length = horizontal ? box.Width : box.Height;
+            var direction = position * sign;
+            var intervals = occupied.Where(other => horizontal
+                ? box.Top < other.Bottom + gap && box.Bottom > other.Top - gap
+                : box.Left < other.Right + gap && box.Right > other.Left - gap)
+                .Select(other =>
+                {
+                    var start = (horizontal ? other.Left : other.Top) - gap - length;
+                    var end = (horizontal ? other.Right : other.Bottom) + gap;
+                    return sign > 0 ? (Start: start, End: end) : (Start: -end, End: -start);
+                }).OrderBy(interval => interval.Start);
+            foreach (var (start, end) in intervals)
+            {
+                if (direction <= start) break;
+                if (direction < end) direction = end;
+            }
+            if (horizontal) box.X = direction * sign; else box.Y = direction * sign;
+            return box;
+        }
+    }
+
+    private static bool Collides(Rect a, Rect b, double gap) => a.Left < b.Right + gap && a.Right > b.Left - gap &&
+        a.Top < b.Bottom + gap && a.Bottom > b.Top - gap;
+
     internal static Rect[] Place(MapNode[] cards, MapEdge[] edges, int columns, Size size, Vector gaps, bool flow = true)
     {
         if (cards.Length > 24 && edges.Length != 0) return PlaceGroups(cards, edges, size, gaps, flow);

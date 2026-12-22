@@ -12,7 +12,7 @@ namespace Builder.Windows;
 
 internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 {
-    private const double CardWidth = 211, CardHeight = 79, GapX = 80, GapY = 59, MapPadding = 30;
+    private const double CardWidth = 211, CardHeight = 79, GapX = 80, GapY = 59, MapPadding = 30, DropGap = 16;
     private readonly Canvas canvas = new() { Focusable = true, ClipToBounds = true };
     private readonly Canvas world = new();
     private readonly ScaleTransform scale = new();
@@ -26,7 +26,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private readonly FrameworkElement inspectorPane;
     private readonly Dictionary<string, (Button Card, Rect Box)> cards = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Rect> placements = new(StringComparer.Ordinal);
-    private readonly Dictionary<(string Scope, bool Focused), Dictionary<string, Point>> pins = [];
+    private readonly Dictionary<(string Scope, bool Focused), Dictionary<string, (Point Point, bool Pinned)>> savedLayouts = [];
     private readonly Dictionary<string, TextBlock> pinLabels = new(StringComparer.Ordinal);
     private readonly List<(string From, string To, Shape[] Shapes)> lines = [];
     private readonly Stack<(string Scope, string? Selected, bool Focused, string Filter, double Zoom, double X, double Y)> trail = new();
@@ -41,6 +41,9 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private Vector dragOrigin;
     private (string Id, Point Pointer, Point Position)? cardDrag;
     private bool movingCard;
+    private DispatcherTimer? settling;
+    private Button? settlingCard;
+    private readonly Dictionary<string, Vector> settlingOffsets = new(StringComparer.Ordinal);
     private string? completedCardClick;
     private bool secondCardClick;
     private Dictionary<string, MapNode[]> children = new(StringComparer.Ordinal);
@@ -72,7 +75,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         fit = Tool(tools, "Fit", "Fit map to viewport", Fit);
         resetLayout = Tool(tools, "Reset layout", "Reset card positions in this view", () =>
         {
-            pins.Remove((scope, focused));
+            savedLayouts.Remove((scope, focused));
             Render();
         });
         refresh = Tool(tools, "Refresh", "Reindex the opened folder", BeginScan);
@@ -157,7 +160,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private async void BeginScan()
     {
         Dispose();
-        pins.Clear(); // Indexed symbol IDs can change when the source is rescanned.
+        savedLayouts.Clear(); // Indexed symbol IDs can change when the source is rescanned.
         Graph = null;
         scope = WhiteboardGraph.Root;
         trail.Clear();
@@ -196,6 +199,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
     public void Dispose()
     {
+        EndCardDrag(redraw: false);
+        FinishSettling(redraw: false);
         CancelSource();
         var pending = scan;
         scan = null;
@@ -218,6 +223,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private void Render()
     {
         EndCardDrag(redraw: false);
+        FinishSettling(redraw: false);
         completedCardClick = null;
         world.Children.Clear();
         cards.Clear();
@@ -229,7 +235,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         filter.IsEnabled = Graph is not null;
         zoomIn.IsEnabled = zoomOut.IsEnabled = fit.IsEnabled = Graph is not null;
         back.IsEnabled = trail.Count > 0;
-        resetLayout.IsEnabled = Graph is not null && pins.ContainsKey((scope, focused));
+        resetLayout.IsEnabled = Graph is not null && savedLayouts.ContainsKey((scope, focused));
         if (Graph is not { } graph)
         {
             zoomLabel.Text = "";
@@ -276,27 +282,14 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     {
         placements.Clear();
         if (nodes.Length == 0) return;
+        var saved = savedLayouts.GetValueOrDefault((scope, focused));
         var columns = nodes.Length > 24 ? (int)Math.Ceiling(Math.Sqrt(nodes.Length * .7)) : Math.Min(nodes.Length, nodes.Length > 8 ? 4 : nodes.Length > 3 ? 3 : 2);
         var boxes = WhiteboardLayout.Place(nodes, edges, columns, new(CardWidth, CardHeight), new(GapX, GapY), flow);
-        var saved = pins.GetValueOrDefault((scope, focused));
-        var live = nodes.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
-        if (saved is not null)
-            foreach (var (id, point) in saved)
-                if (live.Contains(id)) placements[id] = new(point, new Size(CardWidth, CardHeight));
-        var reserved = placements.Values.ToArray();
-        var displaced = 0;
-        var right = Math.Max(boxes.Max(box => box.Right) + MapPadding, reserved.Select(box => box.Right).DefaultIfEmpty(0).Max());
         for (var i = 0; i < nodes.Length; i++)
         {
-            if (placements.ContainsKey(nodes[i].Id)) continue;
             var rect = boxes[i];
             rect.Offset(MapPadding, MapPadding);
-            if (reserved.Any(pin => TooClose(pin, rect)))
-            {
-                rect.X = right + GapX;
-                rect.Y = MapPadding + displaced % 12 * (CardHeight + GapY);
-                if (++displaced % 12 == 0) right = rect.Right;
-            }
+            if (saved is not null && saved.TryGetValue(nodes[i].Id, out var position)) rect.Location = position.Point;
             placements[nodes[i].Id] = rect;
         }
     }
@@ -330,7 +323,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             {
                 secondCardClick = e.ClickCount == 2 && completedCardClick == node.Id;
                 completedCardClick = null;
-                cardDrag = (node.Id, e.GetPosition(canvas), cards[node.Id].Box.TopLeft);
+                cardDrag = (node.Id, e.GetPosition(canvas), card.RenderTransform.Transform(cards[node.Id].Box.TopLeft));
             };
             card.LostMouseCapture += (_, _) => { if (!movingCard && Mouse.Captured != canvas) cardDrag = null; };
             Panel.SetZIndex(card, 2);
@@ -409,7 +402,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         var changed = selection != id;
         if (changed) CancelSource();
         selection = id;
-        if (changed && sceneEdges.Length > 96) RedrawMovedBoard();
+        if (changed && sceneEdges.Length > 96 && settling is null) RedrawMovedBoard();
         else UpdateSelection();
     }
 
@@ -546,7 +539,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
     private void Fit()
     {
-        if (Graph is null || canvas.ActualWidth <= 0 || canvas.ActualHeight <= 0) return;
+        if (Graph is null || movingCard || canvas.ActualWidth <= 0 || canvas.ActualHeight <= 0) return;
         var bounds = CardBounds(cards.Values.Select(card => card.Box));
         fitScale = Math.Min(Math.Min(canvas.ActualWidth / bounds.Width, canvas.ActualHeight / bounds.Height), 1.15);
         SetZoom(fitScale, (canvas.ActualWidth - bounds.Width * fitScale) / 2 - bounds.X * fitScale,
@@ -623,13 +616,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         world.Height = Math.Max(1, bounds.Bottom);
     }
 
-    private bool IsPinned(string id) => pins.TryGetValue((scope, focused), out var saved) && saved.ContainsKey(id);
-
-    private static bool TooClose(Rect box, Rect candidate)
-    {
-        box.Inflate(16, 16);
-        return box.IntersectsWith(candidate);
-    }
+    private bool IsPinned(string id) => savedLayouts.TryGetValue((scope, focused), out var saved) && saved.GetValueOrDefault(id).Pinned;
 
     private void MoveCardWithPointer(object sender, MouseEventArgs e)
     {
@@ -641,32 +628,114 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             if (Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance) return;
             movingCard = canvas.CaptureMouse();
             if (!movingCard) { cardDrag = null; return; }
+            FinishSettling();
             Select(drag.Id);
+            Panel.SetZIndex(cards[drag.Id].Card, 3);
         }
-        if (MoveCard(drag.Id, drag.Position + delta / scale.ScaleX, redraw: false)) DrawDragPreview(drag.Id);
+        PreviewCard(drag.Id, drag.Position + delta / scale.ScaleX);
         e.Handled = true;
     }
 
-    internal bool MoveCard(string id, Point point, bool redraw = true)
+    private void PreviewCard(string id, Point point)
+    {
+        SetCardVisual(cards[id].Card, point);
+        DrawMovingEdges((id, point));
+    }
+
+    internal bool MoveCard(string id, Point point)
     {
         if (Graph is not { } graph || !cards.TryGetValue(id, out var card) || !double.IsFinite(point.X) || !double.IsFinite(point.Y)) return false;
-        var rect = new Rect(point, card.Box.Size);
-        if (rect == card.Box || placements.Any(pair => pair.Key != id && TooClose(pair.Value, rect))) return false;
-        if (!pins.TryGetValue((scope, focused), out var saved)) pins[(scope, focused)] = saved = new(StringComparer.Ordinal);
-        saved[id] = point;
-        placements[id] = rect;
-        cards[id] = (card.Card, rect);
-        Canvas.SetLeft(card.Card, rect.X);
-        Canvas.SetTop(card.Card, rect.Y);
+        FinishSettling();
+        var drop = new Rect(point, card.Box.Size);
+        if (drop == card.Box) return false;
+        var displaced = WhiteboardLayout.MakeRoom(placements, id, drop, DropGap);
+        if (!savedLayouts.TryGetValue((scope, focused), out var saved))
+            savedLayouts[(scope, focused)] = saved = new(StringComparer.Ordinal);
+        foreach (var (other, rect) in displaced)
+        {
+            if (cards.ContainsKey(other)) settlingOffsets.Add(other, placements[other].TopLeft - rect.TopLeft);
+            Place(other, rect, IsPinned(other));
+        }
+        Place(id, drop, pinned: true);
         pinLabels[id].Text = Kind(graph.Nodes[id]).ToUpperInvariant() + " · PINNED";
         resetLayout.IsEnabled = true;
-        if (redraw) RedrawMovedBoard();
+        if (settlingOffsets.Count != 0 && SystemParameters.ClientAreaAnimation) AnimateSettle((id, point));
+        else { settlingOffsets.Clear(); RedrawMovedBoard(); }
         return true;
+
+        void Place(string key, Rect rect, bool pinned)
+        {
+            saved[key] = (rect.TopLeft, pinned);
+            placements[key] = rect;
+            if (!cards.TryGetValue(key, out var existing)) return;
+            cards[key] = (existing.Card, rect);
+            SetCardVisual(existing.Card, rect.TopLeft);
+        }
+    }
+
+    private static void SetCardVisual(Button card, Point point)
+    {
+        Canvas.SetLeft(card, point.X);
+        Canvas.SetTop(card, point.Y);
+    }
+
+    private void AnimateSettle((string Id, Point Point) dropped)
+    {
+        const double durationMs = 185;
+        settlingCard = cards[dropped.Id].Card;
+        Panel.SetZIndex(settlingCard, 3);
+        foreach (var id in settlingOffsets.Keys) cards[id].Card.RenderTransform = new TranslateTransform();
+        var watch = Stopwatch.StartNew();
+        settling = new DispatcherTimer(DispatcherPriority.Render, Dispatcher) { Interval = TimeSpan.FromMilliseconds(16) };
+        settling.Tick += (_, _) =>
+        {
+            // Leave a pressed card under the pointer. A click resumes settling; a
+            // drag takes over from the exact displayed origin recorded on press.
+            if (cardDrag is { } press && settlingOffsets.ContainsKey(press.Id))
+            {
+                watch.Stop();
+                return;
+            }
+            watch.Start();
+            var fraction = watch.Elapsed.TotalMilliseconds / durationMs;
+            if (fraction >= 1) FinishSettling();
+            else Frame(1 - Math.Pow(1 - fraction, 3));
+        };
+        Frame(0);
+        settling.Start();
+
+        void Frame(double progress)
+        {
+            foreach (var (id, offset) in settlingOffsets)
+            {
+                var transform = (TranslateTransform)cards[id].Card.RenderTransform;
+                transform.X = offset.X * (1 - progress);
+                transform.Y = offset.Y * (1 - progress);
+            }
+            DrawMovingEdges(dropped);
+        }
+    }
+
+    private void FinishSettling(bool redraw = true)
+    {
+        if (settling is null) return;
+        settling.Stop();
+        settling = null;
+        Panel.SetZIndex(settlingCard!, 2);
+        settlingCard = null;
+        foreach (var id in settlingOffsets.Keys) cards[id].Card.ClearValue(RenderTransformProperty);
+        settlingOffsets.Clear();
+        if (redraw) RedrawMovedBoard();
     }
 
     private bool EndCardDrag(bool redraw = true)
     {
         var wasMoving = movingCard;
+        if (wasMoving && cardDrag is { } drag && cards.TryGetValue(drag.Id, out var card))
+        {
+            SetCardVisual(card.Card, card.Box.TopLeft);
+            Panel.SetZIndex(card.Card, 2);
+        }
         cardDrag = null;
         movingCard = false;
         if (!wasMoving) return false;
@@ -678,8 +747,16 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private void CompleteCardPress(object sender, MouseButtonEventArgs e)
     {
         var press = cardDrag;
-        if (EndCardDrag()) { e.Handled = true; return; }
-        if (press is not { } candidate || !cards.TryGetValue(candidate.Id, out var card) || !card.Box.Contains(e.GetPosition(world))) return;
+        var release = e.GetPosition(canvas);
+        if (EndCardDrag(redraw: false))
+        {
+            if (press is not { } drag || !CanDropAt(release) ||
+                !MoveCard(drag.Id, drag.Position + (release - drag.Pointer) / scale.ScaleX)) RedrawMovedBoard();
+            e.Handled = true;
+            return;
+        }
+        if (press is not { } candidate || !cards.TryGetValue(candidate.Id, out var card) ||
+            !new Rect(card.Card.RenderSize).Contains(e.GetPosition(card.Card))) return;
         if (!secondCardClick) { completedCardClick = candidate.Id; return; }
         // Let Button finish its normal mouse-up and release capture before replacing the scene.
         _ = Dispatcher.InvokeAsync(() =>
@@ -687,6 +764,9 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             if (cards.TryGetValue(candidate.Id, out var current) && ReferenceEquals(current.Card, card.Card)) Open(candidate.Id);
         }, DispatcherPriority.Input);
     }
+
+    internal bool CanDropAt(Point point) => new Rect(canvas.RenderSize).Contains(point) &&
+        (inspectorPane.Visibility != Visibility.Visible || !new Rect(inspectorPane.RenderSize).Contains(canvas.TranslatePoint(point, inspectorPane)));
 
     private void RedrawMovedBoard()
     {
@@ -699,15 +779,20 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         UpdateSelection();
     }
 
-    private void DrawDragPreview(string id)
+    private void DrawMovingEdges((string Id, Point Point)? preview = null)
     {
         foreach (var (from, to, shapes) in lines)
         {
-            if (from != id && to != id) continue;
-            var a = cards[from].Box;
-            var b = cards[to].Box;
-            ((Polyline)shapes[0]).Points = [a.TopLeft + new Vector(a.Width / 2, a.Height / 2), b.TopLeft + new Vector(b.Width / 2, b.Height / 2)];
+            if (from != preview?.Id && to != preview?.Id && !settlingOffsets.ContainsKey(from) && !settlingOffsets.ContainsKey(to)) continue;
+            ((Polyline)shapes[0]).Points = [Center(from), Center(to)];
             shapes[1].Opacity = 0;
+        }
+
+        Point Center(string id)
+        {
+            var card = cards[id];
+            var origin = preview is { } moving && moving.Id == id ? moving.Point : card.Card.RenderTransform.Transform(card.Box.TopLeft);
+            return origin + new Vector(card.Box.Width / 2, card.Box.Height / 2);
         }
     }
 
@@ -731,7 +816,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             return;
         }
         if (Graph is null || Keyboard.Modifiers != ModifierKeys.None) return;
-        if (e.Key == Key.Escape && filter.IsKeyboardFocusWithin && filter.Text.Length > 0) filter.Clear();
+        if (e.Key == Key.Escape && movingCard) EndCardDrag();
+        else if (e.Key == Key.Escape && filter.IsKeyboardFocusWithin && filter.Text.Length > 0) filter.Clear();
         else if (e.Key == Key.F5) BeginScan();
         else if (filter.IsKeyboardFocusWithin) return;
         else if (e.Key == Key.Escape && trail.Count > 0) Up();

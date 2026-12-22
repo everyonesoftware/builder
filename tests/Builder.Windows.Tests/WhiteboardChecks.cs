@@ -188,8 +188,33 @@ internal static class WhiteboardChecks
                         "reopening the same scene gives the same layout");
                     var drop = new Point(-80, -110);
                     var oldArrows = Descendants(board).OfType<System.Windows.Shapes.Polyline>().SelectMany(line => line.Points).ToArray();
-                    Require(!board.MoveCard(entry.Id, strongBox.TopLeft), "card drops cannot overlap another card");
-                    Require(board.MoveCard(entry.Id, drop) && Bounds("Main(), Function").TopLeft == drop && Bounds("Run(int), Function") == strongBox,
+                    var blocker = Find("Run(int), Function");
+                    var dragged = Find("Main(), Function");
+                    Require(board.MoveCard(entry.Id, strongBox.TopLeft), "a drop onto another card is accepted");
+                    if (SystemParameters.ClientAreaAnimation)
+                    {
+                        Require(!blocker.RenderTransform.Value.IsIdentity && Panel.GetZIndex(dragged) > Panel.GetZIndex(blocker),
+                            "the drop remains above the obstructing card while it starts animating from its former position");
+                        var visualOrigin = blocker.RenderTransform.Transform(Bounds("Run(int), Function").TopLeft);
+                        blocker.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                        { RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent });
+                        var pendingDrag = typeof(ProjectWhiteboardView).GetField("cardDrag", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(board);
+                        Require(pendingDrag is ValueTuple<string, Point, Point> grab && grab.Item3 == visualOrigin && !blocker.RenderTransform.Value.IsIdentity,
+                            "grabbing an animating card records its displayed position without snapping it to the destination");
+                        var heldTransform = blocker.RenderTransform.Value;
+                        var heldUntil = Environment.TickCount64 + 240;
+                        PumpUntil(() => Environment.TickCount64 >= heldUntil, "hold the card past the usual settling duration");
+                        Require(blocker.RenderTransform.Value == heldTransform, "a held card stays under the pointer until the press ends");
+                        var dragCanvas = Descendants(board).OfType<Canvas>().Single(c => c.ClipToBounds);
+                        dragCanvas.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                        { RoutedEvent = UIElement.PreviewMouseLeftButtonUpEvent });
+                        PumpUntil(() => blocker.RenderTransform.Value.IsIdentity, "the obstructing card finishes animating");
+                    }
+                    var displaced = Bounds("Run(int), Function");
+                    Require(Bounds("Main(), Function").TopLeft == strongBox.TopLeft && !displaced.IntersectsWith(strongBox) &&
+                        Bounds("Weak(), Function") == weakBox && !displaced.IntersectsWith(weakBox),
+                        "the drop stays at the requested position and only obstructing cards yield");
+                    Require(board.MoveCard(entry.Id, drop) && Bounds("Main(), Function").TopLeft == drop && Bounds("Run(int), Function") == displaced,
                         "moving a card updates its rendered position without moving another card");
                     Require(!oldArrows.SequenceEqual(Descendants(board).OfType<System.Windows.Shapes.Polyline>().SelectMany(line => line.Points)), "edges are rerouted after a move");
                     Click("Fit map to viewport");
@@ -203,9 +228,24 @@ internal static class WhiteboardChecks
                     Require(board.Scope == entry.Id, "zooming out keeps the same canvas open");
                     Click("Return to the previous view");
                     Click("Show Main() and its connections on the map");
-                    Require(Bounds("Main(), Function").TopLeft == drop, "pinned card stays put on returning to its view");
+                    Require(Bounds("Main(), Function").TopLeft == drop && Bounds("Run(int), Function") == displaced,
+                        "the pinned card and displaced neighbor keep their new positions on return");
                     Click("Reset card positions in this view");
-                    Require(Bounds("Main(), Function") == mainBox, "reset restores the automatic layout");
+                    Require(Bounds("Main(), Function") == mainBox && Bounds("Run(int), Function") == strongBox,
+                        "reset restores the automatic layout for the pinned card and displaced neighbor");
+                    board.Measure(new Size(450, 570));
+                    board.Arrange(new Rect(0, 0, 450, 570));
+                    board.UpdateLayout();
+                    var compactCanvas = Descendants(board).OfType<Canvas>().Single(c => c.ClipToBounds);
+                    var details = Descendants(board).OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Toggle selection details");
+                    var rightSide = new Point(compactCanvas.ActualWidth - 10, 20);
+                    Require(board.CanDropAt(rightSide), "the unobscured compact canvas accepts a drop");
+                    details.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, details));
+                    board.UpdateLayout();
+                    Require(!board.CanDropAt(rightSide) && board.CanDropAt(new Point(10, 20)) && !board.CanDropAt(new Point(-1, 20)),
+                        "an open compact details overlay and points outside the canvas reject a drop");
+                    details.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, details));
+                    Layout();
                     Click("Return to the previous view");
                     Click("Open Entry.cs");
                     PumpUntil(() => tabs.SelectedItem is TabItem { Header: "Entry.cs" }, "Open source activates the source document tab");
@@ -378,6 +418,24 @@ internal static class WhiteboardChecks
 
     private static void CheckLayoutGeometry()
     {
+        var occupied = new Dictionary<string, Rect>
+        {
+            ["drag"] = new(-200, 0, 100, 60), ["left"] = new(0, 0, 100, 60), ["right"] = new(120, 0, 100, 60),
+            ["top"] = new(60, -80, 100, 60), ["bottom"] = new(60, 80, 100, 60),
+        };
+        var target = new Rect(60, 0, 100, 60);
+        var yielding = WhiteboardLayout.MakeRoom(occupied, "drag", target, 16);
+        Require(yielding.Count == 2 && yielding.ContainsKey("left") && yielding.ContainsKey("right"),
+            "a drop across two cards displaces both without moving unrelated neighbors");
+        var settled = occupied.Select(pair => pair.Key == "drag" ? target : yielding.GetValueOrDefault(pair.Key, pair.Value)).ToArray();
+        for (var i = 0; i < settled.Length; i++)
+        for (var j = i + 1; j < settled.Length; j++)
+        {
+            var clearance = settled[i];
+            clearance.Inflate(15, 15);
+            Require(!clearance.IntersectsWith(settled[j]), "multiple displaced cards clear the drop and each other");
+        }
+
         var flow = new[] { "Leaf2", "Middle1", "Start", "Middle2", "Leaf1" }
             .Select(id => new MapNode(id, "project", id, MapKind.Type, "")).ToArray();
         MapEdge[] links = [new("Start", "Middle1", "Calls"), new("Start", "Middle2", "Calls"),
