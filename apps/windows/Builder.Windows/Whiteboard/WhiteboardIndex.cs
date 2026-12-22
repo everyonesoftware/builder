@@ -35,21 +35,15 @@ internal static class WhiteboardIndex
             null => ((string?)Xml.Attribute("Sdk"))?.Equals("Microsoft.NET.Sdk.Web", StringComparison.OrdinalIgnoreCase) == true,
             _ => false,
         };
-        internal HashSet<Project> References { get; } = [];
-        internal HashSet<Project> CompilationReferences { get; } = [];
-        internal List<SyntaxTree> Trees { get; } = [];
-        internal CSharpCompilation? Compilation { get; set; }
     }
 
-    internal sealed record Overview(WhiteboardGraph Graph, Func<CancellationToken, WhiteboardGraph> IndexSources);
+    internal sealed record Overview(WhiteboardGraph Graph, Func<string, CancellationToken, WhiteboardGraph> IndexProject);
 
     internal static Overview ScanProjects(WhiteboardWorkspace workspace, CancellationToken token) => new ScanSession(workspace, token).ReadProjects();
 
-    private sealed class ScanSession(WhiteboardWorkspace initialWorkspace, CancellationToken initialToken)
+    private sealed class ScanSession(WhiteboardWorkspace workspace, CancellationToken token)
     {
-        private readonly string root = initialWorkspace.Root;
-        private WhiteboardWorkspace workspace = initialWorkspace;
-        private CancellationToken token = initialToken;
+        private readonly string root = workspace.Root;
         private readonly Dictionary<string, MapNode> nodes = new(StringComparer.Ordinal);
         private readonly Dictionary<MapEdge, int> edges = [];
         private bool partial;
@@ -83,23 +77,29 @@ internal static class WhiteboardIndex
             foreach (var project in projects.Values)
                 AddReferences(project, projects);
             var graph = Snapshot(projects.Count);
-            return new(graph, cancellation => ReadSources(paths, projects.Values, cancellation));
+            var byId = projects.Values.ToDictionary(p => p.Id, StringComparer.Ordinal);
+            // A discovered manifest is a source ownership boundary even when it cannot produce a card.
+            var projectDirectories = manifests.Select(p => Path.GetDirectoryName(p)!).ToHashSet(StringComparer.Ordinal);
+            var sourcePaths = paths.Where(p => Extension(p, ".cs")).ToArray();
+            return new(graph, (id, cancellation) => new ScanSession(graph.Workspace.Fork(), cancellation)
+                .ReadSources(graph, sourcePaths, byId[id], projectDirectories));
         }
 
-        // The view consumes this continuation once. Only the source pass mutates this session after publication.
-        private WhiteboardGraph ReadSources(string[] paths, IReadOnlyCollection<Project> projects, CancellationToken cancellation)
+        private WhiteboardGraph ReadSources(WhiteboardGraph overview, string[] paths, Project project, HashSet<string> projectDirectories)
         {
-            token = cancellation;
             token.ThrowIfCancellationRequested();
-            workspace = workspace.Fork(); // Keep manifest source jumps on the published snapshot while this pass writes file identities.
             using (workspace.Pin(root)) { }
-            var projectDirectories = projects.GroupBy(p => Path.GetDirectoryName(p.Path)!, StringComparer.Ordinal)
-                .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
-            AddSources(paths, projectDirectories);
-            foreach (var project in projects) Compile(project, []);
-            foreach (var project in projects) IndexSymbols(project, calls: false);
-            foreach (var project in projects) IndexSymbols(project, calls: true);
-            return Snapshot(projects.Count);
+            foreach (var node in overview.Nodes.Values) Add(node);
+            foreach (var edge in overview.Edges) edges.Add(edge with { Count = 1 }, edge.Count);
+            partial = overview.Notice is not null;
+            var trees = AddSources(paths, project, projectDirectories);
+            if (trees.Count != 0)
+            {
+                var compilation = Compile(project, trees);
+                IndexSymbols(project, compilation, trees, calls: false);
+                IndexSymbols(project, compilation, trees, calls: true);
+            }
+            return Snapshot(overview.Nodes.Count - 1);
         }
 
         private WhiteboardGraph Snapshot(int projectCount)
@@ -188,8 +188,6 @@ internal static class WhiteboardIndex
                             var path = Path.GetFullPath(include, Path.GetDirectoryName(project.Path)!);
                             if (projects.TryGetValue(path, out var target))
                             {
-                                if (!item.Elements().Any(e => e.Name.LocalName == "ReferenceOutputAssembly" && e.Value.Equals("false", StringComparison.OrdinalIgnoreCase)))
-                                    project.References.Add(target);
                                 Link(project.Id, target.Id, "References");
                                 continue;
                             }
@@ -201,17 +199,25 @@ internal static class WhiteboardIndex
             }
         }
 
-        private void AddSources(string[] paths, Dictionary<string, Project[]> directories)
+        private List<SyntaxTree> AddSources(string[] paths, Project project, HashSet<string> projectDirectories)
         {
+            var trees = new List<SyntaxTree>();
             var count = 0;
             long bytes = 0;
-            foreach (var path in paths.Where(p => Extension(p, ".cs")))
+            var projectDirectory = Path.GetDirectoryName(project.Path)!;
+            // Default SDK directory ownership only. Do not evaluate compile globs or conditions.
+            if (project.Property("EnableDefaultCompileItems")?.Equals("false", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                partial = true;
+                return trees;
+            }
+            foreach (var path in paths)
             {
                 token.ThrowIfCancellationRequested();
-                Project[]? owners = null;
-                for (var directory = Path.GetDirectoryName(path)!; Within(root, directory); directory = Path.GetDirectoryName(directory)!)
-                    if (directories.TryGetValue(directory, out owners) || directory == root) break;
-                if (owners is null) continue;
+                var owner = Path.GetDirectoryName(path)!;
+                if (!Within(projectDirectory, owner)) continue;
+                while (owner != projectDirectory && !projectDirectories.Contains(owner)) owner = Path.GetDirectoryName(owner)!;
+                if (owner != projectDirectory) continue;
                 if (count >= MaxSources || bytes >= MaxSourceBytes) { partial = true; break; }
                 try
                 {
@@ -220,49 +226,28 @@ internal static class WhiteboardIndex
                     bytes += stream.Length;
                     count++;
                     var source = TextDocument.Read(stream, token).Text;
-                    var tree = CSharpSyntaxTree.ParseText(source, ParseOptions, path, cancellationToken: token);
-                    // Default SDK directory ownership only; project item globs and conditional compilation aren't evaluated.
-                    foreach (var owner in owners)
-                    {
-                        if (owner.Property("EnableDefaultCompileItems")?.Equals("false", StringComparison.OrdinalIgnoreCase) != true)
-                        {
-                            owner.Trees.Add(tree);
-                            Add(new(FileId(owner, path), owner.Id, Path.GetFileName(path), MapKind.File,
-                                Path.GetRelativePath(Path.GetDirectoryName(owner.Path)!, path), new(path)));
-                        }
-                        else partial = true;
-                    }
+                    trees.Add(CSharpSyntaxTree.ParseText(source, ParseOptions, path, cancellationToken: token));
+                    Add(new(FileId(project, path), project.Id, Path.GetFileName(path), MapKind.File,
+                        Path.GetRelativePath(projectDirectory, path), new(path)));
                 }
                 catch (Exception error) when (MainWindow.IsFileError(error)) { partial = true; }
             }
+            return trees;
         }
 
-        private CSharpCompilation? Compile(Project project, HashSet<Project> path)
+        private CSharpCompilation Compile(Project project, IEnumerable<SyntaxTree> trees)
         {
             token.ThrowIfCancellationRequested();
-            if (project.Compilation is not null) return project.Compilation;
-            if (!path.Add(project)) { partial = true; return null; }
-            foreach (var dependency in project.References)
-                if (Compile(dependency, path) is not null)
-                {
-                    if (dependency.CompilationReferences.Contains(project)) { partial = true; continue; }
-                    project.CompilationReferences.Add(dependency);
-                    project.CompilationReferences.UnionWith(dependency.CompilationReferences);
-                }
-            path.Remove(project);
-            var refs = Framework.Value.Concat(project.CompilationReferences.Select(p => p.Compilation!.ToMetadataReference()));
-            IEnumerable<SyntaxTree> trees = project.Trees;
             if (project.Property("ImplicitUsings") is { } implicitUsings &&
                 (implicitUsings.Equals("enable", StringComparison.OrdinalIgnoreCase) || implicitUsings.Equals("true", StringComparison.OrdinalIgnoreCase)))
                 trees = trees.Append(CSharpSyntaxTree.ParseText("global using System; global using System.Collections.Generic; global using System.IO; global using System.Linq; global using System.Net.Http; global using System.Threading; global using System.Threading.Tasks;", ParseOptions, cancellationToken: token));
-            return project.Compilation = CSharpCompilation.Create(project.Assembly, trees, refs,
+            return CSharpCompilation.Create(project.Assembly, trees, Framework.Value,
                 new CSharpCompilationOptions(project.Executable ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary));
         }
 
-        private void IndexSymbols(Project project, bool calls)
+        private void IndexSymbols(Project project, CSharpCompilation compilation, IReadOnlyList<SyntaxTree> trees, bool calls)
         {
-            if (project.Compilation is not { } compilation) return;
-            foreach (var tree in project.Trees)
+            foreach (var tree in trees)
             {
                 token.ThrowIfCancellationRequested();
                 var semantic = compilation.GetSemanticModel(tree);

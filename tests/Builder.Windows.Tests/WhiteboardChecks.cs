@@ -39,6 +39,10 @@ internal static class WhiteboardChecks
         Write("App/Api.cs", "namespace Library; public static class Api { public static string Run(int x) => System.Math.Abs(x).ToString(); public static string Run(string x) => x; }");
         Write("App/Other.cs", "namespace Library; public static class Other { public static void Weak() { } }");
         Write("Lib/External.cs", "public class OtherProjectType { public static void Invoke() {} }");
+        Write("App/NestedProject/NestedProject.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"/>");
+        Write("App/NestedProject/OwnedByNested.cs", "class OwnedByNested {}");
+        Write("App/BrokenNested/BrokenNested.csproj", "<Project>");
+        Write("App/BrokenNested/OwnedByBroken.cs", "class OwnedByBroken {}");
         Write("App/Boundary.cs", "public class Boundary { public static void Test() => OtherProjectType.Invoke(); }");
         Write("App/Many.cs", string.Join('\n', Enumerable.Range(0, 32).Select(i => $"class Extra{i:00} {{ }}")));
         Write("App/Catalog.cs", "public record SearchFile(string Path); public record SearchCatalog(System.Collections.Generic.IReadOnlyList<SearchFile> Files);");
@@ -107,6 +111,11 @@ internal static class WhiteboardChecks
                     Require(board.Scope == WhiteboardGraph.Root && ReferenceEquals(Find("App, Project"), rootCard) &&
                         overview.Children(appOverview.Id).Count == 0,
                         "a completed source pass does not redraw the returned-to overview or mutate its snapshot");
+                    Require(board.Graph!.Children(libOverview.Id).Count == 0 &&
+                        !board.Graph.Nodes.Values.Any(n => n.Name is "OtherProjectType" or "OwnedByNested.cs"),
+                        "opening App skips source belonging to referenced or nested projects");
+                    Require(!board.Graph.Nodes.Values.Any(n => n.Name is "BrokenNested" or "OwnedByBroken.cs"),
+                        "an unreadable nested manifest still prevents its source from leaking into the parent project");
                     layoutWidth = 920;
                     var graph = board.Graph!;
                     var sourceProject = graph.Nodes.Values.Single(n => n.Name == "App");
@@ -135,22 +144,24 @@ internal static class WhiteboardChecks
                     var helpers = graph.Nodes.Values.Single(n => n.Name == "Helpers");
                     Require(graph.Edges.Contains(new(caller.Id, helpers.Id, "Uses type")), "method-group references through using static create type arrows");
                     Require(graph.Children(WhiteboardGraph.Root).All(n => n.Kind == MapKind.Project), "the overview contains only C# projects");
-                    var topProject = graph.Nodes.Values.Single(n => n.Name == "TopLevel" && n.Kind == MapKind.Project);
-                    var topTypes = graph.Children(graph.Children(topProject.Id).Single().Id);
+                    var topGraph = OpenProject("TopLevel");
+                    var topTypes = topGraph.Children(topGraph.Children(board.Scope).Single().Id);
                     Require(topTypes.Count == 2 && topTypes.Any(n => n.Name == "Program") && topTypes.Any(n => n.Name == "Work"),
                         "an explicit partial Program owns top-level statements instead of duplicating the Program card");
                     var topProgram = topTypes.Single(n => n.Name == "Program");
-                    var topEntry = graph.Children(topProgram.Id).Single(n => n.Name == "Top-level statements");
-                    var workRun = graph.Children(topTypes.Single(n => n.Name == "Work").Id).Single(n => n.Name == "Run()");
-                    Require(graph.Edges.Contains(new(topEntry.Id, workRun.Id, "Calls")), "the merged Program retains top-level calls");
-                    var localProject = graph.Nodes.Values.Single(n => n.Name == "TopLevelLocal" && n.Kind == MapKind.Project);
-                    var localTypes = graph.Children(graph.Children(localProject.Id).Single().Id);
+                    var topEntry = topGraph.Children(topProgram.Id).Single(n => n.Name == "Top-level statements");
+                    var workRun = topGraph.Children(topTypes.Single(n => n.Name == "Work").Id).Single(n => n.Name == "Run()");
+                    Require(topGraph.Edges.Contains(new(topEntry.Id, workRun.Id, "Calls")), "the merged Program retains top-level calls");
+                    Click("Return to the previous view");
+                    var localGraph = OpenProject("TopLevelLocal");
+                    var localTypes = localGraph.Children(localGraph.Children(board.Scope).Single().Id);
                     var localProgram = localTypes.Single(n => n.Name == "Top-level code");
-                    Require(localTypes.Count == 2 && graph.Children(localProgram.Id).Count == 3,
+                    Require(localTypes.Count == 2 && localGraph.Children(localProgram.Id).Count == 3,
                         "top-level local functions share the entry card even without an explicit Program type");
-                    var execute = graph.Children(localProgram.Id).Single(n => n.Name == "Execute()");
+                    var execute = localGraph.Children(localProgram.Id).Single(n => n.Name == "Execute()");
                     var localWork = localTypes.Single(n => n.Name == "Work");
-                    Require(graph.Edges.Contains(new(execute.Id, localWork.Id, "Uses type")), "top-level local functions retain type references");
+                    Require(localGraph.Edges.Contains(new(execute.Id, localWork.Id, "Uses type")), "top-level local functions retain type references");
+                    Click("Return to the previous view");
                     var app = graph.Nodes.Values.Single(n => n.Name == "App" && n.Kind == MapKind.Project);
                     var lib = graph.Nodes.Values.Single(n => n.Name == "Lib" && n.Kind == MapKind.Project);
                     var entry = graph.Nodes.Values.Single(n => n.Name == "Main()");
@@ -180,6 +191,13 @@ internal static class WhiteboardChecks
                         var button = Find(label);
                         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
                     }
+                    WhiteboardGraph OpenProject(string name)
+                    {
+                        Click(name + ", Project");
+                        Click("Open " + name);
+                        PumpUntil(() => board.Graph!.Children(board.Scope).Count > 0, name + " source is indexed");
+                        return board.Graph!;
+                    }
                     bool PressMouseButton(UIElement target, MouseButton button)
                     {
                         var press = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, button) { RoutedEvent = Mouse.PreviewMouseDownEvent };
@@ -187,14 +205,21 @@ internal static class WhiteboardChecks
                         return press.Handled;
                     }
                     Require(Find("Lib, Project").IsEnabled, "other source projects appear at the root");
+                    var libGraph = OpenProject("Lib");
+                    Require(Find("External.cs, File").IsEnabled && libGraph.Children(app.Id).Count == 0,
+                        "the referenced project can be opened separately without showing App source");
+                    Click("Return to the previous view");
                     Click("Empty, Project");
                     Click("Open Empty");
+                    PumpUntil(() => Descendants(board).OfType<TextBlock>().Any(text => text.Text.Contains("No indexed C# source files in this project.", StringComparison.Ordinal)),
+                        "empty project index settles");
                     Require(board.Scope == graph.Nodes.Values.Single(n => n.Name == "Empty").Id &&
                         Descendants(board).OfType<TextBlock>().Any(text => text.Text.Contains("No indexed C# source files in this project.", StringComparison.Ordinal)),
                         "an empty project drills into a clearly labeled empty scope");
                     Click("Return to the previous view");
                     Click("App, Project");
                     Click("Open App");
+                    Require(ReferenceEquals(board.Graph, graph), "reopening App reuses its project index after opening other projects");
                     Require(board.Scope == app.Id && !Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) is "Lib, Project" or "OtherProjectType, Type"),
                         "opening a project shows only its own files even when it calls into another project");
                     Click("Entry.cs, File");
@@ -395,7 +420,7 @@ internal static class WhiteboardChecks
                     Directory.CreateDirectory(retired);
                     Require(rootIdentity != original && RefusesChangedPath(() => WhiteboardIndex.ScanProjects(new(retired, original), default)),
                         "scan rejects a replacement workspace at the same path");
-                    Require(RefusesChangedPath(() => retiredOverview.IndexSources(default)),
+                    Require(RefusesChangedPath(() => retiredOverview.IndexProject(retiredOverview.Graph.Children(WhiteboardGraph.Root).Single().Id, default)),
                         "deferred source analysis rejects a workspace replaced after project discovery");
                 }
                 finally { window.Close(); }
@@ -434,14 +459,13 @@ internal static class WhiteboardChecks
                 Click("Open Builder.Core");
                 PumpUntil(() => board.Graph!.Nodes.Values.Any(n => n.Kind == MapKind.File), "real Builder source indexing completes", 90000);
                 var graph = board.Graph!;
-                var query = graph.Nodes.Values.Single(n => n.Name.StartsWith("QueryRoslynAsync(", StringComparison.Ordinal));
-                var definition = graph.Nodes.Values.Single(n => n.Name.StartsWith("DefinitionAsync(", StringComparison.Ordinal) && n.Detail.EndsWith(".CSharpLanguageServer", StringComparison.Ordinal));
-                Require(graph.Edges.Contains(new(query.Id, definition.Id, "Calls")), "real Go to Definition call resolved");
                 var catalog = graph.Nodes.Values.Single(n => n.Kind == MapKind.Type && n.Detail == "Builder.Core.SearchCatalog");
                 var file = graph.Nodes.Values.Single(n => n.Kind == MapKind.Type && n.Detail == "Builder.Core.SearchFile");
                 Require(graph.Edges.Contains(new(catalog.Id, file.Id, "Uses type")), "real SearchCatalog points to SearchFile");
                 Require(graph.Nodes.Values.Any(n => n.Name == "Builder.Core" && n.Kind == MapKind.Project), "real project found");
-                Console.WriteLine($"PASS live Builder checkout: overview in {overviewTime.TotalMilliseconds:F0} ms; source index in {timer.Elapsed.TotalSeconds:F1}s ({graph.Nodes.Count:N0} nodes, {graph.Edges.Count:N0} edges); {graph.Notice ?? "no scan-limit warnings"}");
+                var coreTime = timer.Elapsed;
+                Require(graph.Children(graph.Nodes.Values.Single(n => n.Kind == MapKind.Project && n.Name == "Builder.Windows").Id).Count == 0,
+                    "opening Builder.Core does not index Builder.Windows");
                 Capture("whiteboard-core-files.png");
                 Click(Path.GetFileName(catalog.Source!.Path) + ", File");
                 Click("Open " + Path.GetFileName(catalog.Source.Path));
@@ -451,10 +475,19 @@ internal static class WhiteboardChecks
                 Click("Return to the previous view");
                 Click("Builder.Windows.Tests, Project");
                 Click("Open Builder.Windows.Tests");
+                PumpUntil(() => board.Graph!.Children(board.Scope).Any(n => n.Kind == MapKind.File), "real Builder.Windows.Tests source is indexed", 90000);
                 Capture("whiteboard-windows-tests.png");
                 Click("Return to the previous view");
+                timer.Restart();
                 Click("Builder.Windows, Project");
                 Click("Open Builder.Windows");
+                PumpUntil(() => board.Graph!.Children(board.Scope).Any(n => n.Kind == MapKind.File), "real Builder.Windows source is indexed", 90000);
+                var windowsTime = timer.Elapsed;
+                graph = board.Graph!;
+                var query = graph.Nodes.Values.Single(n => n.Name.StartsWith("QueryRoslynAsync(", StringComparison.Ordinal));
+                var definition = graph.Nodes.Values.Single(n => n.Name.StartsWith("DefinitionAsync(", StringComparison.Ordinal) && n.Detail.EndsWith(".CSharpLanguageServer", StringComparison.Ordinal));
+                Require(graph.Edges.Contains(new(query.Id, definition.Id, "Calls")), "real Go to Definition call resolved");
+                Console.WriteLine($"PASS live Builder checkout: overview {overviewTime.TotalMilliseconds:F0} ms; Builder.Core {coreTime.TotalSeconds:F2}s; Builder.Windows {windowsTime.TotalSeconds:F2}s");
                 Capture("whiteboard-windows-files.png");
                 Layout();
                 var filter = Descendants(board).OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "Filter cards in this view");

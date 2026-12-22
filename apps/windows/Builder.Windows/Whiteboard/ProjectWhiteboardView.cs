@@ -31,9 +31,9 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private readonly List<(string From, string To, Shape[] Shapes)> lines = [];
     private readonly Stack<(string Scope, string? Selected, bool Focused, string Filter, double Zoom, double X, double Y)> trail = new();
     private CancellationTokenSource? scan, sourceRequest;
-    private Func<CancellationToken, WhiteboardGraph>? indexSources;
-    private string? overviewNotice;
-    private bool sourceIndexFailed;
+    private WhiteboardIndex.Overview? overview;
+    private readonly List<(string Id, WhiteboardGraph Graph)> recentProjects = [];
+    private string? indexingProject, failedProject;
     private string? folder, selection;
     private MsBuildLocalFile.Identity? identity;
     private string scope = WhiteboardGraph.Root;
@@ -165,8 +165,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         Dispose();
         savedLayouts.Clear(); // Indexed symbol IDs can change when the source is rescanned.
         Graph = null;
-        overviewNotice = null;
-        sourceIndexFailed = false;
         scope = WhiteboardGraph.Root;
         trail.Clear();
         selection = null;
@@ -178,11 +176,10 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         Render();
         try
         {
-            var overview = await Task.Run(() => WhiteboardIndex.ScanProjects(new(path, id), token), token);
+            var discovered = await Task.Run(() => WhiteboardIndex.ScanProjects(new(path, id), token), token);
             if (scan != request) return;
-            indexSources = overview.IndexSources;
-            overviewNotice = overview.Graph.Notice;
-            SetGraph(overview.Graph);
+            overview = discovered;
+            SetGraph(discovered.Graph);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (MainWindow.IsFileError(error) || error is InvalidOperationException or BadImageFormatException)
@@ -200,21 +197,36 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }
     }
 
-    private async void BeginSourceIndex()
+    private async void BeginSourceIndex(string id)
     {
-        if (indexSources is not { } index) return;
-        indexSources = null;
+        if (overview is not { } map || indexingProject == id) return;
+        CancelScan();
+        failedProject = null;
+        var cached = recentProjects.FindIndex(project => project.Id == id);
+        if (cached >= 0)
+        {
+            var previous = recentProjects[cached];
+            recentProjects.RemoveAt(cached);
+            recentProjects.Add(previous);
+            SetGraph(previous.Graph);
+            return;
+        }
+        SetGraph(map.Graph);
+        indexingProject = id;
         var request = scan = new CancellationTokenSource();
         var token = request.Token;
         try
         {
-            var graph = await Task.Run(() => index(token), token);
-            if (scan == request) SetGraph(graph);
+            var graph = await Task.Run(() => map.IndexProject(id, token), token);
+            if (scan != request) return;
+            recentProjects.Add((id, graph));
+            if (recentProjects.Count > 8) recentProjects.RemoveAt(0);
+            SetGraph(graph);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (MainWindow.IsFileError(error) || error is InvalidOperationException or BadImageFormatException)
         {
-            if (scan == request) sourceIndexFailed = true;
+            if (scan == request) failedProject = id;
             Debug.WriteLine(error);
         }
         finally
@@ -222,8 +234,9 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             if (scan == request)
             {
                 scan = null;
+                indexingProject = null;
                 request.Dispose();
-                if (scope != WhiteboardGraph.Root) Render();
+                if (scope == id) Render();
             }
         }
     }
@@ -242,7 +255,15 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         EndCardDrag(redraw: false);
         FinishSettling(redraw: false);
         CancelSource();
-        indexSources = null;
+        overview = null;
+        recentProjects.Clear();
+        failedProject = null;
+        CancelScan();
+    }
+
+    private void CancelScan()
+    {
+        indexingProject = null;
         var pending = scan;
         scan = null;
         pending?.Cancel();
@@ -500,12 +521,12 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         {
             MapKind.Workspace => "C# projects", MapKind.Project => "Project source files", MapKind.File => "File types", _ => "Type functions"
         };
-        if (graph.Nodes[scope].Kind == MapKind.Project && (scan is not null || sourceIndexFailed))
+        if (scope == indexingProject || scope == failedProject)
         {
-            status.Text = sourceIndexFailed ? "Couldn’t index C# source. Try Refresh." : "Indexing C# source…";
+            status.Text = scope == failedProject ? "Couldn’t index C# source. Go up and reopen the project, or try Refresh." : "Indexing C# source…";
             return;
         }
-        var notice = scope == WhiteboardGraph.Root ? overviewNotice : graph.Notice;
+        var notice = scope == WhiteboardGraph.Root ? overview?.Graph.Notice : graph.Notice;
         status.Text = (noMatches ? "No matching cards in this view." : !focused && cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.Project
             ? "No indexed C# source files in this project." : !focused && cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.File
             ? "No indexed types in this file." : $"{hint} · {cards.Count:N0} cards · Drag cards to pin · Drag background to pan · Scroll to zoom") +
@@ -537,7 +558,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     {
         if (CanLookInside(id))
         {
-            if (Graph!.Nodes[id].Kind == MapKind.Project) BeginSourceIndex();
+            if (Graph!.Nodes[id].Kind == MapKind.Project) BeginSourceIndex(id);
             selection = id;
             Navigate(id);
         }
