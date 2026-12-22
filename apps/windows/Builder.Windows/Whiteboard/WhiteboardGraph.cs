@@ -24,6 +24,14 @@ internal sealed class WhiteboardWorkspace(string root, MsBuildLocalFile.Identity
     internal string Root => root;
     internal Dictionary<string, MsBuildLocalFile.Identity> Directories { get; } = new(StringComparer.Ordinal) { [root] = identity };
 
+    internal WhiteboardWorkspace Fork()
+    {
+        var copy = new WhiteboardWorkspace(root, identity);
+        foreach (var (path, id) in Directories) copy.Directories[path] = id;
+        foreach (var (path, id) in files) copy.files.Add(path, id);
+        return copy;
+    }
+
     internal IDisposable Pin(string directory)
     {
         var pin = MsBuildLocalFile.PinDirectoryPath(directory, Directories[directory]);

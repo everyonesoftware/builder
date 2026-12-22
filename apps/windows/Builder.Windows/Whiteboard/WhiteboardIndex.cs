@@ -41,16 +41,20 @@ internal static class WhiteboardIndex
         internal CSharpCompilation? Compilation { get; set; }
     }
 
-    internal static WhiteboardGraph Scan(WhiteboardWorkspace workspace, CancellationToken token) => new ScanSession(workspace, token).Run();
+    internal sealed record Overview(WhiteboardGraph Graph, Func<CancellationToken, WhiteboardGraph> IndexSources);
 
-    private sealed class ScanSession(WhiteboardWorkspace workspace, CancellationToken token)
+    internal static Overview ScanProjects(WhiteboardWorkspace workspace, CancellationToken token) => new ScanSession(workspace, token).ReadProjects();
+
+    private sealed class ScanSession(WhiteboardWorkspace initialWorkspace, CancellationToken initialToken)
     {
-        private readonly string root = workspace.Root;
+        private readonly string root = initialWorkspace.Root;
+        private WhiteboardWorkspace workspace = initialWorkspace;
+        private CancellationToken token = initialToken;
         private readonly Dictionary<string, MapNode> nodes = new(StringComparer.Ordinal);
         private readonly Dictionary<MapEdge, int> edges = [];
         private bool partial;
 
-        internal WhiteboardGraph Run()
+        internal Overview ReadProjects()
         {
             using (workspace.Pin(root)) { }
             Add(new(WhiteboardGraph.Root, null, Path.GetFileName(root) is { Length: > 0 } name ? name : root,
@@ -78,15 +82,32 @@ internal static class WhiteboardIndex
             if (manifests.Length > MaxProjects) partial = true;
             foreach (var project in projects.Values)
                 AddReferences(project, projects);
-            var projectDirectories = projects.Values.GroupBy(p => Path.GetDirectoryName(p.Path)!, StringComparer.Ordinal)
+            var graph = Snapshot(projects.Count);
+            return new(graph, cancellation => ReadSources(paths, projects.Values, cancellation));
+        }
+
+        // The view consumes this continuation once. Only the source pass mutates this session after publication.
+        private WhiteboardGraph ReadSources(string[] paths, IReadOnlyCollection<Project> projects, CancellationToken cancellation)
+        {
+            token = cancellation;
+            token.ThrowIfCancellationRequested();
+            workspace = workspace.Fork(); // Keep manifest source jumps on the published snapshot while this pass writes file identities.
+            using (workspace.Pin(root)) { }
+            var projectDirectories = projects.GroupBy(p => Path.GetDirectoryName(p.Path)!, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
             AddSources(paths, projectDirectories);
-            foreach (var project in projects.Values) Compile(project, []);
-            foreach (var project in projects.Values) IndexSymbols(project, calls: false);
-            foreach (var project in projects.Values) IndexSymbols(project, calls: true);
+            foreach (var project in projects) Compile(project, []);
+            foreach (var project in projects) IndexSymbols(project, calls: false);
+            foreach (var project in projects) IndexSymbols(project, calls: true);
+            return Snapshot(projects.Count);
+        }
+
+        private WhiteboardGraph Snapshot(int projectCount)
+        {
+            token.ThrowIfCancellationRequested();
             using (workspace.Pin(root)) { } // Don't publish an earlier snapshot into a replacement workspace.
-            return new(nodes, edges.Select(pair => pair.Key with { Count = pair.Value }).OrderBy(e => e.From, StringComparer.Ordinal).ThenBy(e => e.To, StringComparer.Ordinal)
-                .ThenBy(e => e.Verb, StringComparer.Ordinal).ToArray(), projects.Count == 0
+            return new(new Dictionary<string, MapNode>(nodes, StringComparer.Ordinal), edges.Select(pair => pair.Key with { Count = pair.Value }).OrderBy(e => e.From, StringComparer.Ordinal).ThenBy(e => e.To, StringComparer.Ordinal)
+                .ThenBy(e => e.Verb, StringComparer.Ordinal).ToArray(), projectCount == 0
                     ? "No C# project files found in this folder."
                     : partial ? "Partial map: some files, references, or scan limits prevented complete coverage." : null, workspace);
         }

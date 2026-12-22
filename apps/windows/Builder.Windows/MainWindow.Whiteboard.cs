@@ -57,7 +57,8 @@ public partial class MainWindow
             {
                 if (StillCurrent()) view.ShowSourceError();
             }
-            bool StillCurrent() => !token.IsCancellationRequested && tab.IsSelected && ReferenceEquals(view.Graph, graph);
+            // A source-index upgrade does not invalidate a verified manifest from the same overview.
+            bool StillCurrent() => !token.IsCancellationRequested && tab.IsSelected;
         };
         OpenToolTab(tab);
         view.SetFolder(workspacePath, whiteboardFolderIdentity);

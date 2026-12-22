@@ -79,11 +79,35 @@ internal static class WhiteboardChecks
                     opening.GetAwaiter().GetResult();
                     var item = window.FindName("ProjectWhiteboardItem") as MenuItem;
                     Require(item is not null, "View exposes Project Whiteboard");
+                    using var lockedSource = File.Open(Path.Combine(workspace.FullName, "App", "Entry.cs"), FileMode.Open, FileAccess.Read, FileShare.None);
                     item!.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
                     var tabs = (TabControl)window.FindName("DocumentTabs");
                     PumpUntil(() => tabs.SelectedItem is TabItem { Header: "Project Whiteboard" }, "whiteboard tab opens");
                     var board = (ProjectWhiteboardView)((TabItem)tabs.SelectedItem).Content;
-                    PumpUntil(() => board.Graph is not null, "whiteboard indexes the opened folder");
+                    double layoutWidth = 360;
+                    Matrix Camera() => Descendants(board).OfType<Canvas>().Single(c => c.RenderTransform is TransformGroup).RenderTransform.Value;
+                    PumpUntil(() => board.Graph is not null, "whiteboard discovers project manifests");
+                    var overview = board.Graph!;
+                    var appOverview = overview.Children(WhiteboardGraph.Root).Single(n => n.Name == "App");
+                    var libOverview = overview.Children(WhiteboardGraph.Root).Single(n => n.Name == "Lib");
+                    Require(overview.Nodes.Values.All(n => n.Kind is MapKind.Workspace or MapKind.Project) &&
+                        overview.Edges.SequenceEqual([new MapEdge(appOverview.Id, libOverview.Id, "References")]),
+                        "the first Whiteboard view publishes only projects and declared references without reading source");
+                    Require(Find("Lib, Project").IsEnabled, "the project cards are usable while source is locked");
+                    lockedSource.Dispose();
+                    Click("App, Project");
+                    Click("Zoom in");
+                    var parentCamera = Camera();
+                    Click("Open App");
+                    Require(board.Scope == appOverview.Id, "drill-down enters the project without waiting for source analysis");
+                    Click("Return to the previous view");
+                    var rootCard = Find("App, Project");
+                    Require(Camera() == parentCamera, "Up restores the zoom and pan after the loading footer changes the canvas height");
+                    PumpUntil(() => board.Graph!.Children(appOverview.Id).Any(n => n.Name == "Entry.cs"), "drilling in indexes the newly unlocked source");
+                    Require(board.Scope == WhiteboardGraph.Root && ReferenceEquals(Find("App, Project"), rootCard) &&
+                        overview.Children(appOverview.Id).Count == 0,
+                        "a completed source pass does not redraw the returned-to overview or mutate its snapshot");
+                    layoutWidth = 920;
                     var graph = board.Graph!;
                     var sourceProject = graph.Nodes.Values.Single(n => n.Name == "App");
                     var sourceCards = graph.Children(sourceProject.Id);
@@ -142,8 +166,8 @@ internal static class WhiteboardChecks
 
                     void Layout()
                     {
-                        board.Measure(new Size(920, 570));
-                        board.Arrange(new Rect(0, 0, 920, 570));
+                        board.Measure(new Size(layoutWidth, 570));
+                        board.Arrange(new Rect(0, 0, layoutWidth, 570));
                         board.UpdateLayout();
                     }
                     Button Find(string label)
@@ -364,11 +388,15 @@ internal static class WhiteboardChecks
                     var rootIdentity = MsBuildLocalFile.DirectoryIdentity(workspace.FullName)!.Value;
                     // A separate scope fixture avoids Explorer watcher handles pinning the test window's root.
                     var retired = Directory.CreateDirectory(Path.Combine(root, "Retired")).FullName;
+                    File.WriteAllText(Path.Combine(retired, "Retired.csproj"), "<Project />");
                     var original = MsBuildLocalFile.DirectoryIdentity(retired)!.Value;
+                    var retiredOverview = WhiteboardIndex.ScanProjects(new(retired, original), default);
                     Directory.Move(retired, retired + "-original");
                     Directory.CreateDirectory(retired);
-                    Require(rootIdentity != original && RefusesChangedPath(() => WhiteboardIndex.Scan(new(retired, original), default)),
+                    Require(rootIdentity != original && RefusesChangedPath(() => WhiteboardIndex.ScanProjects(new(retired, original), default)),
                         "scan rejects a replacement workspace at the same path");
+                    Require(RefusesChangedPath(() => retiredOverview.IndexSources(default)),
+                        "deferred source analysis rejects a workspace replaced after project discovery");
                 }
                 finally { window.Close(); }
             }
@@ -396,7 +424,15 @@ internal static class WhiteboardChecks
                 board.SetResourceReference(Control.BackgroundProperty, "SolidBackgroundFillColorBaseBrush");
                 var timer = System.Diagnostics.Stopwatch.StartNew();
                 board.SetFolder(repo, MsBuildLocalFile.DirectoryIdentity(repo));
-                PumpUntil(() => board.Graph is not null, "real Builder scan completes", 90000);
+                PumpUntil(() => board.Graph is not null, "real Builder project discovery completes", 90000);
+                var overviewTime = timer.Elapsed;
+                Require(board.Graph!.Nodes.Values.All(n => n.Kind is MapKind.Workspace or MapKind.Project), "overview does not index real Builder source");
+                Directory.CreateDirectory(captures);
+                Capture("whiteboard-overview.png");
+                timer.Restart();
+                Click("Builder.Core, Project");
+                Click("Open Builder.Core");
+                PumpUntil(() => board.Graph!.Nodes.Values.Any(n => n.Kind == MapKind.File), "real Builder source indexing completes", 90000);
                 var graph = board.Graph!;
                 var query = graph.Nodes.Values.Single(n => n.Name.StartsWith("QueryRoslynAsync(", StringComparison.Ordinal));
                 var definition = graph.Nodes.Values.Single(n => n.Name.StartsWith("DefinitionAsync(", StringComparison.Ordinal) && n.Detail.EndsWith(".CSharpLanguageServer", StringComparison.Ordinal));
@@ -405,11 +441,7 @@ internal static class WhiteboardChecks
                 var file = graph.Nodes.Values.Single(n => n.Kind == MapKind.Type && n.Detail == "Builder.Core.SearchFile");
                 Require(graph.Edges.Contains(new(catalog.Id, file.Id, "Uses type")), "real SearchCatalog points to SearchFile");
                 Require(graph.Nodes.Values.Any(n => n.Name == "Builder.Core" && n.Kind == MapKind.Project), "real project found");
-                Console.WriteLine($"PASS live Builder checkout: {graph.Nodes.Count:N0} nodes, {graph.Edges.Count:N0} edges in {timer.Elapsed.TotalSeconds:F1}s; {graph.Notice ?? "no scan-limit warnings"}");
-                Directory.CreateDirectory(captures);
-                Capture("whiteboard-overview.png");
-                Click("Builder.Core, Project");
-                Click("Open Builder.Core");
+                Console.WriteLine($"PASS live Builder checkout: overview in {overviewTime.TotalMilliseconds:F0} ms; source index in {timer.Elapsed.TotalSeconds:F1}s ({graph.Nodes.Count:N0} nodes, {graph.Edges.Count:N0} edges); {graph.Notice ?? "no scan-limit warnings"}");
                 Capture("whiteboard-core-files.png");
                 Click(Path.GetFileName(catalog.Source!.Path) + ", File");
                 Click("Open " + Path.GetFileName(catalog.Source.Path));
