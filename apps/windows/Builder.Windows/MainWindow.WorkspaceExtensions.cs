@@ -55,7 +55,7 @@ public partial class MainWindow
     {
         workspaceLanguages =
         [
-            new(WorkspaceLanguage.Json, "JSON", JsonExtensionIcon, IsJson, AnalyzeJson, view => view.ShowLanguage(null)),
+            new(WorkspaceLanguage.Json, "JSON", JsonExtensionIcon, IsJson, AnalyzeJson, view => view.ShowSourceAnalysis(null)),
             new(WorkspaceLanguage.Markdown, "Markdown", MarkdownIconGeometry, IsMarkdown, AnalyzeMarkdown, view => view.ShowMarkdown(null)),
             new(WorkspaceLanguage.MsBuild, "MSBuild", MsBuildExtensionIcon, MsBuildAnalysis.Supports, AnalyzeMsBuild, view => view.ShowMsBuild(null)),
             new(WorkspaceLanguage.CSharp, "C#/.NET", CSharpExtensionIcon, MatchesCSharpWorkspace, AnalyzeCSharp, ClearCSharp),

@@ -26,8 +26,8 @@ public partial class MainWindow
         try
         {
             client = jsonExtension ??= new JsonExtensionClient();
-            var result = await client.AnalyzeAsync(path, document, cancellation);
-            if (!cancellation.IsCancellationRequested) view.ShowLanguage(result);
+            var result = await client.AnalyzeAsync(new ExtensionDocumentSnapshot(path, document.Text), cancellation);
+            if (!cancellation.IsCancellationRequested) view.ShowSourceAnalysis(result);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception error) when (error is IOException or InvalidDataException or Win32Exception or JsonException or
@@ -39,7 +39,7 @@ public partial class MainWindow
                 jsonExtension = null;
                 client.Dispose();
             }
-            if (!cancellation.IsCancellationRequested) view.ShowLanguage(null, "JSON extension unavailable.");
+            if (!cancellation.IsCancellationRequested) view.ShowSourceAnalysis(null, "JSON extension unavailable.");
         }
         finally
         {

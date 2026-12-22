@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using Builder.Extensions.Lsp;
 using static Builder.Windows.Extensions.GoLspPayload;
 
 namespace Builder.Windows.Extensions;

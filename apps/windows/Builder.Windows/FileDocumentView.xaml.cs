@@ -66,15 +66,6 @@ public partial class FileDocumentView : UserControl
         Message.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    internal void ShowLanguage(JsonAnalysis? analysis, string? error = null)
-    {
-        LanguageFailed = error is not null;
-        Viewport.ShowHighlights(analysis?.Highlights ?? []);
-        Viewport.ShowWarnings(analysis?.Diagnostics ?? []);
-        LanguageStatus.Text = error ?? "";
-        LanguageStatus.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
-    }
-
     internal void ShowMarkdown(ExtensionApi.SourceAnalysis? analysis, string? error = null)
     {
         MarkdownPreview.Document = analysis?.Preview is { } preview ? MarkdownPreviewDocument.Create(preview) : null;
@@ -118,19 +109,31 @@ public partial class FileDocumentView : UserControl
 
     internal void ShowSourceAnalysis(ExtensionApi.SourceAnalysis? analysis, string? status = null)
     {
-        var sourceLength = Document?.Text.Length ?? 0;
+        var document = Document;
+        var sourceLength = document?.Text.Length ?? 0;
+        LanguageFailed = status is not null;
         Viewport.ShowHighlights(analysis is null ? [] : [.. Normalize(analysis.Highlights, span => (span.Start, span.Length)).Select(span =>
             new HighlightSpan(span.Start, span.Length, span.Kind switch
             {
                 ExtensionApi.SourceHighlightKind.Key or ExtensionApi.SourceHighlightKind.Heading or ExtensionApi.SourceHighlightKind.Link => 0,
                 ExtensionApi.SourceHighlightKind.QuotedValue or ExtensionApi.SourceHighlightKind.Emphasis => 1,
                 ExtensionApi.SourceHighlightKind.PlainValue or ExtensionApi.SourceHighlightKind.Code => 2,
-                ExtensionApi.SourceHighlightKind.Alias or ExtensionApi.SourceHighlightKind.Markup => 3,
+                ExtensionApi.SourceHighlightKind.Alias or ExtensionApi.SourceHighlightKind.Markup or ExtensionApi.SourceHighlightKind.Keyword => 3,
                 ExtensionApi.SourceHighlightKind.Comment => 4,
                 _ => 2,
             }))]);
         Viewport.ShowWarnings(analysis is null ? [] : [.. Normalize(analysis.Diagnostics, item => (item.Start, item.Length), allowInsertion: true).Select(item =>
-            new SourceDiagnostic(item.Start, item.Length, item.Message, item.IsError))]);
+        {
+            // Diagnostics that start on a nonpainting separator need a row-end insertion marker.
+            if (document is not null && item.Length > 0)
+            {
+                var (row, column) = document.GetPosition(item.Start);
+                if (row + 1 < document.LineCount && column == document.GetLine(row).Length &&
+                    item.Length <= document.GetLineStart(row + 1) - item.Start)
+                    return new SourceDiagnostic(document.GetLineStart(row) + column, 0, item.Message, item.IsError);
+            }
+            return new SourceDiagnostic(item.Start, item.Length, item.Message, item.IsError);
+        })]);
         Viewport.ShowDocumentation(analysis is null ? [] : [.. Normalize(analysis.Hovers, hover => (hover.Start, hover.Length)).Select(hover =>
         {
             var doc = hover.Documentation;

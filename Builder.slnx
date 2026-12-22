@@ -3,6 +3,8 @@
   <Project Path="src/Builder.Core/Builder.Core.csproj" />
   <Project Path="src/Builder.Extensions.Api/Builder.Extensions.Api.csproj" />
   <Project Path="src/Builder.Extensions.Compose/Builder.Extensions.Compose.csproj" />
+  <Project Path="src/Builder.Extensions.Json/Builder.Extensions.Json.csproj" />
+  <Project Path="src/Builder.Extensions.Lsp/Builder.Extensions.Lsp.csproj" />
   <Project Path="src/Builder.Extensions.Markdown/Builder.Extensions.Markdown.csproj" />
   <Project Path="tests/Builder.Core.Tests/Builder.Core.Tests.csproj" />
   <Project Path="tests/Builder.Windows.Tests/Builder.Windows.Tests.csproj" />

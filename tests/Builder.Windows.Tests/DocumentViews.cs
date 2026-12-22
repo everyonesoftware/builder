@@ -64,6 +64,7 @@ internal static class DocumentViews
                         }
                         else if (languageOnly == "--compose") CheckCompose(window, root, settings);
                         else if (languageOnly == "--markdown") CheckMarkdown(window, root, settings);
+                        else if (languageOnly == "--json") CheckJson(window, root, settings);
                         else CheckWebScript(window, root, settings);
                         return;
                     }
@@ -3838,6 +3839,14 @@ internal static class DocumentViews
         if (missingView.LanguageStatus.Visibility != Visibility.Collapsed ||
             (!SystemParameters.HighContrast && !PaintsWarning(viewport, 2, error: true)))
             throw new InvalidOperationException("An end-of-file diagnostic should paint at its insertion point, even on an empty line.");
+
+        var separator = Path.Combine(root, "invalid-separator.json");
+        File.WriteAllText(separator, "[1,     \u20282]");
+        window.OpenStartupPath(separator);
+        viewport = ((FileDocumentView)tabs.SelectedContent).Viewport;
+        WaitFor(window, () => Diagnostic(0) is not null);
+        if (Diagnostic(1) is not null || (!SystemParameters.HighContrast && !PaintsWarning(viewport, 0, error: true)))
+            throw new InvalidOperationException("A diagnostic on a nonpainting Unicode separator should paint at the end of the preceding row.");
 
         file.IsSelected = true;
         viewport = view.Viewport;

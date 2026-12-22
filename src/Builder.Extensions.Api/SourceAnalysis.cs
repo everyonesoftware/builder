@@ -19,7 +19,14 @@ public interface ISourceAnalysisExtension
     SourceAnalysis? Analyze(IExtensionDocument document, CancellationToken cancellation);
 }
 
-public enum SourceHighlightKind { Key, QuotedValue, PlainValue, Alias, Comment, Heading, Link, Emphasis, Code, Markup }
+/// <summary>Optional capability for asynchronous analysis of a single source snapshot without workspace access.</summary>
+public interface IAsyncSourceAnalysisExtension
+{
+    /// <summary>Analyzes the supplied snapshot, returning null if no analysis is available.</summary>
+    Task<SourceAnalysis?> AnalyzeAsync(IExtensionDocument document, CancellationToken cancellation);
+}
+
+public enum SourceHighlightKind { Key, QuotedValue, PlainValue, Alias, Comment, Heading, Link, Emphasis, Code, Markup, Keyword }
 
 // Offsets and lengths are UTF-16 code units in the supplied snapshot. A diagnostic may mark an insertion point.
 public readonly record struct SourceHighlight(int Start, int Length, SourceHighlightKind Kind);

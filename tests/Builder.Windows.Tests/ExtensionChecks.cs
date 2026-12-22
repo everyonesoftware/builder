@@ -1,8 +1,13 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.Versioning;
 using Builder.Core;
+using Builder.Extensions.Json;
+using Builder.Extensions.Lsp;
+using Builder.Windows;
 using Builder.Windows.Extensions;
+using ExtensionApi = Builder.Extensions.Api;
 
 internal static class ExtensionChecks
 {
@@ -31,23 +36,49 @@ internal static class ExtensionChecks
         }
         Console.WriteLine("PASS Builder's Velopack startup hook exits successfully before the UI");
 
+        CheckJsonWorker(root);
+    }
+
+    internal static void CheckJsonWorker(string root)
+    {
+        var server = typeof(JsonLanguageServer).Assembly;
+        var transport = typeof(LspConnection).Assembly;
+        var api = typeof(ExtensionApi.IAsyncSourceAnalysisExtension).Assembly;
+        if (typeof(JsonSourceAnalysisExtension).Assembly != server || typeof(LspSourceAnalysis).Assembly != transport ||
+            !transport.GetReferencedAssemblies().Any(reference => reference.Name == api.GetName().Name) ||
+            api.GetReferencedAssemblies().Any(reference => reference.Name?.StartsWith("Builder", StringComparison.Ordinal) == true))
+            throw new InvalidOperationException("The portable LSP adapter must depend on the extension API, not the other way around.");
+        if (server.GetName().Name != "Builder.Extensions.Json" || transport.GetName().Name != "Builder.Extensions.Lsp" ||
+            new[] { server, transport }.Any(assembly =>
+                !assembly.GetCustomAttributes(typeof(TargetFrameworkAttribute), false).Cast<TargetFrameworkAttribute>()
+                    .Any(attribute => attribute.FrameworkName == ".NETCoreApp,Version=v10.0") ||
+                assembly.GetReferencedAssemblies().Any(reference => reference.Name is "Builder" or "Builder.Core" or
+                    "PresentationCore" or "PresentationFramework" or "WindowsBase")))
+            throw new InvalidOperationException("JSON and shared LSP framing must live in separate, platform-neutral assemblies without editor dependencies.");
+
         var path = Path.Combine(root, "valid #100%.json");
         var source = "{\r\t\"name\": \"猫\u2028😀\",\r\t\"value\": -1e2, \"flag\": null}";
-        File.WriteAllText(path, source);
+        File.WriteAllText(path, "{}");
         using (var client = new JsonExtensionClient())
         using (var worker = Process.GetProcessById(client.ProcessId))
         {
-            var analysis = client.AnalyzeAsync(path, TextDocument.Open(path), CancellationToken.None).GetAwaiter().GetResult();
-            if (analysis.Diagnostics.Length != 0 || worker.Id == Environment.ProcessId || worker.HasExited ||
-                !analysis.Highlights.Select(token => source.Substring(token.Start, token.Length)).SequenceEqual(
-                    ["\"name\"", "\"猫\u2028😀\"", "\"value\"", "-1e2", "\"flag\"", "null"]))
-                throw new InvalidOperationException("The packaged worker should parse valid JSON and report UTF-16 token ranges.");
+            ExtensionApi.IAsyncSourceAnalysisExtension extension = client;
+            // Deliberately differ from the contents on disk: the worker receives the live snapshot.
+            var snapshot = new ExtensionDocumentSnapshot(path, source);
+            var analysis = extension.AnalyzeAsync(snapshot, CancellationToken.None).GetAwaiter().GetResult();
+            if (analysis is null || analysis.Diagnostics.Count != 0 ||
+                worker.Id == Environment.ProcessId || worker.HasExited ||
+                !analysis.Highlights.Select(token => (source.Substring(token.Start, token.Length), token.Kind)).SequenceEqual(
+                    [("\"name\"", ExtensionApi.SourceHighlightKind.Key), ("\"猫\u2028😀\"", ExtensionApi.SourceHighlightKind.QuotedValue),
+                     ("\"value\"", ExtensionApi.SourceHighlightKind.Key), ("-1e2", ExtensionApi.SourceHighlightKind.PlainValue),
+                     ("\"flag\"", ExtensionApi.SourceHighlightKind.Key), ("null", ExtensionApi.SourceHighlightKind.Keyword)]))
+                throw new InvalidOperationException("JSON must return the real worker's UTF-16 token ranges through the public extension API.");
 
             var invalidPath = Path.Combine(root, "invalid.json");
             const string invalidSource = "{\r\n\"猫\u2028😀\": /* comment */ 1}";
             File.WriteAllText(invalidPath, invalidSource);
-            var invalid = client.AnalyzeAsync(invalidPath, TextDocument.Open(invalidPath), CancellationToken.None).GetAwaiter().GetResult();
-            if (invalid.Diagnostics is not [{ Length: 1, IsError: true } diagnostic] || diagnostic.Message.Length == 0 ||
+            var invalid = extension.AnalyzeAsync(new ExtensionDocumentSnapshot(invalidPath, invalidSource), CancellationToken.None).GetAwaiter().GetResult();
+            if (invalid?.Diagnostics is not [{ Length: 1, IsError: true } diagnostic] || diagnostic.Message.Length == 0 ||
                 diagnostic.Start != invalidSource.IndexOf('/', StringComparison.Ordinal))
                 throw new InvalidOperationException("JSON should mark the exact UTF-16 range of the comment opener after non-ASCII text.");
 
@@ -73,7 +104,7 @@ internal static class ExtensionChecks
                 throw new InvalidOperationException("Terminating the host must also stop its extension worker.");
         }
         finally { if (!host.HasExited) host.Kill(); }
-        Console.WriteLine("PASS separate JSON worker, valid JSON highlighting, worker disposal, and abrupt host termination");
+        Console.WriteLine("PASS JSON source analysis API receives live snapshots and returns UTF-16 annotations; worker disposal and abrupt host termination");
     }
 
     private static void CheckMsBuildAnalysis()
@@ -249,7 +280,7 @@ internal static class ExtensionChecks
     internal static void HoldWorker(string path)
     {
         using var client = new JsonExtensionClient();
-        client.AnalyzeAsync(path, TextDocument.Open(path), CancellationToken.None).GetAwaiter().GetResult();
+        client.AnalyzeAsync(new ExtensionDocumentSnapshot(path, TextDocument.Open(path).Text), CancellationToken.None).GetAwaiter().GetResult();
         Console.WriteLine(client.ProcessId.ToString(CultureInfo.InvariantCulture));
         Console.ReadLine();
     }

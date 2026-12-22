@@ -1,10 +1,11 @@
 using System.Diagnostics;
 using System.IO;
 using System.Windows.Automation;
+using Builder.Extensions.Lsp;
 
 if (args is ["serve"])
 {
-    var connection = new Builder.Windows.Extensions.LspConnection(Console.OpenStandardInput(), Console.OpenStandardOutput());
+    var connection = new LspConnection(Console.OpenStandardInput(), Console.OpenStandardOutput());
     while (await connection.ReadAsync() is { } message)
     {
         if (!message.TryGetProperty("id", out var id)) continue;
@@ -46,6 +47,12 @@ try
 {
     if (args[0] is "--project-whiteboard" or "--render-only") WhiteboardChecks.Run(root);
     if (args[0] == "--project-whiteboard") return;
+    if (args[0] == "--json")
+    {
+        ExtensionChecks.CheckJsonWorker(root);
+        DocumentViews.Check(root, "--json");
+        return;
+    }
     if (args[0] is "--document-views" or "--document-breadcrumbs" or "--web-script" or "--compose" or "--markdown" or "--go" or "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--terminal-selection" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native")
     {
         DocumentViews.Check(root, args[0] == "--document-views" ? null : args[0]);

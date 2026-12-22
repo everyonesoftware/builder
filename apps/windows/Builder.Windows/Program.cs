@@ -1,3 +1,4 @@
+using Builder.Extensions.Json;
 using Builder.Windows.Extensions;
 using Velopack;
 using Velopack.Locators;
@@ -9,7 +10,7 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-        if (args is [JsonLanguageServer.Argument])
+        if (args is [JsonExtensionClient.WorkerArgument])
             return JsonLanguageServer.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
         if (args is [PowerShellWorker.Argument])
             return PowerShellWorker.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();

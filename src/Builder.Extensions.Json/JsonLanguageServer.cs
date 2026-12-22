@@ -1,16 +1,16 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using Builder.Extensions.Lsp;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.Json;
 
-internal static class JsonLanguageServer
+/// <summary>Runs the built-in JSON language server over caller-owned streams.</summary>
+public static class JsonLanguageServer
 {
-    public const string Argument = "--builtin-json-lsp";
-
     private const string ProtocolVersion = "2.0";
     private const int MaxSemanticTokens = 250_000;
-    private static readonly string[] TokenTypes = ["property", "string", "number", "keyword"];
+    internal static readonly string[] TokenTypes = ["property", "string", "number", "keyword"];
 
     public static async Task<int> RunAsync(Stream input, Stream output)
     {

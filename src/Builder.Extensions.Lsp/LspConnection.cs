@@ -3,10 +3,10 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.Lsp;
 
-// The caller owns both streams. Read from one loop; writes are serialized.
-internal sealed class LspConnection(Stream input, Stream output)
+/// <summary>Reads and writes LSP frames on caller-owned streams. Use one read loop; writes are serialized.</summary>
+public sealed class LspConnection(Stream input, Stream output)
 {
     private const int MaxHeaderLength = 8 * 1024;
     private const int MaxContentLength = 64 * 1024 * 1024;
