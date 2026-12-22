@@ -59,7 +59,7 @@ internal static class WhiteboardLayout
 
         var clearance = Math.Min(24, Math.Min(gaps.X, gaps.Y));
         var index = cards.Select((card, i) => (card.Id, i)).ToDictionary(p => p.Id, p => p.i, StringComparer.Ordinal);
-        var links = edges.Select(e => (From: index[e.From], To: index[e.To], Weight: LayoutWeight(e), Contains: e.Verb == "Contains type")).ToArray();
+        var links = edges.Select(e => (From: index[e.From], To: index[e.To], Weight: (double)e.Count)).ToArray();
         var layered = flow ? WhiteboardFlowLayout.Anchors(cards.Length, links, stepX, stepY) : null;
         var slots = layered is null ? SeedSlots(cards, edges, columns, stepX, stepY) : Enumerable.Range(0, cards.Length).ToArray();
         var anchors = layered ?? slots.Select(slot => new Point(slot % columns * stepX, slot / columns * stepY)).ToArray();
@@ -125,8 +125,6 @@ internal static class WhiteboardLayout
         }
     }
 
-    private static double LayoutWeight(MapEdge edge) => edge.Verb == "Contains type" ? Math.Max(8, edge.Count) : edge.Count;
-
     // Solve small connected neighborhoods locally, then pack their bounds on one canvas.
     private static Rect[] PlaceGroups(MapNode[] cards, MapEdge[] edges, Size size, Vector gaps, bool flow)
     {
@@ -134,7 +132,7 @@ internal static class WhiteboardLayout
         var index = cards.Select((card, i) => (card.Id, i)).ToDictionary(p => p.Id, p => p.i, StringComparer.Ordinal);
         var neighbors = edges.SelectMany(e => new[] { e, new MapEdge(e.To, e.From, e.Verb, e.Count) })
             .GroupBy(e => index[e.From]).ToDictionary(g => g.Key, g => g.GroupBy(e => index[e.To])
-                .OrderBy(group => group.Sum(LayoutWeight)).ThenByDescending(group => group.Key).Select(group => group.Key).ToArray());
+                .OrderBy(group => group.Sum(e => (long)e.Count)).ThenByDescending(group => group.Key).Select(group => group.Key).ToArray());
         var placed = new bool[cards.Length];
         var order = new List<int>(cards.Length);
         var pending = new Stack<int>();
@@ -190,8 +188,8 @@ internal static class WhiteboardLayout
         {
             var a = index[edge.From];
             var b = index[edge.To];
-            counts[a, b] += LayoutWeight(edge);
-            counts[b, a] += LayoutWeight(edge);
+            counts[a, b] += edge.Count;
+            counts[b, a] += edge.Count;
         }
 
         var distances = new double[n, n];

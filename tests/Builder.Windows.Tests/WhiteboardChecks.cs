@@ -55,6 +55,20 @@ internal static class WhiteboardChecks
         Write("App/Many.cs", string.Join('\n', Enumerable.Range(0, 32).Select(i => $"class Extra{i:00} {{ }}")));
         Write("App/Catalog.cs", "public record SearchFile(string Path); public record SearchCatalog(System.Collections.Generic.IReadOnlyList<SearchFile> Files);");
         Write("App/Nested.cs", "public class Owner { private class UnusedNested {} private class StoredNested {} private StoredNested? value; }");
+        Write("App/ParentLinks.cs", """
+            #nullable enable
+            class ParentIgnore(ParentIgnore? parent) { private ParentIgnore? Parent { get; } = parent; }
+            class ComputedIgnore { private ComputedIgnore Parent => this; }
+            class FieldBackedComputedIgnore { private FieldBackedComputedIgnore? Parent { get => field ?? this; set => field = value; } }
+            partial class PartialComputedIgnore { private partial PartialComputedIgnore? Parent { get; set; } = null; }
+            class StaticIgnore { private static StaticIgnore? Parent { get; set; } }
+            class FieldIgnore { private FieldIgnore? first, second; }
+            class CollectionIgnore { private System.Collections.Generic.List<CollectionIgnore>? Children { get; } }
+            """);
+        Write("App/ParentLinks.Partial.cs", """
+            #nullable enable
+            partial class PartialComputedIgnore { private partial PartialComputedIgnore? Parent { get => field ?? this; set => field = value; } }
+            """);
         Write("App/MarkerClearance.cs", "class MarkerSource : MarkerTarget {} class MarkerTarget {} class MarkerBlocker {}");
         Write("App/Relationships.cs", """
             #nullable enable
@@ -62,7 +76,7 @@ internal static class WhiteboardChecks
             {
                 LineMember? first, second;
                 static LineReference? shared;
-                LineReference? Computed { get; set; }
+                LineReference? Computed => shared;
                 LineReference? Read(LineReference input) => input;
                 LineBase? ReadBase() => this;
                 class NestedOnly { }
@@ -319,7 +333,7 @@ internal static class WhiteboardChecks
                     var relationReference = graph.Nodes.Values.Single(n => n.Name == "LineReference");
                     Require(graph.Edges.Where(e => e.From == relationSource.Id && e.Verb == "Has field")
                         .SequenceEqual([new MapEdge(relationSource.Id, relationMember.Id, "Has field")]),
-                        "direct nullable instance fields create one semantic edge; static fields and auto-properties do not");
+                        "direct nullable instance fields create one semantic edge; static fields and computed properties do not");
                     Require(graph.Edges.Contains(new MapEdge(relationSource.Id, relationReference.Id, "Uses type")) &&
                         Find("Uses type · LineReference").IsEnabled && Find("Has field · LineMember").IsEnabled &&
                         !Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) is
@@ -345,20 +359,78 @@ internal static class WhiteboardChecks
                     var polylines = Descendants(board).OfType<System.Windows.Shapes.Polyline>().ToArray();
                     var referenceBounds = Bounds("LineReference, Type");
                     var referenceArrow = polylines.Single(line => line.Points.Count == 3 && PortDistance(line.Points[1], referenceBounds) < 5);
-                    Require(polylines.All(line => line.StrokeDashArray.Count == 0 ||
-                        PortDistance(line.Points[^1], Bounds("NestedOnly, Type")) < 5),
-                        "only lexical nesting can produce a dashed connector in the type view");
+                    Require(Find("NestedOnly, Type").IsEnabled && polylines.All(line => line.StrokeDashArray.Count == 0),
+                        "a nested declaration is a regular type card without a dashed connector");
                     CheckRelationshipPixels(shell, triangle, circle, diamond, referenceArrow, relationshipCapture);
                     Click("Return to the previous view");
                     Click("Nested.cs, File");
                     Click("Open Nested.cs");
-                    var projectLines = Descendants(board).OfType<System.Windows.Shapes.Polyline>().ToArray();
+                    Click("Owner, Type");
+                    var nodes = graph.Children(board.Scope).ToDictionary(node => node.Name);
+                    var owner = nodes["Owner"].Id;
+                    var unused = nodes["UnusedNested"].Id;
+                    Require(Find("UnusedNested, Type").IsEnabled && !graph.Edges.Any(e => e.From == unused || e.To == unused),
+                        "an otherwise unused nested type is indexed as a standalone card without relationships");
+                    Require(graph.Edges.Contains(new MapEdge(owner, nodes["StoredNested"].Id, "Has field")) &&
+                        Find("Has field · Owner.StoredNested").IsEnabled &&
+                        !Descendants(board).OfType<Button>().Any(button =>
+                            AutomationProperties.GetName(button).StartsWith("Contains type ·", StringComparison.Ordinal)),
+                        "Details keeps the field relationship without treating nesting as a relationship");
                     var stored = Bounds("StoredNested, Type");
-                    var nesting = projectLines.Where(line => line.StrokeDashArray.Count != 0).ToArray();
                     var fieldMarker = Descendants(board).OfType<System.Windows.Shapes.Polygon>().Single(shape => shape.Points.Count == 4);
-                    var fieldLine = projectLines.Single(line => line.StrokeDashArray.Count == 0 && line.Points[0] == fieldMarker.Points[2]);
-                    Require(nesting.Length == 2 && nesting.Any(line => PortDistance(line.Points[^1], stored) < 5 && line.Points[^1] != fieldLine.Points[^1]),
-                        "a nested type stored in a field has separate dashed and diamond connectors on different ports");
+                    var fieldLine = Descendants(board).OfType<System.Windows.Shapes.Polyline>().Single();
+                    Require(fieldMarker.Fill == fieldMarker.Stroke && fieldLine.StrokeDashArray.Count == 0 &&
+                        fieldLine.Points[0] == fieldMarker.Points[2] && PortDistance(fieldLine.Points[^1], stored) < 5,
+                        "the only connector to the nested type stored in a field is a solid diamond connector");
+                    Click("Return to the previous view");
+                    Click("ParentLinks.cs, File");
+                    Require(!Descendants(board).OfType<Button>().Any(button =>
+                        AutomationProperties.GetName(button).StartsWith("Has field ·", StringComparison.Ordinal)),
+                        "no storage loop rolls up to the file card");
+                    Click("Open ParentLinks.cs");
+                    var linkTypes = graph.Children(board.Scope).ToDictionary(n => n.Name);
+                    var parentId = linkTypes["ParentIgnore"].Id;
+                    var fieldId = linkTypes["FieldIgnore"].Id;
+                    var selfEdges = graph.Edges.Where(e => e.From == e.To && linkTypes.Values.Any(n => n.Id == e.From)).ToHashSet();
+                    Require(selfEdges.SetEquals([new MapEdge(parentId, parentId, MapEdge.HasField), new MapEdge(fieldId, fieldId, MapEdge.HasField)]),
+                        "a stored auto-property and explicit fields each make one self edge; computed, static and collection properties do not");
+                    Click("ParentIgnore, Type");
+                    Require(Find("Has field · ParentIgnore").IsEnabled, "the self-reference is listed as storage in Details");
+                    var initialLoop = CheckParentLoop().Points.ToArray();
+                    var parentBox = Bounds("ParentIgnore, Type");
+                    Require(board.MoveCard(linkTypes["ComputedIgnore"].Id, new Point(parentBox.Right + 16, parentBox.Top)),
+                        "place a neighbor in the loop's preferred lane");
+                    WaitForSettle();
+                    var blockedLoop = CheckParentLoop();
+                    var neighbor = Bounds("ComputedIgnore, Type");
+                    Require(!initialLoop.SequenceEqual(blockedLoop.Points) &&
+                        !new Rect(blockedLoop.Points[1], blockedLoop.Points[2]).IntersectsWith(neighbor),
+                        "the loop reroutes or shrinks to clear a nearby card");
+                    Require(board.MoveCard(parentId, new Point(-180, -100)), "the loop's card can be dragged beyond the origin");
+                    WaitForSettle();
+                    Click("Fit map to viewport");
+                    Require(Bounds("ParentIgnore, Type") != parentBox, "the card moved before checking the loop again");
+                    CheckParentLoop();
+                    void WaitForSettle()
+                    {
+                        var timer = typeof(ProjectWhiteboardView).GetField("settling", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                        PumpUntil(() => timer.GetValue(board) is null, "card reflow completes before checking loop routing");
+                    }
+                    System.Windows.Shapes.Polyline CheckParentLoop()
+                    {
+                        var box = Bounds("ParentIgnore, Type");
+                        var markers = Descendants(board).OfType<System.Windows.Shapes.Polygon>().ToArray();
+                        Require(markers.Length == 2, "each stored self-reference has exactly one diamond");
+                        var marker = markers.Single(p => PortDistance(p.Points[0], box) < 5);
+                        var loop = Descendants(board).OfType<System.Windows.Shapes.Polyline>().Single(p => p.Points[0] == marker.Points[2]);
+                        var view = Descendants(board).OfType<Canvas>().Single(c => c.ClipToBounds);
+                        var layer = (Canvas)VisualTreeHelper.GetParent(loop);
+                        Require(marker.Fill == marker.Stroke && loop.StrokeDashArray.Count == 0 &&
+                            loop.Points.Count == 4 && PortDistance(loop.Points[^1], box) < 5 &&
+                            loop.Points.All(p => !box.Contains(p) && new Rect(view.RenderSize).Contains(layer.TranslatePoint(p, view))),
+                            "the solid loop starts at a filled diamond, returns to the same card, and fits entirely in the canvas");
+                        return loop;
+                    }
                     Click("Return to the previous view");
                     Click("MarkerClearance.cs, File");
                     Click("Open MarkerClearance.cs");
@@ -680,6 +752,38 @@ internal static class WhiteboardChecks
                 Click("SearchCatalog, Type");
                 Capture("whiteboard-types.png");
                 Click("Return to the previous view");
+                Click("WorkspaceSearchIgnore.cs, File");
+                Click("Open WorkspaceSearchIgnore.cs");
+                Click("WorkspaceSearchIgnore, Type");
+                var searchIgnore = graph.Children(board.Scope).Single(n => n.Name == "WorkspaceSearchIgnore");
+                var rule = graph.Children(board.Scope).Single(n => n.Name == "Rule");
+                Require(graph.Edges.Contains(new MapEdge(searchIgnore.Id, searchIgnore.Id, MapEdge.HasField)) &&
+                    graph.Edges.Any(e => e.From == searchIgnore.Id && e.To == rule.Id && e.Verb == "Uses type"),
+                    "real WorkspaceSearchIgnore stores a Parent and references Rule");
+                var parentDiamond = Descendants(board).OfType<System.Windows.Shapes.Polygon>().Single(p => p.Points.Count == 4);
+                var parentLoop = Descendants(board).OfType<System.Windows.Shapes.Polyline>().Single(p => p.Points[0] == parentDiamond.Points[2]);
+                var ruleStem = Descendants(board).OfType<System.Windows.Shapes.Polyline>().Single(p => p.Points.Count == 2);
+                var loopArea = new Rect(parentDiamond.Points[0], parentLoop.Points[2]);
+                Require(!loopArea.Contains(ruleStem.Points[0]), "the loop uses a different port region than the connector to Rule");
+                var frame = Render();
+                var world = (Canvas)VisualTreeHelper.GetParent(parentLoop);
+                var middle = parentDiamond.Points[0] + (parentDiamond.Points[2] - parentDiamond.Points[0]) / 2;
+                var side = parentLoop.Points[1] + (parentLoop.Points[2] - parentLoop.Points[1]) / 2;
+                parentDiamond.Opacity = parentLoop.Opacity = 0;
+                var hidden = Render();
+                parentDiamond.Opacity = parentLoop.Opacity = 1;
+                foreach (var point in new[] { middle, side })
+                {
+                    var at = world.TranslatePoint(point, shell);
+                    var region = new Int32Rect((int)at.X - 1, (int)at.Y - 1, 3, 3);
+                    var shownPixels = new byte[36];
+                    var hiddenPixels = new byte[36];
+                    frame.CopyPixels(region, shownPixels, 12, 0);
+                    hidden.CopyPixels(region, hiddenPixels, 12, 0);
+                    Require(!shownPixels.SequenceEqual(hiddenPixels), "the real parent loop's diamond and stem paint in the canvas");
+                }
+                Capture("whiteboard-parent-loop.png");
+                Click("Return to the previous view");
                 Click("Return to the previous view");
                 Click("Builder.Windows.Tests, Project");
                 Click("Open Builder.Windows.Tests");
@@ -722,13 +826,17 @@ internal static class WhiteboardChecks
                         .Single(b => AutomationProperties.GetName(b) == label);
                     button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
                 }
-                void Capture(string name)
+                RenderTargetBitmap Render()
                 {
                     Layout();
                     var bitmap = new RenderTargetBitmap(1440, 760, 96, 96, PixelFormats.Pbgra32);
                     bitmap.Render(shell);
+                    return bitmap;
+                }
+                void Capture(string name)
+                {
                     var png = new PngBitmapEncoder();
-                    png.Frames.Add(BitmapFrame.Create(bitmap));
+                    png.Frames.Add(BitmapFrame.Create(Render()));
                     using var file = File.Create(Path.Combine(captures, name));
                     png.Save(file);
                 }
@@ -797,6 +905,14 @@ internal static class WhiteboardChecks
         var obstacles = new Dictionary<string, Rect> { ["caller"] = new(30, 30, 211, 79), ["callee"] = new(620, 30, 211, 79), ["blocker"] = new(325, 30, 211, 79) };
         var forward = WhiteboardEdgeRoute.Route(obstacles, "caller", "callee", true);
         var back = WhiteboardEdgeRoute.Route(obstacles, "callee", "caller", true);
+        var offsetBlocker = new Dictionary<string, Rect>
+        {
+            ["owner"] = new(0, 0, 211, 79),
+            ["neighbor"] = new(227, -40, 211, 58),
+        };
+        var offsetLoop = WhiteboardEdgeRoute.Loop(offsetBlocker, "owner", []);
+        Require(offsetLoop.Length == 4 && offsetLoop[0].X <= offsetBlocker["owner"].Right,
+            "a neighbor that misses the loop stem but would clip the diamond forces a different port");
         Require(forward.Length > 2 && back.Length > 2 && forward[^1].X < obstacles["callee"].Left && back[^1].X > obstacles["caller"].Right &&
             Math.Abs(forward[0].Y - back[^1].Y) > 10, "reciprocal arrows detour around the blocker and retain separate ports and direction");
         foreach (var points in new[] { forward, back })

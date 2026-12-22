@@ -4,12 +4,46 @@ namespace Builder.Windows;
 
 internal static class WhiteboardEdgeRoute
 {
+    internal const double DiamondLength = 24, DiamondHalfWidth = 8;
+
+    internal static Point[] Loop(IReadOnlyDictionary<string, Rect> boxes, string id, IReadOnlyList<Point> occupiedPorts)
+    {
+        var card = boxes[id];
+        var center = Center(card);
+        (Point Port, Vector Outward)[] sides =
+        [
+            (new(card.Right, center.Y), new(1, 0)), (new(center.X, card.Top), new(0, -1)),
+            (new(card.Left, center.Y), new(-1, 0)), (new(center.X, card.Bottom), new(0, 1)),
+        ];
+        // Prefer a full-sized marker, but use a shallower loop when neighbors leave only a narrow gap.
+        Point[] fallback = [];
+        foreach (var depth in new[] { 36, 26, 12 })
+            foreach (var (port, outward) in sides)
+            {
+                var tangent = new Vector(-outward.Y, outward.X);
+                var along = tangent * 17;
+                var start = port + outward * 2 - along;
+                var end = port + outward * 3 + along;
+                var outside = port + outward * depth;
+                var length = Math.Min(depth - 2, DiamondLength);
+                var centerOfDiamond = start + outward * (length / 2);
+                var halfWidth = tangent * (DiamondHalfWidth * length / DiamondLength);
+                var bounds = new Rect(start, outside + along);
+                bounds.Union(new Rect(centerOfDiamond - halfWidth, centerOfDiamond + halfWidth));
+                bounds = Expanded(bounds, 2);
+                if (boxes.Any(entry => entry.Key != id && entry.Value.IntersectsWith(bounds))) continue;
+                if (!occupiedPorts.Any(bounds.Contains)) return [start, outside - along, outside + along, end];
+                if (fallback.Length == 0) fallback = [start, outside - along, outside + along, end];
+            }
+        return fallback;
+    }
+
     internal static Point[] Route(IReadOnlyDictionary<string, Rect> boxes, string from, string to, bool reciprocal,
-        double laneOffset = 0, double clearance = 5)
+        double clearance = 5)
     {
         var source = boxes[from];
         var target = boxes[to];
-        var (start, end) = Endpoints(source, target, reciprocal, laneOffset);
+        var (start, end) = Endpoints(source, target, reciprocal);
         var direction = end - start;
         direction.Normalize();
         var blockers = boxes.Select(pair => pair.Key == from || pair.Key == to ? pair.Value : Expanded(pair.Value, clearance)).ToArray();
@@ -59,19 +93,19 @@ internal static class WhiteboardEdgeRoute
         }
     }
 
-    internal static Point[] Direct(Rect source, Rect target, bool reciprocal, double laneOffset = 0)
+    internal static Point[] Direct(Rect source, Rect target, bool reciprocal)
     {
-        var (start, end) = Endpoints(source, target, reciprocal, laneOffset);
+        var (start, end) = Endpoints(source, target, reciprocal);
         return [start, end];
     }
 
-    private static (Point Start, Point End) Endpoints(Rect source, Rect target, bool reciprocal, double laneOffset)
+    private static (Point Start, Point End) Endpoints(Rect source, Rect target, bool reciprocal)
     {
         var a = Center(source);
         var b = Center(target);
         var direction = b - a;
         direction.Normalize();
-        var lane = new Vector(-direction.Y, direction.X) * ((reciprocal ? 7 : 0) + laneOffset);
+        var lane = new Vector(-direction.Y, direction.X) * (reciprocal ? 7 : 0);
         return (Port(source, a + lane, direction) + direction * 2, Port(target, b + lane, -direction) - direction * 3);
     }
 

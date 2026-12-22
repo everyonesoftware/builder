@@ -282,25 +282,28 @@ internal static class WhiteboardIndex
                         if (nodes.ContainsKey(id)) Link(caller, id, "Calls");
                         else if (target.ContainingType is { } targetType) Link(caller, TypeId(targetType, DeclarationTree(target, tree)), "Uses type");
                     }
-                    else if (syntax is BaseTypeDeclarationSyntax { BaseList: { } bases } && semantic.GetDeclaredSymbol(syntax, token) is INamedTypeSymbol type)
+                    else if (syntax is BaseTypeDeclarationSyntax typeDeclaration && semantic.GetDeclaredSymbol(typeDeclaration, token) is INamedTypeSymbol type)
                     {
                         var from = TypeId(type, tree);
-                        foreach (var entry in bases.Types)
-                            if (semantic.GetTypeInfo(entry.Type, token).Type is INamedTypeSymbol parent)
-                                Link(from, TypeId(parent, tree), type.TypeKind != TypeKind.Interface && parent.TypeKind == TypeKind.Interface ? "Implements" : "Inherits");
+                        if (typeDeclaration.BaseList is { } bases)
+                            foreach (var entry in bases.Types)
+                                if (semantic.GetTypeInfo(entry.Type, token).Type is INamedTypeSymbol parent)
+                                    Link(from, TypeId(parent, tree), type.TypeKind != TypeKind.Interface && parent.TypeKind == TypeKind.Interface ? "Implements" : "Inherits");
+                        // A partial definition's semicolon accessors don't describe its implementation.
+                        foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
+                            if (field is { IsImplicitlyDeclared: true, AssociatedSymbol: IPropertySymbol
+                                    { IsPartialDefinition: false, PartialDefinitionPart: null, PartialImplementationPart: null } property } &&
+                                property.DeclaringSyntaxReferences.Any(reference => reference.SyntaxTree == tree &&
+                                    reference.GetSyntax(token) is PropertyDeclarationSyntax { AccessorList.Accessors: var accessors } &&
+                                    accessors.All(accessor => accessor is { Body: null, ExpressionBody: null } &&
+                                        accessor.SemicolonToken.IsKind(SyntaxKind.SemicolonToken) && !accessor.SemicolonToken.IsMissing)))
+                                LinkStorage(field, tree);
                     }
                     else if (syntax is FieldDeclarationSyntax field)
                     {
-                        // A field edge describes the declared type, not object ownership or a
-                        // generic argument/array element that the field might refer to indirectly.
                         foreach (var variable in field.Declaration.Variables)
-                            if (semantic.GetDeclaredSymbol(variable, token) is IFieldSymbol
-                                { IsStatic: false, Type: INamedTypeSymbol { TypeKind: not TypeKind.Error } member } symbol)
-                            {
-                                var from = TypeId(symbol.ContainingType, tree);
-                                var to = TypeId(member, tree);
-                                if (from != to) Link(from, to, MapEdge.HasField);
-                            }
+                            if (semantic.GetDeclaredSymbol(variable, token) is IFieldSymbol symbol)
+                                LinkStorage(symbol, tree);
                     }
                     else if (syntax is SimpleNameSyntax or ElementAccessExpressionSyntax or ElementBindingExpressionSyntax or ImplicitElementAccessSyntax)
                     {
@@ -339,6 +342,13 @@ internal static class WhiteboardIndex
             }
         }
 
+        private void LinkStorage(IFieldSymbol field, SyntaxTree tree)
+        {
+            // Classify the stored type itself, not ownership or indirect array/generic elements.
+            if (field is { IsStatic: false, Type: INamedTypeSymbol { TypeKind: not TypeKind.Error } stored })
+                Link(TypeId(field.ContainingType, tree), TypeId(stored, tree), MapEdge.HasField);
+        }
+
         private string TopLevel(Project project, GlobalStatementSyntax syntax, INamedTypeSymbol? program)
         {
             var hasDeclaredProgram = program is not null && program.DeclaringSyntaxReferences.Any(reference => reference.SyntaxTree == syntax.SyntaxTree && reference.GetSyntax(token) is BaseTypeDeclarationSyntax);
@@ -357,7 +367,6 @@ internal static class WhiteboardIndex
             var source = Source(type.Locations.FirstOrDefault(l => l.SourceTree == tree && l.IsInSource));
             if (source is null) return id;
             Add(new(id, FileId(project, source.Path), type.Name, MapKind.Type, type.ToDisplayString(), source));
-            if (type.ContainingType is { } container) Link(EnsureType(container, project, tree), id, "Contains type");
             return id;
         }
 

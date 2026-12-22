@@ -8,10 +8,10 @@ internal static class WhiteboardFlowLayout
 
     // Called only for bounded neighborhoods. Collapse cycles before ranking, then use
     // weighted barycenter sweeps to put adjacent branches in a similar vertical order.
-    internal static Point[]? Anchors(int count, (int From, int To, double Weight, bool Contains)[] links, double stepX, double stepY)
+    internal static Point[]? Anchors(int count, (int From, int To, double Weight)[] links, double stepX, double stepY)
     {
         var reach = new bool[count, count];
-        foreach (var (from, to, _, _) in links) reach[from, to] = true;
+        foreach (var (from, to, _) in links) reach[from, to] = true;
         for (var k = 0; k < count; k++)
         for (var i = 0; i < count; i++)
         for (var j = 0; j < count; j++)
@@ -24,7 +24,7 @@ internal static class WhiteboardFlowLayout
         for (var pass = 0; pass < count; pass++)
         {
             var changed = false;
-            foreach (var (from, to, _, _) in directed)
+            foreach (var (from, to, _) in directed)
             {
                 var rank = ranks[group[from]] + 1;
                 if (rank <= ranks[group[to]]) continue;
@@ -33,19 +33,11 @@ internal static class WhiteboardFlowLayout
             }
             if (!changed) break;
         }
-        // A nested helper used only by its owner belongs beside that owner, not in a distant dependency rank.
-        var neighborsByNode = links.SelectMany(e => new[] { (Node: e.From, Other: e.To), (Node: e.To, Other: e.From) })
-            .ToLookup(e => e.Node, e => e.Other);
-        var attached = links.Where(e => e.Contains && neighborsByNode[e.To].All(other => other == e.From))
-            .GroupBy(e => e.From).SelectMany(g => g.Take(MaxRows - 1))
-            .ToDictionary(e => e.To, e => e.From);
-        var children = attached.ToLookup(e => e.Value, e => e.Key);
-        var lanes = Enumerable.Range(0, count).Where(i => !attached.ContainsKey(i)).GroupBy(i => ranks[group[i]]).OrderBy(g => g.Key)
+        var lanes = Enumerable.Range(0, count).GroupBy(i => ranks[group[i]]).OrderBy(g => g.Key)
             .Select(g => g.OrderBy(i => group[i]).ToArray()).ToArray();
         var y = new double[count];
         foreach (var lane in lanes) Center(lane);
-        var weighted = directed.Where(e => !attached.ContainsKey(e.From) && !attached.ContainsKey(e.To))
-            .Select(e => (e.From, e.To, Weight: 1 + Math.Log2(e.Weight))).ToArray();
+        var weighted = directed.Select(e => (e.From, e.To, Weight: 1 + Math.Log2(e.Weight))).ToArray();
         var incoming = weighted.ToLookup(e => e.To, e => (Index: e.From, e.Weight));
         var outgoing = weighted.ToLookup(e => e.From, e => (Index: e.To, e.Weight));
         for (var pass = 0; pass < 6; pass++)
@@ -68,28 +60,16 @@ internal static class WhiteboardFlowLayout
         var column = 0;
         foreach (var lane in lanes)
         {
-            var rows = lane.Sum(i => 1 + children[i].Count());
+            var rows = lane.Length;
             var width = (rows + MaxRows - 1) / MaxRows;
             var height = (rows + width - 1) / width;
-            var stack = new List<int>();
             var offset = 0;
-            foreach (var owner in lane)
+            foreach (var stack in lane.Chunk(height))
             {
-                var nested = children[owner].ToArray();
-                if (stack.Count != 0 && stack.Count + 1 + nested.Length > height) Pack();
-                stack.AddRange(nested.Take(nested.Length / 2));
-                stack.Add(owner);
-                stack.AddRange(nested.Skip(nested.Length / 2));
-            }
-            if (stack.Count != 0) Pack();
-
-            void Pack()
-            {
-                for (var i = 0; i < stack.Count; i++)
-                    anchors[stack[i]] = new(column * stepX, (i - (stack.Count - 1) / 2d + (offset % 2) * .18) * stepY);
+                for (var i = 0; i < stack.Length; i++)
+                    anchors[stack[i]] = new(column * stepX, (i - (stack.Length - 1) / 2d + (offset % 2) * .18) * stepY);
                 column++;
                 offset++;
-                stack.Clear();
             }
         }
         return anchors;
