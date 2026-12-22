@@ -594,21 +594,105 @@ internal static class WhiteboardChecks
                     Require(PressMouseButton(Find("Zoom in"), MouseButton.XButton2) && ReferenceEquals(tabs.SelectedItem, entryTab),
                         "mouse Forward over Whiteboard controls returns to the same source tab");
                     item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
+                    Find("Zoom in"); // Lay out the reselected board before capturing the origin of Up.
+                    var beforeUp = Camera();
                     Click("Return to the previous view");
                     Require(board.Scope == app.Id, "Up restores the parent scene");
+                    Require(PressMouseButton(Find("Zoom in"), MouseButton.XButton1) && board.Scope == entryType.Parent && Camera() == beforeUp,
+                        "Back undoes an explicit Whiteboard Up and restores the child scene and camera");
+                    Require(PressMouseButton(Find("Entry, Type"), MouseButton.XButton2) && board.Scope == app.Id,
+                        "Forward redoes Whiteboard Up");
                     Require(Find("Entry.cs, File").IsEnabled && Find("Many.cs, File").IsEnabled,
                         "large scopes keep all their file cards available");
                     Click("Entry.cs, File");
                     Click("Open Entry.cs");
+                    tabs.SelectedItem = entryTab;
+                    tabs.UpdateLayout();
+                    Require(PressMouseButton(sourceView.Viewport, MouseButton.XButton1) && tabs.SelectedContent == board && board.Scope == entryType.Parent,
+                        "Back includes a manual switch from a Whiteboard scene to an open source tab");
+                    Require(PressMouseButton(Find("Entry, Type"), MouseButton.XButton2) && tabs.SelectedItem == entryTab,
+                        "Forward revisits the manually selected source tab");
+                    Require(PressMouseButton(sourceView.Viewport, MouseButton.XButton1) && tabs.SelectedContent == board,
+                        "Back returns to the board before traversing its drill-downs");
+                    Require(PressMouseButton(Find("Entry, Type"), MouseButton.XButton1) && board.Scope == app.Id,
+                        "the next Back traverses the Whiteboard drill-down below the tab switch");
+                    Click("Entry.cs, File");
+                    Click("Open Entry.cs");
                     Require(!PressMouseButton(Find("Entry, Type"), MouseButton.XButton2) && board.Scope == entryType.Parent,
-                        "the forward mouse button does not alter the breadcrumb trail");
+                        "a new drill-down clears Forward");
                     Require(PressMouseButton(Find("Entry, Type"), MouseButton.XButton1) && board.Scope == app.Id,
                         "the mouse back button over a card returns exactly one breadcrumb level");
-                    var toolbarButton = Find("Zoom in");
-                    Require(PressMouseButton(toolbarButton, MouseButton.XButton1) && board.Scope == WhiteboardGraph.Root,
-                        "the mouse back button also works over Whiteboard controls");
-                    Require(!PressMouseButton(toolbarButton, MouseButton.XButton1) && board.Scope == WhiteboardGraph.Root,
-                        "the mouse back button does nothing at the root");
+                    Require(DocumentViews.PressAltArrow(Find("Zoom in"), Key.Left) && board.Scope == entryType.Parent,
+                        "Alt+Left follows the timeline back into the file, not the breadcrumb to the root");
+                    Require(PressMouseButton(Find("Zoom in"), MouseButton.XButton2) && board.Scope == app.Id,
+                        "mouse Forward redoes the step taken with Alt+Left");
+                    Click("Return to the previous view");
+                    OpenProject("Lib");
+                    Click("Zoom in");
+                    var evictedCamera = Camera();
+                    Click("Return to the previous view");
+                    Require(DocumentViews.PressAltArrow(Find("Zoom in"), Key.Left) && Find("External.cs, File").IsEnabled,
+                        "Alt+Left restores the previous project and its source graph");
+                    Require(DocumentViews.PressAltArrow(Find("Zoom in"), Key.Right) && board.Scope == WhiteboardGraph.Root,
+                        "Alt+Right returns to the workspace overview");
+                    OpenProject("App");
+                    // Simulate LRU eviction without adding more projects to every layout fixture.
+                    var sourceCache = typeof(ProjectWhiteboardView).GetField("recentProjects", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                    ((System.Collections.IList)sourceCache.GetValue(board)!).Clear();
+                    Require(DocumentViews.PressAltArrow(Find("Zoom in"), Key.Left) && board.Scope == WhiteboardGraph.Root,
+                        "Back reaches the overview before the earlier project");
+                    Require(DocumentViews.PressAltArrow(Find("Zoom in"), Key.Left), "Back can revisit an evicted project");
+                    PumpUntil(() => board.Graph!.Children(board.Scope).Any(node => node.Name == "External.cs"),
+                        "Back reindexes the evicted project before restoring its scene");
+                    Require(Camera() == evictedCamera, "reindex completion restores the saved camera instead of fitting the scene");
+                    var externalPath = Path.Combine(workspace.FullName, "Lib", "External.cs");
+                    var externalText = File.ReadAllText(externalPath);
+                    foreach (var removeFile in new[] { false, true })
+                    {
+                        Click("Zoom in");
+                        var fallbackCamera = Camera();
+                        Click("External.cs, File");
+                        Click("Open External.cs");
+                        var oldFileScope = board.Scope;
+                        if (!removeFile) Click("OtherProjectType, Type");
+                        Click("Return to the previous view");
+                        Click("Return to the previous view");
+                        OpenProject("App");
+                        ((System.Collections.IList)sourceCache.GetValue(board)!).Clear();
+                        var survivingSource = Path.Combine(workspace.FullName, "Lib", "Surviving.cs");
+                        try
+                        {
+                            if (removeFile)
+                            {
+                                File.WriteAllText(survivingSource, "public class SurvivingType {}");
+                                File.Delete(externalPath);
+                            }
+                            else File.WriteAllText(externalPath, externalText.Replace("OtherProjectType", "RenamedType", StringComparison.Ordinal));
+                            for (var step = 0; step < 3; step++)
+                                Require(DocumentViews.PressAltArrow(Find("Zoom in"), Key.Left), "Back revisits the evicted file scene");
+                            if (removeFile)
+                            {
+                                PumpUntil(() => Descendants(board).OfType<TextBlock>().Any(text => text.Text.Contains("previous Whiteboard view", StringComparison.Ordinal)),
+                                    "a missing saved scope explains why the project was shown instead");
+                                Require(board.Scope != oldFileScope && board.Scope != WhiteboardGraph.Root, "missing file falls back to its project");
+                                Layout();
+                                Require(Camera() == fallbackCamera, "the fallback notice cannot refit the saved parent camera");
+                            }
+                            else
+                            {
+                                PumpUntil(() => board.Scope == oldFileScope && board.Graph!.Children(board.Scope).Any(node => node.Name == "RenamedType"),
+                                    "replayed file scene shows the updated source types");
+                                Require(board.CaptureNavigationState()?.Scene.Selected is null, "a vanished type selection is cleared");
+                                Click("Return to the previous view");
+                            }
+                        }
+                        finally
+                        {
+                            File.WriteAllText(externalPath, externalText);
+                            File.Delete(survivingSource);
+                        }
+                    }
+                    Click("Return to the previous view");
 
                     var alias = Path.Combine(workspace.FullName, "App", "APP.csproj");
                     var openingAlias = window.OpenStartupPath(alias);

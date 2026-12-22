@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Automation;
@@ -28,7 +29,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private readonly Dictionary<string, Dictionary<string, (Point Point, bool Pinned)>> savedLayouts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TextBlock> pinLabels = new(StringComparer.Ordinal);
     private readonly List<(string From, string To, Shape[] Shapes)> lines = [];
-    private readonly Stack<(string Scope, string? Selected, double Zoom, double X, double Y)> trail = new();
+    private ImmutableStack<Scene> trail = ImmutableStack<Scene>.Empty;
+    private NavigationState? pendingNavigationState;
     private CancellationTokenSource? scan, sourceRequest;
     private WhiteboardIndex.Overview? overview;
     private readonly List<(string Id, WhiteboardGraph Graph)> recentProjects = [];
@@ -73,7 +75,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         var tools = new WrapPanel { Margin = new(4, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(tools, Dock.Right);
         TabActions = tools;
-        tools.PreviewMouseDown += MouseNavigation;
         tools.PreviewKeyDown += KeyboardInput;
         Button ActionButton(string text, string help, Action action)
         {
@@ -146,7 +147,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         canvas.PreviewMouseLeftButtonUp += CompleteCardPress;
         canvas.MouseLeftButtonUp += (_, _) => EndPan();
         canvas.LostMouseCapture += (_, e) => { if (ReferenceEquals(e.OriginalSource, canvas)) { EndCardDrag(); EndPan(); } };
-        PreviewMouseDown += MouseNavigation;
         PreviewKeyDown += KeyboardInput;
         Render();
     }
@@ -167,7 +167,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         savedLayouts.Clear(); // Indexed symbol IDs can change when the source is rescanned.
         Graph = null;
         scope = WhiteboardGraph.Root;
-        trail.Clear();
+        trail = trail.Clear();
         selection = null;
         if (folder is not { } path || identity is not { } id) { Render(); return; }
         var request = scan = new CancellationTokenSource();
@@ -235,7 +235,13 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
                 scan = null;
                 indexingProject = null;
                 request.Dispose();
-                if (scope == id) Render();
+                if (pendingNavigationState is { } state)
+                {
+                    pendingNavigationState = null;
+                    // The user may have moved focus outside the board during indexing.
+                    ApplyNavigationState(state, focus: false);
+                }
+                else if (scope == id) Render();
             }
         }
     }
@@ -260,6 +266,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
     private void CancelScan()
     {
+        pendingNavigationState = null;
         indexingProject = null;
         var pending = scan;
         scan = null;
@@ -267,7 +274,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         pending?.Dispose();
     }
 
-    private void CancelSource()
+    internal void CancelSource()
     {
         sourceRequest?.Cancel();
         sourceRequest = null;
@@ -298,7 +305,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         inspector.Children.Clear();
         refresh.IsEnabled = folder is not null;
         zoomIn.IsEnabled = zoomOut.IsEnabled = fit.IsEnabled = Graph is not null;
-        back.IsEnabled = trail.Count > 0;
+        back.IsEnabled = !trail.IsEmpty;
         resetLayout.IsEnabled = Graph is not null && savedLayouts.ContainsKey(scope);
         if (Graph is not { } graph)
         {
@@ -657,6 +664,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private void Follow(MapNode target)
     {
         if (!cards.TryGetValue(target.Id, out var card)) return;
+        BeginNavigation();
         Select(target.Id);
         Reveal(card.Box, readable: true);
         card.Card.Focus();
@@ -677,9 +685,14 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     {
         if (CanLookInside(id))
         {
+            BeginNavigation();
             if (Graph!.Nodes[id].Kind == MapKind.Project) BeginSourceIndex(id);
             selection = id;
-            Navigate(id);
+            trail = trail.Push(CaptureScene());
+            scope = id;
+            selection = null;
+            Render();
+            canvas.Focus();
         }
         else if (Graph?.Nodes[id].Source is { } source) OpenSource(source);
         else Select(id);
@@ -695,33 +708,46 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         finally { if (sourceRequest == pending) sourceRequest = null; }
     }
 
-    private void Navigate(string id)
+    internal event Action? Navigating;
+
+    private void BeginNavigation()
     {
+        Navigating?.Invoke();
+        pendingNavigationState = null;
         CancelSource();
-        trail.Push((scope, selection, scale.ScaleX, translation.X, translation.Y));
-        scope = id;
-        selection = null;
-        Render();
-        canvas.Focus();
     }
 
     private void JumpBack(int keep)
     {
-        while (trail.Count > keep) Up();
+        if (trail.IsEmpty) return;
+        BeginNavigation();
+        for (var remaining = trail.Count() - 1; remaining > keep; remaining--) trail = trail.Pop();
+        var parent = trail.Peek();
+        trail = trail.Pop();
+        ShowScene(parent);
     }
 
     private void Up()
     {
-        if (!trail.TryPop(out var parent)) return;
-        CancelSource();
-        scope = parent.Scope;
-        selection = parent.Selected;
+        if (!trail.IsEmpty) JumpBack(trail.Count() - 1);
+    }
+
+    private void ShowScene(Scene scene, bool focus = true, string? notice = null)
+    {
+        EndPan();
+        scope = scene.Scope;
+        selection = scene.Selected is { } selected && Graph?.Nodes.TryGetValue(selected, out var node) == true &&
+            node.Parent == scope ? selected : null;
         Render();
+        if (notice is not null) ShowStatus(notice);
         // Let the breadcrumb and status resize the canvas before restoring the saved camera.
         UpdateLayout();
-        SetZoom(parent.Zoom, parent.X, parent.Y);
-        if (selection is { } previousId && cards.TryGetValue(previousId, out var card)) card.Card.Focus();
-        else canvas.Focus();
+        SetZoom(scene.Zoom, scene.X, scene.Y);
+        if (focus && IsVisible)
+        {
+            if (selection is { } previousId && cards.TryGetValue(previousId, out var card)) card.Card.Focus();
+            else canvas.Focus();
+        }
     }
 
     private void Fit()
@@ -755,15 +781,52 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         SetZoom(value, anchor.X - (anchor.X - translation.X) * change, anchor.Y - (anchor.Y - translation.Y) * change);
     }
 
-    internal readonly record struct SourceCamera(string Scope, int ScanRevision, double Zoom, double X, double Y);
+    internal readonly record struct Scene(string Scope, string? Selected, double Zoom, double X, double Y);
+    internal sealed record NavigationState(int ScanRevision, Scene Scene, ImmutableStack<Scene> Trail);
 
-    internal SourceCamera CaptureSourceCamera() => new(scope, scanRevision, scale.ScaleX, translation.X, translation.Y);
+    private Scene CaptureScene() => new(scope, selection, scale.ScaleX, translation.X, translation.Y);
+    internal NavigationState? CaptureNavigationState() => pendingNavigationState ??
+        (Graph is null ? null : new(scanRevision, CaptureScene(), trail));
 
-    internal void RestoreSourceCamera(SourceCamera camera)
+    internal bool CanRestoreNavigationState(NavigationState state) => Graph is not null && scanRevision == state.ScanRevision;
+
+    internal void RestoreNavigationState(NavigationState state)
     {
-        // A resize can refit the original scene while returning to it. Don't apply its camera to a different scene.
-        if (scope == camera.Scope && scanRevision == camera.ScanRevision)
-            SetZoom(camera.Zoom, camera.X, camera.Y);
+        CancelSource();
+        pendingNavigationState = null;
+        // The active graph only has source for one project. Reuse its cached graph or replay
+        // the desired scene when the existing indexer finishes, without retaining graphs in history.
+        var project = state.Trail.Prepend(state.Scene).FirstOrDefault(scene =>
+            overview?.Graph.Nodes.TryGetValue(scene.Scope, out var node) == true && node.Kind == MapKind.Project);
+        if (project.Scope is not null && (scope != state.Scene.Scope || indexingProject == project.Scope))
+        {
+            BeginSourceIndex(project.Scope);
+            if (indexingProject == project.Scope)
+            {
+                pendingNavigationState = state;
+                trail = ImmutableStack<Scene>.Empty;
+                foreach (var parent in state.Trail.Reverse().TakeWhile(parent => parent.Scope != project.Scope)) trail = trail.Push(parent);
+                ShowScene(project with { Selected = null });
+                return;
+            }
+        }
+        ApplyNavigationState(state, focus: true);
+    }
+
+    private void ApplyNavigationState(NavigationState state, bool focus)
+    {
+        if (Graph is not { } graph) return;
+        var scene = state.Scene;
+        trail = state.Trail;
+        // The source may have changed since this scene was visited. Fall back to the nearest
+        // surviving breadcrumb and explain the fallback rather than showing an empty scene.
+        while (!graph.Nodes.ContainsKey(scene.Scope) && !trail.IsEmpty)
+        {
+            scene = trail.Peek();
+            trail = trail.Pop();
+        }
+        ShowScene(scene, focus, scene.Scope == state.Scene.Scope ? null :
+            "The previous Whiteboard view is no longer available. Showing its parent instead.");
     }
 
     private void SetZoom(double value, double x, double y)
@@ -998,14 +1061,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }
     }
 
-    private void MouseNavigation(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ChangedButton != MouseButton.XButton1 || trail.Count == 0) return;
-        e.Handled = true;
-        EndPan();
-        Up();
-    }
-
     private void KeyboardInput(object sender, KeyEventArgs e)
     {
         if (Graph is not null && e.Key == Key.Tab && Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Shift)
@@ -1020,7 +1075,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         if (Graph is null || Keyboard.Modifiers != ModifierKeys.None) return;
         if (e.Key == Key.Escape && movingCard) EndCardDrag();
         else if (e.Key == Key.F5) BeginScan();
-        else if (e.Key == Key.Escape && trail.Count > 0) Up();
+        else if (e.Key == Key.Escape && !trail.IsEmpty) Up();
         else if (e.Key is Key.Add or Key.OemPlus) Zoom(1.24, ZoomAnchor());
         else if (e.Key is Key.Subtract or Key.OemMinus) Zoom(.81, ZoomAnchor());
         else if (e.Key is Key.D0 or Key.NumPad0) Fit();

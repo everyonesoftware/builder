@@ -2645,6 +2645,16 @@ internal static class DocumentViews
             key == Key.LeftAlt || (Shift && key == Key.LeftShift) ? KeyStates.Down : KeyStates.None;
     }
 
+    internal static bool PressAltArrow(UIElement target, Key direction, bool shift = false)
+    {
+        using var inputSource = new HwndSource(new HwndSourceParameters("Navigation keyboard test"));
+        var key = new KeyEventArgs(new ShortcutKeyboard { Shift = shift }, inputSource, Environment.TickCount, direction)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+        typeof(KeyEventArgs).GetMethod("MarkSystem", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(key, null);
+        target.RaiseEvent(key);
+        return key.Handled;
+    }
+
     private static void CheckPowerShell(MainWindow window, string root, string settings)
     {
         CheckPowerShellWorker(root);
@@ -2672,20 +2682,9 @@ internal static class DocumentViews
         if (viewport.CaretOffset != source.IndexOf("Get-Trail", StringComparison.Ordinal))
             throw new InvalidOperationException("Go to Definition must jump to the same-file declaration irrespective of case.");
         var definition = viewport.CaretOffset;
-        var keyboard = new ShortcutKeyboard();
-        using var inputSource = new HwndSource(new HwndSourceParameters("Navigation keyboard test"));
-        bool PressAlt(Key direction)
-        {
-            var key = new KeyEventArgs(keyboard, inputSource, Environment.TickCount, direction)
-                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
-            typeof(KeyEventArgs).GetMethod("MarkSystem", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(key, null);
-            viewport.RaiseEvent(key);
-            return key.Handled;
-        }
-        keyboard.Shift = true;
-        if (PressAlt(Key.Left) || viewport.CaretOffset != definition)
+        bool PressAlt(Key direction) => PressAltArrow(viewport, direction);
+        if (PressAltArrow(viewport, Key.Left, shift: true) || viewport.CaretOffset != definition)
             throw new InvalidOperationException("Alt+Shift+Left must not trigger navigation history.");
-        keyboard.Shift = false;
         if (!PressAlt(Key.Left) || viewport.CaretOffset != origin + 1)
             throw new InvalidOperationException("Alt+Left must restore the call site.");
         if (!PressAlt(Key.Right) || viewport.CaretOffset != definition)
@@ -3419,6 +3418,22 @@ internal static class DocumentViews
         if (!PressMouseBack(targetViewport) ||
             !ReferenceEquals(tabs.SelectedItem, appTab) || appView.CSharpOffset != appText.IndexOf("Value()", StringComparison.Ordinal))
             throw new InvalidOperationException("Mouse Back must return to the C# call site from a cross-file definition.");
+        var boardTab = tabs.Items.OfType<TabItem>().Single(tab => tab.Content == board);
+        var targetTab = tabs.Items.OfType<TabItem>().Single(tab => Equals(tab.Tag, targetPath));
+        tabs.SelectedItem = boardTab;
+        var boardScope = board.Scope;
+        tabs.SelectedItem = targetTab;
+        WaitFor(window, () => VisibleText(tabs) == targetText);
+        targetViewport.PlaceCaret(localCall);
+        go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
+        WaitFor(window, () => targetViewport.CaretOffset == targetOffset && pendingQuery.GetValue(window) is null);
+        if (!PressAltArrow(targetViewport, Key.Left) || targetViewport.CaretOffset != localCall ||
+            !PressAltArrow(targetViewport, Key.Left) || tabs.SelectedItem != boardTab || board.Scope != boardScope)
+            throw new InvalidOperationException("Alt+Left must traverse the source jump, then the manual switch to the source tab.");
+        if (!PressAltArrow(board, Key.Right) || tabs.SelectedItem != targetTab || targetViewport.CaretOffset != localCall ||
+            !PressAltArrow(targetViewport, Key.Right) || targetViewport.CaretOffset != targetOffset)
+            throw new InvalidOperationException("Alt+Right must replay the tab switch and then the source jump in order.");
+        tabs.SelectedItem = appTab;
         var references = (MenuItem)window.FindName("FindCSharpReferencesItem");
         references.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, references));
         var locations = (ListBox)window.FindName("CSharpResultsList");

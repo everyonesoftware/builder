@@ -108,18 +108,34 @@ public partial class MainWindow : Window
         ReleaseLink.Visibility = latest is null || latest > installed ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    private bool selectingTabProgrammatically;
+
     private void ActivateTab(TabItem tab)
     {
         EmptyDocuments.Visibility = Visibility.Collapsed;
         DocumentTabs.Visibility = Visibility.Visible;
-        if (!DocumentTabs.Items.Contains(tab)) DocumentTabs.Items.Add(tab);
-        DocumentTabs.SelectedItem = tab;
+        var previous = selectingTabProgrammatically;
+        selectingTabProgrammatically = true;
+        try
+        {
+            if (!DocumentTabs.Items.Contains(tab)) DocumentTabs.Items.Add(tab);
+            DocumentTabs.SelectedItem = tab;
+        }
+        finally { selectingTabProgrammatically = previous; }
     }
 
     private void DocumentSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (e.Source != DocumentTabs) return;
         var tab = DocumentTabs.SelectedItem as TabItem;
+        if (!selectingTabProgrammatically && tab?.Content is FileDocumentView or ProjectWhiteboardView &&
+            e.RemovedItems.Count == 1 && e.RemovedItems[0] is TabItem { Content: FileDocumentView or ProjectWhiteboardView } origin &&
+            DocumentTabs.Items.Contains(origin))
+        {
+            (origin.Content as ProjectWhiteboardView)?.CancelSource();
+            EndCSharpQuery();
+            RememberNavigationOrigin(origin);
+        }
         if (tab != ExtensionsTab) ExtensionModeHelpPopup.IsOpen = false;
         if (tab?.Content is FileDocumentView) lastFileTab = tab;
         SetValue(ShowNewTerminalButtonPropertyKey, tab?.Content is WorkspaceSearchView or TerminalSessionView);
@@ -178,7 +194,7 @@ public partial class MainWindow : Window
 
         restoreFocus &= tab.IsSelected || tab.IsKeyboardFocusWithin;
         if (tab.IsSelected && DocumentTabs.Items.Count > 1)
-            DocumentTabs.SelectedIndex = index + 1 < DocumentTabs.Items.Count ? index + 1 : index - 1;
+            ActivateTab((TabItem)DocumentTabs.Items[index + 1 < DocumentTabs.Items.Count ? index + 1 : index - 1]);
         DocumentTabs.Items.RemoveAt(index);
         if (DocumentTabs.Items.IsEmpty)
         {

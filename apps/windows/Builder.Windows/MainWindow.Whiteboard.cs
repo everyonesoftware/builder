@@ -28,6 +28,7 @@ public partial class MainWindow
         {
             Header = "Project Whiteboard", HeaderTemplate = (DataTemplate)FindResource("DocumentTabHeader"), Content = view,
         };
+        view.Navigating += () => { if (tab.IsSelected) RememberNavigationOrigin(tab); };
         view.SourceRequested += async (source, graph, token) =>
         {
             if (!tab.IsSelected) return;

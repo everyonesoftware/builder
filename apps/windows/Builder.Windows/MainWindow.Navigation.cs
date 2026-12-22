@@ -7,22 +7,26 @@ namespace Builder.Windows;
 public partial class MainWindow
 {
     private const int MaxNavigationStops = 100;
-    private sealed record NavigationStop(TabItem Tab, TextViewport.NavigationPosition? Position, ProjectWhiteboardView.SourceCamera? Camera);
+    private sealed record NavigationStop(TabItem Tab, TextViewport.NavigationPosition? Position, ProjectWhiteboardView.NavigationState? Board);
     private readonly List<NavigationStop> navigationBack = [];
     private readonly List<NavigationStop> navigationForward = [];
 
     private void RememberNavigationOrigin()
     {
-        navigationForward.Clear();
-        if (CaptureNavigationStop() is { } origin) PushNavigationStop(navigationBack, origin);
+        if (DocumentTabs.SelectedItem is TabItem tab) RememberNavigationOrigin(tab);
     }
 
-    private NavigationStop? CaptureNavigationStop()
+    private void RememberNavigationOrigin(TabItem tab)
     {
-        if (DocumentTabs.SelectedItem is not TabItem tab) return null;
+        navigationForward.Clear();
+        PushNavigationStop(navigationBack, CaptureNavigationStop(tab));
+    }
+
+    private static NavigationStop CaptureNavigationStop(TabItem tab)
+    {
         var position = (tab.Content as FileDocumentView)?.Viewport.CaptureNavigationPosition();
-        var camera = (tab.Content as ProjectWhiteboardView)?.CaptureSourceCamera();
-        return new(tab, position, camera);
+        var board = (tab.Content as ProjectWhiteboardView)?.CaptureNavigationState();
+        return new(tab, position, board);
     }
 
     private static void PushNavigationStop(List<NavigationStop> history, NavigationStop stop)
@@ -40,8 +44,7 @@ public partial class MainWindow
 
     private void NavigateOnMouseDown(object sender, MouseButtonEventArgs e)
     {
-        // Whiteboard owns Back on its canvas and toolbar for breadcrumb navigation.
-        if (e.ChangedButton == MouseButton.XButton1 && DocumentTabs.SelectedContent is not ProjectWhiteboardView)
+        if (e.ChangedButton == MouseButton.XButton1)
             e.Handled = NavigateHistory(forward: false);
         else if (e.ChangedButton == MouseButton.XButton2)
             e.Handled = NavigateHistory(forward: true);
@@ -57,17 +60,19 @@ public partial class MainWindow
     private bool NavigateHistory(bool forward)
     {
         var history = forward ? navigationForward : navigationBack;
-        var current = CaptureNavigationStop();
+        var current = DocumentTabs.SelectedItem is TabItem tab ? CaptureNavigationStop(tab) : null;
         while (history.Count > 0)
         {
             var stop = history[^1];
             history.RemoveAt(history.Count - 1);
-            if (stop == current) continue;
+            var board = stop.Tab.Content as ProjectWhiteboardView;
+            if (stop == current || (stop.Board is { } snapshot && board?.CanRestoreNavigationState(snapshot) != true)) continue;
 
             if (current is not null) PushNavigationStop(forward ? navigationBack : navigationForward, current);
             // A same-tab return doesn't invalidate a query's selected-document check.
             EndCSharpQuery();
             ++searchNavigation;
+            (DocumentTabs.SelectedContent as ProjectWhiteboardView)?.CancelSource();
             ActivateTab(stop.Tab);
             var viewport = (stop.Tab.Content as FileDocumentView)?.Viewport;
             if (stop.Position is { } position && viewport is not null)
@@ -75,10 +80,11 @@ public partial class MainWindow
                 DocumentTabs.UpdateLayout();
                 viewport.RestoreNavigationPosition(position);
             }
-            if (stop.Camera is { } camera && stop.Tab.Content is ProjectWhiteboardView board)
+            if (stop.Board is { } state && board is not null)
             {
                 DocumentTabs.UpdateLayout();
-                board.RestoreSourceCamera(camera);
+                board.RestoreNavigationState(state);
+                return true;
             }
             _ = Dispatcher.InvokeAsync(() =>
             {
