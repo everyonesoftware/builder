@@ -95,7 +95,7 @@ public partial class MainWindow
 
     private async void AnalyzeCSharp(string path, TabItem tab, FileDocumentView view)
     {
-        if (view.DeferCSharpAnalysis || !csharpEnabled || !IsCSharp(path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab) ||
+        if (!csharpEnabled || !IsCSharp(path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab) ||
             CSharpFolderFor(path) is not { } root || !CSharpProjectAllowed(root)) return;
         if (csharpServer is null) RestoreCSharpFolder(documentDemand: true);
         if (csharpServer is not { } server) return;

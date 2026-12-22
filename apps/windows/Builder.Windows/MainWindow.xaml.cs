@@ -296,14 +296,12 @@ public partial class MainWindow : Window
     }
 
     private async Task OpenFileAsync(string path, bool restoring = false, MsBuildPropertySource? definition = null,
-        string? msBuildProject = null, int? sourceLine = null, int? sourceColumn = null, TextDocument? verifiedSearchDocument = null,
-        bool deferCSharpAnalysis = false)
+        string? msBuildProject = null, int? sourceLine = null, int? sourceColumn = null, TextDocument? verifiedSearchDocument = null)
     {
         path = NormalizeFilePath(path);
         var isSourceLink = definition is not null || sourceLine is not null;
         if (fileTabs.TryGetValue(path, out var existing))
         {
-            var resumeCSharp = false;
             if (existing.Content is FileDocumentView destination)
             {
                 if (definition is not null)
@@ -318,11 +316,7 @@ public partial class MainWindow : Window
                     destination.CSharpDefinitionColumn = sourceColumn;
                 }
                 else if (!restoring)
-                {
                     destination.DefinitionOnly = false;
-                    resumeCSharp = destination.DeferCSharpAnalysis;
-                    destination.DeferCSharpAnalysis = false;
-                }
             }
             ActivateTab(existing);
             if (pendingFiles.TryGetValue(existing, out var pending))
@@ -341,11 +335,6 @@ public partial class MainWindow : Window
                 loadedView.RevealDefinition();
                 if (!restoring && !isSourceLink) RememberRecent(path, folder: false);
                 if (loadedView.LanguageFailed) AnalyzeJson(path, existing, loadedView);
-                if (resumeCSharp)
-                {
-                    AnalyzeCSharp(path, existing, loadedView);
-                    RefreshCSharpProjectCommands();
-                }
             }
             return;
         }
@@ -353,7 +342,7 @@ public partial class MainWindow : Window
         var fileName = Path.GetFileName(path);
         if (string.IsNullOrEmpty(fileName)) fileName = path;
         var view = new FileDocumentView { DefinitionLine = definition?.Line ?? sourceLine, MsBuildProject = msBuildProject,
-            DefinitionOnly = isSourceLink, CSharpDefinitionColumn = sourceColumn, DeferCSharpAnalysis = deferCSharpAnalysis };
+            DefinitionOnly = isSourceLink, CSharpDefinitionColumn = sourceColumn };
         ConfigureCSharpSource(path, view);
         if (IsGo(path)) view.GoSetupRequested += () => RequestGoForFile(path);
         view.Viewport.DocumentationRequested += uri => OpenInBrowser(uri.AbsoluteUri);

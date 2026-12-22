@@ -25,10 +25,10 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private readonly FrameworkElement inspectorPane;
     private readonly Dictionary<string, (Button Card, Rect Box)> cards = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Rect> placements = new(StringComparer.Ordinal);
-    private readonly Dictionary<(string Scope, bool Focused), Dictionary<string, (Point Point, bool Pinned)>> savedLayouts = [];
+    private readonly Dictionary<string, Dictionary<string, (Point Point, bool Pinned)>> savedLayouts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TextBlock> pinLabels = new(StringComparer.Ordinal);
     private readonly List<(string From, string To, Shape[] Shapes)> lines = [];
-    private readonly Stack<(string Scope, string? Selected, bool Focused, double Zoom, double X, double Y)> trail = new();
+    private readonly Stack<(string Scope, string? Selected, double Zoom, double X, double Y)> trail = new();
     private CancellationTokenSource? scan, sourceRequest;
     private WhiteboardIndex.Overview? overview;
     private readonly List<(string Id, WhiteboardGraph Graph)> recentProjects = [];
@@ -36,7 +36,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private string? folder, selection;
     private MsBuildLocalFile.Identity? identity;
     private string scope = WhiteboardGraph.Root;
-    private bool focused;
     private double fitScale = 1;
     private Point? dragStart;
     private Vector dragOrigin;
@@ -48,7 +47,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private string? completedCardClick;
     private bool secondCardClick;
     private Dictionary<string, MapNode[]> children = new(StringComparer.Ordinal);
-    private ILookup<string, MapEdge>? incoming, outgoing;
     private MapEdge[] sceneEdges = [];
 
     internal WhiteboardGraph? Graph { get; private set; }
@@ -91,7 +89,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         fit = ActionButton("Fit", "Fit map to viewport", Fit);
         resetLayout = ActionButton("↶", "Reset card positions in this view", () =>
         {
-            savedLayouts.Remove((scope, focused));
+            savedLayouts.Remove(scope);
             Render();
         });
         refresh = ActionButton("↻", "Reindex the opened folder", BeginScan);
@@ -166,7 +164,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         scope = WhiteboardGraph.Root;
         trail.Clear();
         selection = null;
-        focused = false;
         if (folder is not { } path || identity is not { } id) { Render(); return; }
         var request = scan = new CancellationTokenSource();
         var token = request.Token;
@@ -240,10 +237,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
     private void SetGraph(WhiteboardGraph graph)
     {
-        children = graph.Nodes.Values.Where(n => n.Parent is not null).GroupBy(n => n.Parent!)
+        children = graph.Nodes.Values.Where(n => n.Parent is not null && n.Kind != MapKind.Function).GroupBy(n => n.Parent!)
             .ToDictionary(g => g.Key, g => Sort(g).ToArray(), StringComparer.Ordinal);
-        incoming = graph.Edges.ToLookup(e => e.To, StringComparer.Ordinal);
-        outgoing = graph.Edges.ToLookup(e => e.From, StringComparer.Ordinal);
         Graph = graph;
     }
 
@@ -281,8 +276,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         status.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private IEnumerable<MapNode> Children(string id) => children.TryGetValue(id, out var result) ? result : [];
-    private bool CanLookInside(string id) => Graph?.Nodes[id].Kind is MapKind.Project or MapKind.File || children.ContainsKey(id);
+    private MapNode[] Children(string id) => children.TryGetValue(id, out var result) ? result : [];
+    private bool CanLookInside(string id) => Graph?.Nodes[id].Kind is MapKind.Project or MapKind.File;
     private static IOrderedEnumerable<MapNode> Sort(IEnumerable<MapNode> items) => items.OrderBy(n => n.Kind).ThenBy(n => n.Name, StringComparer.OrdinalIgnoreCase).ThenBy(n => n.Id, StringComparer.Ordinal);
 
     private void Render()
@@ -299,7 +294,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         refresh.IsEnabled = folder is not null;
         zoomIn.IsEnabled = zoomOut.IsEnabled = fit.IsEnabled = Graph is not null;
         back.IsEnabled = trail.Count > 0;
-        resetLayout.IsEnabled = Graph is not null && savedLayouts.ContainsKey((scope, focused));
+        resetLayout.IsEnabled = Graph is not null && savedLayouts.ContainsKey(scope);
         if (Graph is not { } graph)
         {
             zoomLabel.Text = "";
@@ -314,33 +309,23 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             Tool(crumbs, graph.Nodes[id].Name, "Return to " + graph.Nodes[id].Name, () => JumpBack(i));
             crumbs.Children.Add(Body("›"));
         }
-        crumbs.Children.Add(Body(focused ? "Connections" : graph.Nodes[scope].Name, heading: true));
-        var direct = focused ? [graph.Nodes[scope]] : Children(scope).ToArray();
-        var directIds = direct.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
-        var related = focused ? Connections(scope).Select(e => e.From == scope ? e.To : e.From).Where(id => id != scope)
-            .Distinct(StringComparer.Ordinal).Select(id => graph.Nodes[id]).Where(n => OwningProject(n) == OwningProject(graph.Nodes[scope])).ToArray() : [];
-        var all = direct.Concat(Sort(related)).ToArray();
-        sceneEdges = ProjectEdges(graph, all);
-        PositionCards(all, sceneEdges, !focused && graph.Nodes[scope].Kind != MapKind.Type);
-        LayoutCards(all, directIds);
+        crumbs.Children.Add(Body(graph.Nodes[scope].Name, heading: true));
+        var visible = Children(scope);
+        sceneEdges = ProjectEdges(graph, visible);
+        PositionCards(visible, sceneEdges);
+        LayoutCards(visible);
         DrawEdges();
         UpdateSelection();
         Fit();
     }
 
-    private string? OwningProject(MapNode node)
-    {
-        while (node.Kind != MapKind.Project && node.Parent is { } parent) node = Graph!.Nodes[parent];
-        return node.Kind == MapKind.Project ? node.Id : null;
-    }
-
-    private void PositionCards(MapNode[] nodes, MapEdge[] edges, bool flow)
+    private void PositionCards(MapNode[] nodes, MapEdge[] edges)
     {
         placements.Clear();
         if (nodes.Length == 0) return;
-        var saved = savedLayouts.GetValueOrDefault((scope, focused));
+        var saved = savedLayouts.GetValueOrDefault(scope);
         var columns = nodes.Length > 24 ? (int)Math.Ceiling(Math.Sqrt(nodes.Length * .7)) : Math.Min(nodes.Length, nodes.Length > 8 ? 4 : nodes.Length > 3 ? 3 : 2);
-        var boxes = WhiteboardLayout.Place(nodes, edges, columns, new(CardWidth, CardHeight), new(GapX, GapY), flow);
+        var boxes = WhiteboardLayout.Place(nodes, edges, columns, new(CardWidth, CardHeight), new(GapX, GapY));
         for (var i = 0; i < nodes.Length; i++)
         {
             var rect = boxes[i];
@@ -350,7 +335,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }
     }
 
-    private void LayoutCards(MapNode[] visible, HashSet<string> directIds)
+    private void LayoutCards(MapNode[] visible)
     {
         MeasureWorld(visible.Select(node => placements[node.Id]));
         for (var i = 0; i < visible.Length; i++)
@@ -363,9 +348,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             label.Children.Add(kind);
             pinLabels[node.Id] = kind;
             if (IsPinned(node.Id)) kind.Text += " · PINNED";
-            var cardTitle = node.Kind == MapKind.Function && node.Name.IndexOf('(') is > 0 and var split && node.Name.Length > 26 ? node.Name[..split] : node.Name;
-            label.Children.Add(new TextBlock { Text = cardTitle, FontWeight = FontWeights.SemiBold, FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new(0, 3, 0, 3) });
-            label.Children.Add(new TextBlock { Text = directIds.Contains(node.Id) ? node.Detail : "Related · " + node.Detail, FontSize = 10.5, TextTrimming = TextTrimming.CharacterEllipsis });
+            label.Children.Add(new TextBlock { Text = node.Name, FontWeight = FontWeights.SemiBold, FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new(0, 3, 0, 3) });
+            label.Children.Add(new TextBlock { Text = node.Detail, FontSize = 10.5, TextTrimming = TextTrimming.CharacterEllipsis });
             var card = new Button
             {
                 Content = label, Width = rect.Width, Height = rect.Height, Padding = new(11, 5, 10, 5),
@@ -410,11 +394,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
                 (graph.Nodes[scope].Kind == MapKind.Project && edge.Verb == "Contains type")) continue;
             var from = ProjectToCard(edge.From);
             var to = ProjectToCard(edge.To);
-            if (focused && visibleIds.Contains(scope))
-            {
-                if (edge.From == scope) from = scope;
-                if (edge.To == scope) to = scope;
-            }
             if (from is not null && to is not null && from != to)
             {
                 // Fields still contribute their ordinary type references to the file view.
@@ -579,8 +558,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }
     }
 
-    private IEnumerable<MapEdge> Connections(string id) => (outgoing?[id] ?? []).Concat(incoming?[id] ?? []).Distinct();
-
     private void Select(string id)
     {
         var changed = selection != id;
@@ -626,9 +603,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         if (selection is not null)
         {
             var links = sceneEdges.Where(e => e.From == node.Id || e.To == node.Id).ToArray();
-            if (node.Kind == MapKind.Function && !(focused && node.Id == scope) && Connections(node.Id).Any(e =>
-                (e.From != e.To) && OwningProject(graph.Nodes[e.From == node.Id ? e.To : e.From]) == OwningProject(node)))
-                Tool(inspector, "Focus connections", $"Show {node.Name} and its connections on the map", () => Navigate(node.Id, focusConnections: true));
             if (links.Length > 0) inspector.Children.Add(Body("CONNECTIONS"));
             else inspector.Children.Add(Body("No indexed connections within this view."));
             foreach (var edge in links.Take(30))
@@ -646,19 +620,18 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             return;
         }
         var notice = scope == WhiteboardGraph.Root ? overview?.Graph.Notice : graph.Notice;
-        var empty = !focused && cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.Project
-            ? "No indexed C# source files in this project." : !focused && cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.File
+        var empty = cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.Project
+            ? "No indexed C# source files in this project." : cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.File
             ? "No indexed types in this file." : null;
         ShowStatus(empty is not null && notice is not null ? $"{empty} {notice}" : empty ?? notice);
     }
 
     private void Follow(MapNode target)
     {
-        if (cards.TryGetValue(target.Id, out var card)) { Select(target.Id); Reveal(card.Box, readable: true); card.Card.Focus(); return; }
-        if (target.Parent is not { } parent) return;
-        if (parent != scope) Navigate(parent);
+        if (!cards.TryGetValue(target.Id, out var card)) return;
         Select(target.Id);
-        if (cards.TryGetValue(target.Id, out card)) { Reveal(card.Box, readable: true); card.Card.Focus(); }
+        Reveal(card.Box, readable: true);
+        card.Card.Focus();
     }
 
     private void Reveal(Rect box, bool readable = false)
@@ -694,13 +667,12 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         finally { if (sourceRequest == pending) sourceRequest = null; }
     }
 
-    private void Navigate(string id, bool focusConnections = false)
+    private void Navigate(string id)
     {
         CancelSource();
-        trail.Push((scope, selection, focused, scale.ScaleX, translation.X, translation.Y));
+        trail.Push((scope, selection, scale.ScaleX, translation.X, translation.Y));
         scope = id;
-        focused = focusConnections;
-        selection = focused ? id : null;
+        selection = null;
         Render();
         canvas.Focus();
     }
@@ -716,7 +688,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         CancelSource();
         scope = parent.Scope;
         selection = parent.Selected;
-        focused = parent.Focused;
         Render();
         // Let the breadcrumb and status resize the canvas before restoring the saved camera.
         UpdateLayout();
@@ -804,7 +775,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         world.Height = Math.Max(1, bounds.Bottom);
     }
 
-    private bool IsPinned(string id) => savedLayouts.TryGetValue((scope, focused), out var saved) && saved.GetValueOrDefault(id).Pinned;
+    private bool IsPinned(string id) => savedLayouts.TryGetValue(scope, out var saved) && saved.GetValueOrDefault(id).Pinned;
 
     private void MoveCardWithPointer(object sender, MouseEventArgs e)
     {
@@ -837,8 +808,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         var drop = new Rect(point, card.Box.Size);
         if (drop == card.Box) return false;
         var displaced = WhiteboardLayout.MakeRoom(placements, id, drop, DropGap);
-        if (!savedLayouts.TryGetValue((scope, focused), out var saved))
-            savedLayouts[(scope, focused)] = saved = new(StringComparer.Ordinal);
+        if (!savedLayouts.TryGetValue(scope, out var saved))
+            savedLayouts[scope] = saved = new(StringComparer.Ordinal);
         foreach (var (other, rect) in displaced)
         {
             if (cards.ContainsKey(other)) settlingOffsets.Add(other, placements[other].TopLeft - rect.TopLeft);

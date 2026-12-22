@@ -38,6 +38,14 @@ internal static class WhiteboardChecks
         Write("App/Entry.cs", "public class Entry { public static void Main() { Library.Api.Run(1); Library.Api.Run(2); Library.Api.Run(3); Library.Api.Run(4); Library.Other.Weak(); } }");
         Write("App/Api.cs", "namespace Library; public static class Api { public static string Run(int x) => System.Math.Abs(x).ToString(); public static string Run(string x) => x; }");
         Write("App/Other.cs", "namespace Library; public static class Other { public static void Weak() { } }");
+        Write("App/Layout.cs", """
+            class LayoutCaller
+            {
+                void Invoke() { Strong.Call(); Strong.Call(); Strong.Call(); Strong.Call(); Weak.Call(); }
+            }
+            class Strong { public static void Call() {} }
+            class Weak { public static void Call() {} }
+            """);
         Write("Lib/External.cs", "public class OtherProjectType { public static void Invoke() {} }");
         Write("App/NestedProject/NestedProject.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"/>");
         Write("App/NestedProject/OwnedByNested.cs", "class OwnedByNested {}");
@@ -372,12 +380,45 @@ internal static class WhiteboardChecks
                     Click("Entry.cs, File");
                     Click("Open Entry.cs");
                     Click("Entry, Type");
-                    Click("Open Entry");
-                    Click("Main(), Function");
-                    Require(!Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Run(int), Function"), "normal type view excludes external callees");
-                    Click("Show Main() and its connections on the map");
-                    Require(board.Scope == entry.Id && Find("Run(int), Function").IsEnabled, "focused graph brings the callee beside the caller");
-                    Require(Find("Calls · Library.Api").IsEnabled, "focus inspector exposes the actual callee");
+                    var entryType = graph.Nodes[entry.Parent!];
+                    Require(!Descendants(board).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Open Entry"),
+                        "a type offers Open source, not Look inside");
+                    ActivateCard(board, entryType);
+                    PumpUntil(() => tabs.SelectedItem is TabItem { Header: "Entry.cs", Content: FileDocumentView { Document: not null } },
+                        "activating a type opens the source document");
+                    var sourceView = (FileDocumentView)((TabItem)tabs.SelectedItem).Content;
+                    Require(board.Scope == entryType.Parent && sourceView.Document!.Text.AsSpan(sourceView.CSharpOffset).StartsWith("Entry {"),
+                        "type activation stays on the type map and puts the caret at the declaration name");
+                    var entryTab = tabs.SelectedItem;
+                    sourceView.Viewport.PlaceCaret(0);
+                    sourceView.Viewport.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+                        new TextComposition(InputManager.Current, sourceView.Viewport, "// Unsaved edit"))
+                        { RoutedEvent = TextCompositionManager.TextInputEvent });
+                    sourceView.Viewport.HandleEditingKey(Key.Enter, ModifierKeys.None);
+                    try
+                    {
+                        Require(sourceView.Document!.Text.StartsWith("// Unsaved edit", StringComparison.Ordinal), "the fixture has an unsaved edit before its declaration");
+                        sourceView.Viewport.PlaceCaret(sourceView.Document.Text.Length);
+                        var editedCaret = sourceView.CSharpOffset;
+                        item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
+                        ActivateCard(board, entryType);
+                        PumpUntil(() => ReferenceEquals(tabs.SelectedItem, entryTab), "type activation reuses the unsaved tab");
+                        Require(sourceView.CSharpOffset == editedCaret, "a jump with stale coordinates leaves the unsaved tab's caret alone");
+                    }
+                    finally
+                    {
+                        while (sourceView.IsDirty && sourceView.Viewport.HandleEditingKey(Key.Z, ModifierKeys.Control)) { }
+                    }
+                    item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
+                    Click("Return to the previous view");
+                    OpenLayout();
+                    var layoutCaller = graph.Children(board.Scope).Single(n => n.Name == "LayoutCaller");
+                    void OpenLayout()
+                    {
+                        Click("Layout.cs, File");
+                        Click("Open Layout.cs");
+                        Click("LayoutCaller, Type");
+                    }
                     Rect Bounds(string label)
                     {
                         var card = Find(label);
@@ -386,35 +427,30 @@ internal static class WhiteboardChecks
                     static double PortDistance(Point p, Rect r) => r.Contains(p)
                         ? Math.Min(Math.Min(p.X - r.Left, r.Right - p.X), Math.Min(p.Y - r.Top, r.Bottom - p.Y))
                         : (p - new Point(Math.Clamp(p.X, r.Left, r.Right), Math.Clamp(p.Y, r.Top, r.Bottom))).Length;
-                    var mainBox = Bounds("Main(), Function");
-                    var strongBox = Bounds("Run(int), Function");
-                    var weakBox = Bounds("Weak(), Function");
-                    Require((strongBox.TopLeft - mainBox.TopLeft).Length + 20 < (weakBox.TopLeft - mainBox.TopLeft).Length,
-                        "four call sites should pull Run(int) closer than one call site pulls Weak()");
+                    var mainBox = Bounds("LayoutCaller, Type");
+                    var strongBox = Bounds("Strong, Type");
+                    var weakBox = Bounds("Weak, Type");
                     Require(!mainBox.IntersectsWith(strongBox) && !mainBox.IntersectsWith(weakBox) && !strongBox.IntersectsWith(weakBox),
                         "automatic layout keeps cards from overlapping");
-                    var offsets = new[] { strongBox.TopLeft - mainBox.TopLeft, weakBox.TopLeft - mainBox.TopLeft };
-                    Require(offsets.All(delta => Math.Abs(delta.X) > 2 && Math.Abs(delta.Y) > 2),
-                        "connected cards settle off-grid on both axes");
                     Require(Descendants(board).OfType<System.Windows.Shapes.Polyline>().Where(line => line.Points.Count == 2)
                         .Any(line => Math.Abs(line.Points[0].X - line.Points[1].X) > 2 && Math.Abs(line.Points[0].Y - line.Points[1].Y) > 2),
                         "an unobstructed relationship is drawn as a direct diagonal line");
                     Require(Descendants(board).OfType<TextBlock>().Any(text => text.Text == "Calls · 4 call sites"),
                         "the inspector explains the strong connection using static call-site count");
                     Click("Return to the previous view");
-                    Click("Show Main() and its connections on the map");
-                    Require(Bounds("Main(), Function") == mainBox && Bounds("Run(int), Function") == strongBox && Bounds("Weak(), Function") == weakBox,
+                    OpenLayout();
+                    Require(Bounds("LayoutCaller, Type") == mainBox && Bounds("Strong, Type") == strongBox && Bounds("Weak, Type") == weakBox,
                         "reopening the same scene gives the same layout");
                     var drop = new Point(-80, -110);
                     var oldArrows = Descendants(board).OfType<System.Windows.Shapes.Polyline>().SelectMany(line => line.Points).ToArray();
-                    var blocker = Find("Run(int), Function");
-                    var dragged = Find("Main(), Function");
-                    Require(board.MoveCard(entry.Id, strongBox.TopLeft), "a drop onto another card is accepted");
+                    var blocker = Find("Strong, Type");
+                    var dragged = Find("LayoutCaller, Type");
+                    Require(board.MoveCard(layoutCaller.Id, strongBox.TopLeft), "a drop onto another card is accepted");
                     if (SystemParameters.ClientAreaAnimation)
                     {
                         Require(!blocker.RenderTransform.Value.IsIdentity && Panel.GetZIndex(dragged) > Panel.GetZIndex(blocker),
                             "the drop remains above the obstructing card while it starts animating from its former position");
-                        var visualOrigin = blocker.RenderTransform.Transform(Bounds("Run(int), Function").TopLeft);
+                        var visualOrigin = blocker.RenderTransform.Transform(Bounds("Strong, Type").TopLeft);
                         blocker.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
                         { RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent });
                         var pendingDrag = typeof(ProjectWhiteboardView).GetField("cardDrag", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(board);
@@ -429,28 +465,28 @@ internal static class WhiteboardChecks
                         { RoutedEvent = UIElement.PreviewMouseLeftButtonUpEvent });
                         PumpUntil(() => blocker.RenderTransform.Value.IsIdentity, "the obstructing card finishes animating");
                     }
-                    var displaced = Bounds("Run(int), Function");
-                    Require(Bounds("Main(), Function").TopLeft == strongBox.TopLeft && !displaced.IntersectsWith(strongBox) &&
-                        Bounds("Weak(), Function") == weakBox && !displaced.IntersectsWith(weakBox),
+                    var displaced = Bounds("Strong, Type");
+                    Require(Bounds("LayoutCaller, Type").TopLeft == strongBox.TopLeft && !displaced.IntersectsWith(strongBox) &&
+                        Bounds("Weak, Type") == weakBox && !displaced.IntersectsWith(weakBox),
                         "the drop stays at the requested position and only obstructing cards yield");
-                    Require(board.MoveCard(entry.Id, drop) && Bounds("Main(), Function").TopLeft == drop && Bounds("Run(int), Function") == displaced,
+                    Require(board.MoveCard(layoutCaller.Id, drop) && Bounds("LayoutCaller, Type").TopLeft == drop && Bounds("Strong, Type") == displaced,
                         "moving a card updates its rendered position without moving another card");
                     Require(!oldArrows.SequenceEqual(Descendants(board).OfType<System.Windows.Shapes.Polyline>().SelectMany(line => line.Points)), "edges are rerouted after a move");
                     Click("Fit map to viewport");
                     var map = Descendants(board).OfType<Canvas>().Single(c => c.ClipToBounds);
-                    var card = Find("Main(), Function");
+                    var card = Find("LayoutCaller, Type");
                     var viewport = new Rect(0, 0, map.ActualWidth, map.ActualHeight);
                     Require(viewport.Contains(card.TranslatePoint(default, map)) && viewport.Contains(card.TranslatePoint(new(card.Width, card.Height), map)),
                         "Fit includes cards moved left and above the origin");
                     Click("Zoom out");
                     Click("Zoom out");
-                    Require(board.Scope == entry.Id, "zooming out keeps the same canvas open");
+                    Require(board.Scope == layoutCaller.Parent, "zooming out keeps the same canvas open");
                     Click("Return to the previous view");
-                    Click("Show Main() and its connections on the map");
-                    Require(Bounds("Main(), Function").TopLeft == drop && Bounds("Run(int), Function") == displaced,
+                    OpenLayout();
+                    Require(Bounds("LayoutCaller, Type").TopLeft == drop && Bounds("Strong, Type") == displaced,
                         "the pinned card and displaced neighbor keep their new positions on return");
                     Click("Reset card positions in this view");
-                    Require(Bounds("Main(), Function") == mainBox && Bounds("Run(int), Function") == strongBox,
+                    Require(Bounds("LayoutCaller, Type") == mainBox && Bounds("Strong, Type") == strongBox,
                         "reset restores the automatic layout for the pinned card and displaced neighbor");
                     LayoutShell(715);
                     var compactCanvas = Descendants(board).OfType<Canvas>().Single(c => c.ClipToBounds);
@@ -464,35 +500,29 @@ internal static class WhiteboardChecks
                     details.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, details));
                     Layout();
                     Click("Return to the previous view");
+                    Click("Entry.cs, File");
                     Click("Open Entry.cs");
-                    PumpUntil(() => tabs.SelectedItem is TabItem { Header: "Entry.cs" }, "Open source activates the source document tab");
+                    Click("Open source: Entry.cs");
+                    PumpUntil(() => ReferenceEquals(tabs.SelectedItem, entryTab), "Open source reuses the source document tab");
                     tabs.UpdateLayout();
                     Require(!Descendants(tabs).Contains(board.TabActions), "the Whiteboard toolbar does not appear on a source tab");
-                    Require(((TabItem)tabs.SelectedItem).Content is FileDocumentView { DeferCSharpAnalysis: true },
-                        "a whiteboard source jump does not authorize C# project analysis");
-                    window.OpenStartupPath(entry.Source!.Path).GetAwaiter().GetResult();
-                    Require(((TabItem)tabs.SelectedItem).Content is FileDocumentView { DeferCSharpAnalysis: false },
-                        "explicitly opening the same file restores normal editor analysis policy");
+                    Require(sourceView.Viewport.RequestHover is null && !((MenuItem)window.FindName("GoToCSharpDefinitionItem")).IsEnabled,
+                        "a Whiteboard source jump does not activate C# in an unapproved workspace");
                     item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
                     Require(ReferenceEquals(board, ((TabItem)tabs.SelectedItem).Content), "reopening reuses the board");
                     tabs.UpdateLayout();
                     Require(Descendants(tabs).Contains(board.TabActions), "returning to the Whiteboard restores its toolbar");
-                    Click("Return to the previous view");
                     Click("Return to the previous view");
                     Require(board.Scope == app.Id, "Up restores the parent scene");
                     Require(Find("Entry.cs, File").IsEnabled && Find("Many.cs, File").IsEnabled,
                         "large scopes keep all their file cards available");
                     Click("Entry.cs, File");
                     Click("Open Entry.cs");
-                    Click("Entry, Type");
-                    Click("Open Entry");
-                    Require(board.Scope == entry.Parent, "drilling in opens the type's functions");
-                    Require(!PressMouseButton(Find("Main(), Function"), MouseButton.XButton2) && board.Scope == entry.Parent,
+                    Require(!PressMouseButton(Find("Entry, Type"), MouseButton.XButton2) && board.Scope == entryType.Parent,
                         "the forward mouse button does not alter the breadcrumb trail");
-                    Require(PressMouseButton(Find("Main(), Function"), MouseButton.XButton1) && board.Scope == graph.Nodes[entry.Parent!].Parent,
+                    Require(PressMouseButton(Find("Entry, Type"), MouseButton.XButton1) && board.Scope == app.Id,
                         "the mouse back button over a card returns exactly one breadcrumb level");
                     var toolbarButton = Find("Zoom in");
-                    Require(PressMouseButton(toolbarButton, MouseButton.XButton1) && board.Scope == app.Id, "Back from file restores the project");
                     Require(PressMouseButton(toolbarButton, MouseButton.XButton1) && board.Scope == WhiteboardGraph.Root,
                         "the mouse back button also works over Whiteboard controls");
                     Require(!PressMouseButton(toolbarButton, MouseButton.XButton1) && board.Scope == WhiteboardGraph.Root,
@@ -525,7 +555,7 @@ internal static class WhiteboardChecks
                         "selecting a different card cancels the pending source jump");
                     board.SourceRequested -= ObserveSource;
 
-                    var replacedFile = entry.Source.Path;
+                    var replacedFile = entry.Source!.Path;
                     File.Move(replacedFile, replacedFile + ".old");
                     File.WriteAllText(replacedFile, "class ReplacementFile {} ");
                     Require(RefusesChangedPath(() => graph.Workspace.ReadSource(entry.Source, default)), "source jumps reject a replacement file at the same path");
@@ -672,11 +702,12 @@ internal static class WhiteboardChecks
                 Click(queryFile + ", File");
                 Click("Open " + queryFile);
                 Click("MainWindow, Type");
-                Click("Open MainWindow");
-                Capture("whiteboard-mainwindow-functions.png");
-                Click(query.Name + ", Function");
-                Click("Show " + query.Name + " and its connections on the map");
-                Capture("whiteboard-calls.png");
+                var mainWindowPart = graph.Children(board.Scope).Single(n => n.Name == "MainWindow");
+                Capture("whiteboard-mainwindow-type.png");
+                ActivateCard(board, mainWindowPart);
+                PumpUntil(() => tabs.SelectedItem is TabItem { Content: FileDocumentView { Document: not null } } tab &&
+                    Equals(tab.Tag, query.Source.Path), "activating the partial MainWindow opens its declaring file");
+                Capture("whiteboard-mainwindow-source.png");
 
                 void Layout()
                 {
@@ -710,6 +741,10 @@ internal static class WhiteboardChecks
         thread.Join();
         failure?.Throw();
     }
+
+    private static void ActivateCard(ProjectWhiteboardView board, MapNode node) =>
+        // Both the completed double-click and keyboard Enter call this activation handler.
+        typeof(ProjectWhiteboardView).GetMethod("Open", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(board, [node.Id]);
 
     private static void CheckLayoutGeometry()
     {

@@ -3100,14 +3100,33 @@ internal static class DocumentViews
         var heading = (TextBlock)window.FindName("CSharpResultsHeading");
         var message = (TextBlock)window.FindName("CSharpResultsMessage");
         WaitFor(window, () => heading.Text == "C# Project" && message.Text.StartsWith("Loaded Fixture.slnx", StringComparison.Ordinal), timeoutMs: 60_000);
-        _ = window.OpenStartupPath(appPath);
+        var mapMenu = (MenuItem)window.FindName("ProjectWhiteboardItem");
+        mapMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, mapMenu));
+        var board = (ProjectWhiteboardView)((TabItem)tabs.SelectedItem).Content;
+        WaitFor(window, () => board.Graph is not null);
+        ClickMap("Consumer, Project");
+        ClickMap("Open Consumer");
+        WaitFor(window, () => board.Graph!.Children(board.Scope).Any(node => node.Name == "Usage.cs"));
+        ClickMap("Usage.cs, File");
+        ClickMap("Open Usage.cs");
+        ClickMap("Usage, Type");
+        ClickMap("Open Usage.cs");
         var appText = File.ReadAllText(appPath);
         WaitFor(window, () => VisibleText(tabs) == appText);
         var appTab = (TabItem)tabs.SelectedItem;
         var appView = (FileDocumentView)appTab.Content;
         var sourceView = appView.Viewport;
         TextElement.SetForeground(sourceView, Brushes.Black);
+        if (!((MenuItem)window.FindName("GoToCSharpDefinitionItem")).IsEnabled)
+            throw new InvalidOperationException("A source tab opened from Whiteboard must offer C# commands in an approved workspace.");
         WaitFor(window, () => sourceView.RequestHover is not null && (SystemParameters.HighContrast || PaintsColor(sourceView)), timeoutMs: 30000);
+
+        void ClickMap(string name)
+        {
+            var button = Visuals(board).OfType<Button>().Single(item => AutomationProperties.GetName(item) == name);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
+        }
+
         var symbol = appText.IndexOf("Value()", StringComparison.Ordinal);
         var hover = sourceView.RequestHover!(symbol + 1, default);
         WaitFor(window, () => hover.IsCompleted, timeoutMs: 15000);

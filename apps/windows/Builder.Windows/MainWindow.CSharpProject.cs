@@ -36,7 +36,7 @@ public partial class MainWindow
         RefreshCSharpProjectCommands();
     }
 
-    private bool CanQueryCSharp() => DocumentTabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { Document: not null, DeferCSharpAnalysis: false } }
+    private bool CanQueryCSharp() => DocumentTabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { Document: not null } }
         && IsCSharp(path) && CSharpServerFor(path) is not null;
 
     private void RefreshCSharpProjectCommands()

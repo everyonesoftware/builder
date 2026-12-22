@@ -55,7 +55,14 @@ public partial class MainWindow
                         break;
                     }
                 }
-                await OpenFileAsync(destination, sourceLine: source.Line, sourceColumn: source.Column, verifiedSearchDocument: snapshot, deferCSharpAnalysis: true);
+                if (fileTabs.TryGetValue(destination, out var existing) &&
+                    existing.Content is FileDocumentView { Document: { } buffer } && buffer.Text != snapshot.Text)
+                {
+                    // The map's coordinates come from saved source, not the live editor buffer.
+                    ActivateTab(existing);
+                    return;
+                }
+                await OpenFileAsync(destination, sourceLine: source.Line, sourceColumn: source.Column, verifiedSearchDocument: snapshot);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception error) when (IsFileError(error))
