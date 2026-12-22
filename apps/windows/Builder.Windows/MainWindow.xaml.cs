@@ -243,6 +243,8 @@ public partial class MainWindow : Window
         workspaceFolder?.Dispose();
         selectedContainer = null;
         workspacePath = path;
+        foreach (var (filePath, tab) in fileTabs)
+            SetDocumentBreadcrumb((FileDocumentView)tab.Content, filePath);
         whiteboardFolderIdentity = localIdentity;
         var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
         FolderLabel.Text = string.IsNullOrEmpty(name) ? path : name;
@@ -295,6 +297,15 @@ public partial class MainWindow : Window
         catch (Exception error) when (IsFileError(error)) { return path; }
     }
 
+    private void SetDocumentBreadcrumb(FileDocumentView view, string path)
+    {
+        // Use the same identity-aware containment check as workspace extensions for casing aliases.
+        var relativePath = workspacePath is { } root && IsInExtensionFolder(root, path)
+            ? path[(Path.EndsInDirectorySeparator(root) ? root.Length : root.Length + 1)..]
+            : null;
+        view.SetBreadcrumb(path, relativePath);
+    }
+
     private async Task OpenFileAsync(string path, bool restoring = false, MsBuildPropertySource? definition = null,
         string? msBuildProject = null, int? sourceLine = null, int? sourceColumn = null, TextDocument? verifiedSearchDocument = null)
     {
@@ -343,6 +354,7 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(fileName)) fileName = path;
         var view = new FileDocumentView { DefinitionLine = definition?.Line ?? sourceLine, MsBuildProject = msBuildProject,
             DefinitionOnly = isSourceLink, CSharpDefinitionColumn = sourceColumn };
+        SetDocumentBreadcrumb(view, path);
         ConfigureCSharpSource(path, view);
         if (IsGo(path)) view.GoSetupRequested += () => RequestGoForFile(path);
         view.Viewport.DocumentationRequested += uri => OpenInBrowser(uri.AbsoluteUri);

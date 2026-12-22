@@ -33,7 +33,7 @@ internal static class DocumentViews
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
                 if (languageOnly is null or "--roslyn-live") CSharpSetupDialogChecks.Run();
-                if (languageOnly is "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native" or "--roslyn-live") LoadFluentTheme();
+                if (languageOnly is "--document-breadcrumbs" or "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native" or "--roslyn-live") LoadFluentTheme();
                 var settings = Path.Combine(root, languageOnly == "--roslyn-live" ? "installed-roslyn" : "settings");
                 var window = new MainWindow(settings);
                 try
@@ -49,6 +49,7 @@ internal static class DocumentViews
                         }
                         else if (languageOnly == "--file-menu-hover") CheckPickerHover((MenuItem)window.FindName("FileMenu"));
                         else if (languageOnly == "--workspace-recovery") CheckWorkspaceRecovery(root);
+                        else if (languageOnly == "--document-breadcrumbs") CheckDocumentBreadcrumbs(window, root);
                         else if (languageOnly == "--markdown-icon") CheckMarkdownIcon(window);
                         else if (languageOnly == "--terminal-selection") TerminalSelectionTests.Run();
                         else if (languageOnly == "--extension-artwork") CheckExtensionArtwork(window, root);
@@ -120,6 +121,9 @@ internal static class DocumentViews
                     finally { artwork.Close(); }
                     TerminalSessionTests.Run(root);
                     TerminalSelectionTests.Run();
+                    var breadcrumbs = new MainWindow(Path.Combine(root, "breadcrumb-settings"));
+                    try { CheckDocumentBreadcrumbs(breadcrumbs, root); }
+                    finally { breadcrumbs.Close(); }
                 }
                 finally { window.Close(); }
             }
@@ -2370,6 +2374,81 @@ internal static class DocumentViews
         var edge = track.Orientation == Orientation.Vertical ? AlphaAt(0, height / 2) : AlphaAt(width / 2, 0);
         if (edge != 0 || AlphaAt(width / 2, height / 2) == 0)
             throw new InvalidOperationException($"{name} should paint a visible thumb inset from the gutter edge.");
+    }
+
+    private static void CheckDocumentBreadcrumbs(MainWindow window, string root)
+    {
+        var workspace = Path.Combine(root, "Breadcrumbs");
+        var nested = Directory.CreateDirectory(Path.Combine(workspace, "src", "Editor", new string('n', 100))).FullName;
+        var first = Path.Combine(nested, "first.txt");
+        var sibling = Directory.CreateDirectory(workspace + "Other").FullName;
+        var second = Path.Combine(sibling, "second.txt");
+        var rootFile = Path.Combine(workspace, "root.txt");
+        File.WriteAllText(first, string.Join('\n', Enumerable.Repeat(new string('a', 200), 100)));
+        File.WriteAllText(second, "outside");
+        File.WriteAllText(rootFile, "root file");
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+
+        var firstTab = Open(first);
+        AssertTrail(first, first);
+        Pump(window.OpenStartupPath(workspace));
+        var relative = $"src › Editor › {Path.GetFileName(nested)} › first.txt";
+        var trail = AssertTrail(relative, first);
+        var view = (FileDocumentView)firstTab.Content;
+        var scroll = view.Viewport.ScrollOwner!;
+        var position = trail.TranslatePoint(new Point(), tabs);
+        var editorTop = scroll.TranslatePoint(new Point(), tabs).Y;
+        if (trail.ActualHeight <= 0 || position.Y + trail.ActualHeight > editorTop || scroll.IsAncestorOf(trail))
+            throw new InvalidOperationException("The breadcrumb must sit above and outside the document scroller.");
+        scroll.ScrollToVerticalOffset(200);
+        scroll.ScrollToHorizontalOffset(100);
+        WaitFor(window, () => scroll.VerticalOffset == 200 && scroll.HorizontalOffset == 100);
+        if (trail.TranslatePoint(new Point(), tabs) != position)
+            throw new InvalidOperationException("Scrolling the editor must not move the breadcrumb.");
+        WaitFor(window, () => true, width: 600);
+        if (trail.TextTrimming != TextTrimming.CharacterEllipsis ||
+            trail.TranslatePoint(new Point(trail.ActualWidth, 0), view).X > view.ActualWidth)
+            throw new InvalidOperationException("A long breadcrumb must fit inside a narrow document pane.");
+
+        var secondTab = Open(second);
+        AssertTrail(second, second);
+        var rootFileAlias = Path.Combine(root, "BREADCRUMBS", "root.txt");
+        var rootTab = Open(rootFileAlias);
+        AssertTrail("root.txt", rootFileAlias);
+        var extensionsItem = (MenuItem)window.FindName("ExtensionsItem");
+        extensionsItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, extensionsItem));
+        WaitFor(window, () => tabs.SelectedItem is TabItem { Header: "Extensions" } && tabs.SelectedContent is FrameworkElement);
+        if (Visuals((DependencyObject)tabs.SelectedContent).OfType<FrameworkElement>().Any(item => item.Name == "DocumentBreadcrumb"))
+            throw new InvalidOperationException("Tool tabs must not show a document breadcrumb.");
+        firstTab.IsSelected = true;
+        AssertTrail(relative, first);
+        Pump(window.OpenStartupPath(sibling));
+        AssertTrail(first, first);
+        secondTab.IsSelected = true;
+        AssertTrail("second.txt", second);
+        foreach (var tab in new[] { firstTab, secondTab, rootTab }) CloseTab(window, tab);
+        Console.WriteLine("PASS document breadcrumbs follow file tabs and workspace changes, stay above the scroller, and fit narrow panes");
+
+        TabItem Open(string file)
+        {
+            Pump(window.OpenStartupPath(file));
+            return (TabItem)tabs.SelectedItem;
+        }
+
+        void Pump(Task task)
+        {
+            WaitFor(window, () => task.IsCompleted);
+            task.GetAwaiter().GetResult();
+        }
+
+        TextBlock AssertTrail(string text, string path)
+        {
+            WaitFor(window, () => tabs.SelectedContent is FileDocumentView { Document: not null });
+            if (((FileDocumentView)tabs.SelectedContent).FindName("DocumentBreadcrumb") is not TextBlock trail ||
+                trail.Text != text || !Equals(trail.ToolTip, path) || AutomationProperties.GetName(trail) != path)
+                throw new InvalidOperationException($"Expected the document breadcrumb to show {text} and expose the full path.");
+            return trail;
+        }
     }
 
     private static void CheckFileTabs(MainWindow window, string root)

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -12,6 +13,13 @@ internal enum MarkdownViewMode { Source, Split, Preview }
 public partial class FileDocumentView : UserControl
 {
     internal FileDocumentView() => InitializeComponent();
+
+    internal void SetBreadcrumb(string path, string? relativePath)
+    {
+        DocumentBreadcrumb.Text = relativePath?.Replace(Path.DirectorySeparatorChar.ToString(), " › ") ?? path;
+        DocumentBreadcrumb.ToolTip = path;
+        AutomationProperties.SetName(DocumentBreadcrumb, path);
+    }
 
     internal bool LoadFailed { get; private set; }
     internal bool LanguageFailed { get; private set; }

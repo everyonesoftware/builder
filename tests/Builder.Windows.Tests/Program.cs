@@ -46,7 +46,7 @@ try
 {
     if (args[0] is "--project-whiteboard" or "--render-only") WhiteboardChecks.Run(root);
     if (args[0] == "--project-whiteboard") return;
-    if (args[0] is "--document-views" or "--web-script" or "--compose" or "--markdown" or "--go" or "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--terminal-selection" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native")
+    if (args[0] is "--document-views" or "--document-breadcrumbs" or "--web-script" or "--compose" or "--markdown" or "--go" or "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--terminal-selection" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native")
     {
         DocumentViews.Check(root, args[0] == "--document-views" ? null : args[0]);
         return;
