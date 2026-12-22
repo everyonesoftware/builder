@@ -4,6 +4,7 @@ using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -29,6 +30,10 @@ internal static class WhiteboardChecks
             """);
         Write("Lib/Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"/>");
         Write("Empty/Empty.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"/>");
+        Write("TopLevel/TopLevel.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>");
+        Write("TopLevel/Program.cs", "Work.Run(); public partial class Program { public static void Check() => Work.Run(); } static class Work { public static void Run() {} }");
+        Write("TopLevelLocal/TopLevelLocal.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>");
+        Write("TopLevelLocal/Program.cs", "Execute(); static void Execute() { Work? item = null; } static void Uncalled() { } class Work { }");
         Write("App/MethodGroup.cs", "using static Helpers; public class Caller { public System.Action Callback => Run; } public static class Helpers { public static void Run() {} }");
         Write("App/Entry.cs", "public class Entry { public static void Main() { Library.Api.Run(1); Library.Api.Run(2); Library.Api.Run(3); Library.Api.Run(4); Library.Other.Weak(); } }");
         Write("App/Api.cs", "namespace Library; public static class Api { public static string Run(int x) => System.Math.Abs(x).ToString(); public static string Run(string x) => x; }");
@@ -37,6 +42,7 @@ internal static class WhiteboardChecks
         Write("App/Boundary.cs", "public class Boundary { public static void Test() => OtherProjectType.Invoke(); }");
         Write("App/Many.cs", string.Join('\n', Enumerable.Range(0, 32).Select(i => $"class Extra{i:00} {{ }}")));
         Write("App/Catalog.cs", "public record SearchFile(string Path); public record SearchCatalog(System.Collections.Generic.IReadOnlyList<SearchFile> Files);");
+        Write("App/Nested.cs", "public class Owner { private class UnusedNested {} }");
         Write("App/bin/NotSource.cs", "class MustNotAppear {}");
         Write("App/TooLong.cs", new string('a', 100_000));
         Write("Bad/Bad.csproj", "<!DOCTYPE Project [<!ENTITY x SYSTEM 'outside.txt'>]><Project>&x;</Project>");
@@ -80,6 +86,22 @@ internal static class WhiteboardChecks
                     var helpers = graph.Nodes.Values.Single(n => n.Name == "Helpers");
                     Require(graph.Edges.Contains(new(caller.Id, helpers.Id, "Uses type")), "method-group references through using static create type arrows");
                     Require(graph.Children(WhiteboardGraph.Root).All(n => n.Kind == MapKind.Project), "the overview contains only C# projects");
+                    var topProject = graph.Nodes.Values.Single(n => n.Name == "TopLevel" && n.Kind == MapKind.Project);
+                    var topTypes = graph.Children(topProject.Id);
+                    Require(topTypes.Count == 2 && topTypes.Any(n => n.Name == "Program") && topTypes.Any(n => n.Name == "Work"),
+                        "an explicit partial Program owns top-level statements instead of duplicating the Program card");
+                    var topProgram = topTypes.Single(n => n.Name == "Program");
+                    var topEntry = graph.Children(topProgram.Id).Single(n => n.Name == "Top-level statements");
+                    var workRun = graph.Children(topTypes.Single(n => n.Name == "Work").Id).Single(n => n.Name == "Run()");
+                    Require(graph.Edges.Contains(new(topEntry.Id, workRun.Id, "Calls")), "the merged Program retains top-level calls");
+                    var localProject = graph.Nodes.Values.Single(n => n.Name == "TopLevelLocal" && n.Kind == MapKind.Project);
+                    var localTypes = graph.Children(localProject.Id);
+                    var localProgram = localTypes.Single(n => n.Name == "Program.cs");
+                    Require(localTypes.Count == 2 && graph.Children(localProgram.Id).Count == 3,
+                        "top-level local functions share the entry card even without an explicit Program type");
+                    var execute = graph.Children(localProgram.Id).Single(n => n.Name == "Execute()");
+                    var localWork = localTypes.Single(n => n.Name == "Work");
+                    Require(graph.Edges.Contains(new(execute.Id, localWork.Id, "Uses type")), "top-level local functions retain type references");
                     var app = graph.Nodes.Values.Single(n => n.Name == "App" && n.Kind == MapKind.Project);
                     var lib = graph.Nodes.Values.Single(n => n.Name == "Lib" && n.Kind == MapKind.Project);
                     var entry = graph.Nodes.Values.Single(n => n.Name == "Main()");
@@ -109,6 +131,12 @@ internal static class WhiteboardChecks
                         var button = Find(label);
                         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
                     }
+                    bool PressMouseButton(UIElement target, MouseButton button)
+                    {
+                        var press = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, button) { RoutedEvent = Mouse.PreviewMouseDownEvent };
+                        target.RaiseEvent(press);
+                        return press.Handled;
+                    }
                     Require(Find("Lib, Project").IsEnabled, "other source projects appear at the root");
                     Click("Empty, Project");
                     Click("Open Empty");
@@ -123,6 +151,9 @@ internal static class WhiteboardChecks
                     Click("SearchCatalog, Type");
                     Require(Find("Uses type · SearchFile").IsEnabled && Descendants(board).OfType<System.Windows.Shapes.Polyline>().Any(),
                         "the type reference is visible in the inspector and on the canvas");
+                    var projectLines = Descendants(board).OfType<System.Windows.Shapes.Polyline>().ToArray();
+                    Require(projectLines.Count(line => line.StrokeDashArray.Count != 0) == 1,
+                        "the containment-only link uses a dashed connector while usage arrows remain solid");
                     Require(Find("Extra31, Type").IsEnabled && Find("Extra00, Type").IsEnabled,
                         "all project cards are on the same canvas without paging");
                     Click("Entry, Type");
@@ -195,8 +226,15 @@ internal static class WhiteboardChecks
                     Click("Entry, Type");
                     Click("Open Entry");
                     Require(board.Scope == entry.Parent && filter.Text.Length == 0, "drilling in resets the local filter");
-                    Click("Return to the previous view");
+                    Require(!PressMouseButton(Find("Main(), Function"), MouseButton.XButton2) && board.Scope == entry.Parent,
+                        "the forward mouse button does not alter the breadcrumb trail");
+                    Require(PressMouseButton(Find("Main(), Function"), MouseButton.XButton1) && board.Scope == app.Id,
+                        "the mouse back button over a card returns exactly one breadcrumb level");
                     Require(filter.Text == "Entry", "returning restores the parent's filter");
+                    Require(PressMouseButton(filter, MouseButton.XButton1) && board.Scope == WhiteboardGraph.Root,
+                        "the mouse back button also works over Whiteboard controls");
+                    Require(!PressMouseButton(filter, MouseButton.XButton1) && board.Scope == WhiteboardGraph.Root,
+                        "the mouse back button does nothing at the root");
 
                     var alias = Path.Combine(workspace.FullName, "App", "APP.csproj");
                     var openingAlias = window.OpenStartupPath(alias);
@@ -205,7 +243,6 @@ internal static class WhiteboardChecks
                     var aliasTab = (TabItem)tabs.SelectedItem;
                     var tabCount = tabs.Items.Count;
                     item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
-                    Click("Return to Map");
                     Click("App, Project");
                     Click("Open App.csproj");
                     PumpUntil(() => tabs.SelectedItem != null && !ReferenceEquals(((TabItem)tabs.SelectedItem).Content, board), "source jump finishes");
@@ -282,6 +319,15 @@ internal static class WhiteboardChecks
                 Click("SearchCatalog, Type");
                 Capture("whiteboard-types.png");
                 Click("Return to the previous view");
+                Click("Builder.Windows.Tests, Project");
+                Click("Open Builder.Windows.Tests");
+                var wheel = TypeBounds("NativeWheel");
+                var point = TypeBounds("Point");
+                var rect = TypeBounds("Rect");
+                Require(Math.Max(Math.Abs(wheel.Y - point.Y), Math.Abs(wheel.Y - rect.Y)) < 180,
+                    $"real nested types stay near their owner vertically: wheel {wheel.Y:F0}, point {point.Y:F0}, rect {rect.Y:F0}");
+                Capture("whiteboard-windows-tests.png");
+                Click("Return to the previous view");
                 Click("Builder.Windows, Project");
                 Click("Open Builder.Windows");
                 Layout();
@@ -306,6 +352,11 @@ internal static class WhiteboardChecks
                     var button = Descendants(board).OfType<Button>().Single(b => AutomationProperties.GetName(b) == label);
                     button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
                 }
+                Point TypeBounds(string name)
+                {
+                    var card = Descendants(board).OfType<Button>().Single(b => AutomationProperties.GetName(b) == name + ", Type");
+                    return new(Canvas.GetLeft(card), Canvas.GetTop(card));
+                }
                 void Capture(string name)
                 {
                     Layout();
@@ -327,6 +378,22 @@ internal static class WhiteboardChecks
 
     private static void CheckLayoutGeometry()
     {
+        var flow = new[] { "Leaf2", "Middle1", "Start", "Middle2", "Leaf1" }
+            .Select(id => new MapNode(id, "project", id, MapKind.Type, "")).ToArray();
+        MapEdge[] links = [new("Start", "Middle1", "Calls"), new("Start", "Middle2", "Calls"),
+            new("Middle1", "Leaf1", "Calls"), new("Middle2", "Leaf2", "Calls")];
+        var arranged = WhiteboardLayout.Place(flow, links, 4, new(211, 79), new(80, 59));
+        var byId = flow.Select((card, i) => (card.Id, Box: arranged[i])).ToDictionary(p => p.Id, p => p.Box);
+        Require(links.All(e => byId[e.To].X > byId[e.From].X + 40), "acyclic branches flow from callers on the left toward callees on the right");
+        Require((byId["Middle1"].Y - byId["Middle2"].Y) * (byId["Leaf1"].Y - byId["Leaf2"].Y) > 0,
+            "parallel branches keep the same vertical order instead of crossing");
+
+        var fan = Enumerable.Range(0, 19).Select(i => new MapNode($"fan{i}", "project", $"fan{i}", MapKind.Type, "")).ToArray();
+        var spokes = fan.Skip(1).Select(card => new MapEdge(fan[0].Id, card.Id, "Calls")).ToArray();
+        var fanBoxes = WhiteboardLayout.Place(fan, spokes, 4, new(211, 79), new(80, 59));
+        Require(fanBoxes.Max(b => b.Bottom) - fanBoxes.Min(b => b.Top) < 1300 && fanBoxes.Skip(1).All(b => b.X > fanBoxes[0].X),
+            "a broad dependency fan uses canvas width instead of a single tall column");
+
         var cards = Enumerable.Range(0, 12).Select(i => new MapNode(i.ToString(), null, i.ToString(), MapKind.Function, "")).ToArray();
         var edges = (from a in cards from b in cards where a != b select new MapEdge(a.Id, b.Id, "Calls", a == cards[0] ? 9 : 1)).ToArray();
         var boxes = WhiteboardLayout.Place(cards, edges, 4, new(211, 79), new(80, 59));

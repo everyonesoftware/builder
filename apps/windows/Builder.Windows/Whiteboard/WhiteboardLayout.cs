@@ -4,20 +4,23 @@ namespace Builder.Windows;
 
 internal static class WhiteboardLayout
 {
-    internal static Rect[] Place(MapNode[] cards, MapEdge[] edges, int columns, Size size, Vector gaps)
+    internal static Rect[] Place(MapNode[] cards, MapEdge[] edges, int columns, Size size, Vector gaps, bool flow = true)
     {
-        if (cards.Length > 24 && edges.Length != 0) return PlaceGroups(cards, edges, size, gaps);
+        if (cards.Length > 24 && edges.Length != 0) return PlaceGroups(cards, edges, size, gaps, flow);
         var stepX = size.Width + gaps.X;
         var stepY = size.Height + gaps.Y;
-        var slots = SeedSlots(cards, edges, columns, stepX, stepY);
-        var anchors = slots.Select(slot => new Point(slot % columns * stepX, slot / columns * stepY)).ToArray();
-        if (edges.Length == 0) return anchors.Select(p => new Rect(p, size)).ToArray();
+        if (edges.Length == 0) return Enumerable.Range(0, cards.Length)
+            .Select(slot => new Rect(new Point(slot % columns * stepX, slot / columns * stepY), size)).ToArray();
 
         var clearance = Math.Min(24, Math.Min(gaps.X, gaps.Y));
         var index = cards.Select((card, i) => (card.Id, i)).ToDictionary(p => p.Id, p => p.i, StringComparer.Ordinal);
-        var springs = edges.Select(edge => (From: index[edge.From], To: index[edge.To], edge.Count))
+        var links = edges.Select(e => (From: index[e.From], To: index[e.To], Weight: LayoutWeight(e), Contains: e.Verb == "Contains type")).ToArray();
+        var layered = flow ? WhiteboardFlowLayout.Anchors(cards.Length, links, stepX, stepY) : null;
+        var slots = layered is null ? SeedSlots(cards, edges, columns, stepX, stepY) : Enumerable.Range(0, cards.Length).ToArray();
+        var anchors = layered ?? slots.Select(slot => new Point(slot % columns * stepX, slot / columns * stepY)).ToArray();
+        var springs = links
             .GroupBy(e => (Math.Min(e.From, e.To), Math.Max(e.From, e.To)))
-            .Select(g => (A: g.Key.Item1, B: g.Key.Item2, Weight: Math.Log2(g.Sum(e => (double)e.Count))))
+            .Select(g => (A: g.Key.Item1, B: g.Key.Item2, Weight: Math.Log2(g.Sum(e => e.Weight))))
             .Select(e => (e.A, e.B, RestLength: Math.Min(stepX, stepY) + stepX * .74 / (1 + e.Weight), Strength: .65 + Math.Min(e.Weight, 5) * .2))
             .ToArray();
         // Stagger the seed deterministically to break axis symmetry. The anchors limit drift, not positions.
@@ -28,7 +31,11 @@ internal static class WhiteboardLayout
         var forces = new Vector[points.Length];
         for (var pass = 0; pass < 105; pass++)
         {
-            for (var i = 0; i < points.Length; i++) forces[i] = (anchors[i] - points[i]) * .13;
+            for (var i = 0; i < points.Length; i++)
+            {
+                var offset = anchors[i] - points[i];
+                forces[i] = new(offset.X * (layered is null ? .13 : .85), offset.Y * .13);
+            }
             foreach (var spring in springs)
             {
                 var delta = points[spring.B] - points[spring.A];
@@ -63,6 +70,8 @@ internal static class WhiteboardLayout
         bool TryMove(int index, Vector move)
         {
             var next = points[index] + move;
+            // A high fan-out hub must not be pulled into the column it points at.
+            if (layered is not null && Math.Abs(next.X - anchors[index].X) > stepX * .32) return false;
             for (var other = 0; other < points.Length; other++)
                 if (index != other && Math.Abs(next.X - points[other].X) < size.Width + clearance &&
                     Math.Abs(next.Y - points[other].Y) < size.Height + clearance) return false;
@@ -71,14 +80,16 @@ internal static class WhiteboardLayout
         }
     }
 
+    private static double LayoutWeight(MapEdge edge) => edge.Verb == "Contains type" ? Math.Max(8, edge.Count) : edge.Count;
+
     // Solve small connected neighborhoods locally, then pack their bounds on one canvas.
-    private static Rect[] PlaceGroups(MapNode[] cards, MapEdge[] edges, Size size, Vector gaps)
+    private static Rect[] PlaceGroups(MapNode[] cards, MapEdge[] edges, Size size, Vector gaps, bool flow)
     {
         const int groupSize = 16;
         var index = cards.Select((card, i) => (card.Id, i)).ToDictionary(p => p.Id, p => p.i, StringComparer.Ordinal);
         var neighbors = edges.SelectMany(e => new[] { e, new MapEdge(e.To, e.From, e.Verb, e.Count) })
             .GroupBy(e => index[e.From]).ToDictionary(g => g.Key, g => g.GroupBy(e => index[e.To])
-                .OrderBy(group => group.Sum(e => (long)e.Count)).ThenByDescending(group => group.Key).Select(group => group.Key).ToArray());
+                .OrderBy(group => group.Sum(LayoutWeight)).ThenByDescending(group => group.Key).Select(group => group.Key).ToArray());
         var placed = new bool[cards.Length];
         var order = new List<int>(cards.Length);
         var pending = new Stack<int>();
@@ -104,7 +115,7 @@ internal static class WhiteboardLayout
         {
             var local = group.Select(i => cards[i]).ToArray();
             var members = local.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
-            var positions = Place(local, local.SelectMany(n => outgoing[n.Id]).Where(e => members.Contains(e.To)).ToArray(), Math.Min(local.Length, 4), size, gaps);
+            var positions = Place(local, local.SelectMany(n => outgoing[n.Id]).Where(e => members.Contains(e.To)).ToArray(), Math.Min(local.Length, 4), size, gaps, flow);
             for (var i = 0; i < group.Length; i++)
             {
                 var rect = positions[i];
@@ -134,8 +145,8 @@ internal static class WhiteboardLayout
         {
             var a = index[edge.From];
             var b = index[edge.To];
-            counts[a, b] += edge.Count;
-            counts[b, a] += edge.Count;
+            counts[a, b] += LayoutWeight(edge);
+            counts[b, a] += LayoutWeight(edge);
         }
 
         var distances = new double[n, n];
@@ -165,7 +176,7 @@ internal static class WhiteboardLayout
                 stiffness[i, j] = stiffness[j, i] = 1 + Math.Min(strength, 5) * .3;
             }
 
-        // The board paginates before layout. Search the best swap at each step, with a bounded budget and stable ties.
+        // Search the best swap at each step within this bounded neighborhood, with stable ties.
         for (var pass = 0; pass < n * 2; pass++)
         {
             var best = -.001;

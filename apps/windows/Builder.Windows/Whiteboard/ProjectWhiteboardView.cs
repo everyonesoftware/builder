@@ -28,7 +28,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private readonly Dictionary<string, Rect> placements = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Scope, bool Focused), Dictionary<string, Point>> pins = [];
     private readonly Dictionary<string, TextBlock> pinLabels = new(StringComparer.Ordinal);
-    private readonly List<(MapEdge Edge, Shape[] Shapes)> lines = [];
+    private readonly List<(string From, string To, Shape[] Shapes)> lines = [];
     private readonly Stack<(string Scope, string? Selected, bool Focused, string Filter, double Zoom, double X, double Y)> trail = new();
     private CancellationTokenSource? scan, sourceRequest;
     private string? folder, selection;
@@ -141,6 +141,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         canvas.PreviewMouseLeftButtonUp += CompleteCardPress;
         canvas.MouseLeftButtonUp += (_, _) => EndPan();
         canvas.LostMouseCapture += (_, e) => { if (ReferenceEquals(e.OriginalSource, canvas)) { EndCardDrag(); EndPan(); } };
+        PreviewMouseDown += MouseNavigation;
         PreviewKeyDown += KeyboardInput;
         Render();
     }
@@ -256,7 +257,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             n.Detail.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
         noMatches = query.Length != 0 && visible.Length == 0;
         var fullEdges = scopeEdges = ProjectEdges(graph, all);
-        PositionCards(all, fullEdges);
+        PositionCards(all, fullEdges, overview && !focused);
         var shown = visible.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
         sceneEdges = fullEdges.Where(e => shown.Contains(e.From) && shown.Contains(e.To)).ToArray();
         LayoutCards(visible, directIds);
@@ -271,12 +272,12 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }
     }
 
-    private void PositionCards(MapNode[] nodes, MapEdge[] edges)
+    private void PositionCards(MapNode[] nodes, MapEdge[] edges, bool flow)
     {
         placements.Clear();
         if (nodes.Length == 0) return;
         var columns = nodes.Length > 24 ? (int)Math.Ceiling(Math.Sqrt(nodes.Length * .7)) : Math.Min(nodes.Length, nodes.Length > 8 ? 4 : nodes.Length > 3 ? 3 : 2);
-        var boxes = WhiteboardLayout.Place(nodes, edges, columns, new(CardWidth, CardHeight), new(GapX, GapY));
+        var boxes = WhiteboardLayout.Place(nodes, edges, columns, new(CardWidth, CardHeight), new(GapX, GapY), flow);
         var saved = pins.GetValueOrDefault((scope, focused));
         var live = nodes.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
         if (saved is not null)
@@ -379,8 +380,11 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         var boxes = cards.ToDictionary(pair => pair.Key, pair => pair.Value.Box, StringComparer.Ordinal);
         var directions = sceneEdges.Select(edge => (edge.From, edge.To)).ToHashSet();
         var routingBudget = 96;
-        foreach (var edge in sceneEdges.GroupBy(e => (e.From, e.To)).Select(g => g.MaxBy(e => e.Count)!)
-            .OrderByDescending(e => e.From == selection || e.To == selection).ThenByDescending(e => e.Count))
+        // One arrow per direction. Keep individual relationship kinds in the inspector.
+        var arrows = sceneEdges.GroupBy(e => (e.From, e.To)).Select(g => (g.Key.From, g.Key.To,
+            Count: g.Sum(e => (long)e.Count), Containment: g.All(e => e.Verb == "Contains type")));
+        foreach (var edge in arrows.OrderByDescending(e => e.From == selection || e.To == selection)
+            .ThenBy(e => e.Containment).ThenByDescending(e => e.Count))
         {
             var reciprocal = directions.Contains((edge.To, edge.From));
             var points = routingBudget-- > 0 ? WhiteboardEdgeRoute.Route(boxes, edge.From, edge.To, reciprocal) : [];
@@ -391,7 +395,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             var normal = new Vector(-tangent.Y, tangent.X) * 4;
             var line = new Polyline { Points = new(points), IsHitTestVisible = false, StrokeThickness = 1.4 };
             var arrow = new Polyline { Points = [end - tangent * 8 + normal, end, end - tangent * 8 - normal], IsHitTestVisible = false, StrokeThickness = 1.4 };
-            lines.Add((edge, [line, arrow]));
+            if (edge.Containment) line.StrokeDashArray = [3, 2];
+            lines.Add((edge.From, edge.To, [line, arrow]));
             world.Children.Add(line);
             world.Children.Add(arrow);
         }
@@ -412,10 +417,10 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     {
         var graph = Graph!;
         var related = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (edge, shapes) in lines)
+        foreach (var (from, to, shapes) in lines)
         {
-            var hot = selection == edge.From || selection == edge.To;
-            if (hot) { related.Add(edge.From); related.Add(edge.To); }
+            var hot = selection == from || selection == to;
+            if (hot) { related.Add(from); related.Add(to); }
             foreach (var shape in shapes)
             {
                 shape.Opacity = selection is null || hot ? 1 : .26;
@@ -687,7 +692,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     {
         if (Graph is null) return;
         MeasureWorld(cards.Values.Select(card => card.Box));
-        foreach (var (_, shapes) in lines)
+        foreach (var (_, _, shapes) in lines)
             foreach (var shape in shapes) world.Children.Remove(shape);
         lines.Clear();
         DrawEdges();
@@ -696,14 +701,22 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
     private void DrawDragPreview(string id)
     {
-        foreach (var (edge, shapes) in lines)
+        foreach (var (from, to, shapes) in lines)
         {
-            if (edge.From != id && edge.To != id) continue;
-            var a = cards[edge.From].Box;
-            var b = cards[edge.To].Box;
+            if (from != id && to != id) continue;
+            var a = cards[from].Box;
+            var b = cards[to].Box;
             ((Polyline)shapes[0]).Points = [a.TopLeft + new Vector(a.Width / 2, a.Height / 2), b.TopLeft + new Vector(b.Width / 2, b.Height / 2)];
             shapes[1].Opacity = 0;
         }
+    }
+
+    private void MouseNavigation(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.XButton1 || trail.Count == 0) return;
+        e.Handled = true;
+        EndPan();
+        Up();
     }
 
     private void KeyboardInput(object sender, KeyEventArgs e)

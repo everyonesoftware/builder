@@ -240,7 +240,11 @@ internal static class WhiteboardIndex
             {
                 token.ThrowIfCancellationRequested();
                 var semantic = compilation.GetSemanticModel(tree);
-                foreach (var syntax in tree.GetRoot(token).DescendantNodes(n => n is not UsingDirectiveSyntax))
+                var root = (CompilationUnitSyntax)tree.GetRoot(token);
+                var firstGlobal = root.Members.OfType<GlobalStatementSyntax>().FirstOrDefault();
+                var topLevel = firstGlobal is null ? null : TopLevel(project, firstGlobal, compilation.GetEntryPoint(token)?.ContainingType);
+                var topLevelOwner = topLevel is null ? null : nodes.GetValueOrDefault(topLevel)?.Parent;
+                foreach (var syntax in root.DescendantNodes(n => n is not UsingDirectiveSyntax))
                 {
                     token.ThrowIfCancellationRequested();
                     if (!calls)
@@ -248,7 +252,7 @@ internal static class WhiteboardIndex
                         if (syntax is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax && semantic.GetDeclaredSymbol(syntax, token) is INamedTypeSymbol type)
                             EnsureType(type, project);
                         else if (syntax is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax && semantic.GetDeclaredSymbol(syntax, token) is IMethodSymbol method)
-                            EnsureMethod(method, project);
+                            EnsureMethod(method, project, TopLevelOwner(syntax));
                     }
                     else if (syntax is InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax)
                     {
@@ -256,9 +260,9 @@ internal static class WhiteboardIndex
                         var source = syntax.Ancestors().FirstOrDefault(n => n is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax or GlobalStatementSyntax or BaseTypeDeclarationSyntax);
                         var caller = source switch
                         {
-                            GlobalStatementSyntax global => TopLevel(project, global),
+                            GlobalStatementSyntax => topLevel,
                             BaseTypeDeclarationSyntax declaration when semantic.GetDeclaredSymbol(declaration, token) is INamedTypeSymbol owner => SymbolId(owner),
-                            not null when semantic.GetDeclaredSymbol(source, token) is IMethodSymbol method => EnsureMethod(method, project),
+                            not null when semantic.GetDeclaredSymbol(source, token) is IMethodSymbol method => EnsureMethod(method, project, TopLevelOwner(source)),
                             _ => null,
                         };
                         if (caller is null) continue;
@@ -290,20 +294,30 @@ internal static class WhiteboardIndex
                         var containing = owner as INamedTypeSymbol ?? owner?.ContainingType;
                         var declaration = name.FirstAncestorOrSelf<MemberDeclarationSyntax>(n => n is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax);
                         if (declaration is not null && semantic.GetDeclaredSymbol(declaration, token) is INamedTypeSymbol declared) containing = declared;
-                        if (containing is null) continue;
-                        var from = SymbolId(containing);
+                        var from = containing is null ? null : SymbolId(containing);
+                        if (topLevel is not null && name.FirstAncestorOrSelf<GlobalStatementSyntax>() is not null)
+                        {
+                            var local = name.FirstAncestorOrSelf<LocalFunctionStatementSyntax>();
+                            from = local is not null && semantic.GetDeclaredSymbol(local, token) is IMethodSymbol method
+                                ? SymbolId(method) : topLevel;
+                        }
                         var to = SymbolId(target);
-                        if (from != to) Link(from, to, "Uses type");
+                        if (from is not null && from != to) Link(from, to, "Uses type");
                     }
                 }
+
+                string? TopLevelOwner(SyntaxNode syntax) => topLevelOwner is not null && syntax is LocalFunctionStatementSyntax &&
+                    syntax.FirstAncestorOrSelf<GlobalStatementSyntax>() is not null ? topLevelOwner : null;
             }
         }
 
-        private string TopLevel(Project project, GlobalStatementSyntax syntax)
+        private string TopLevel(Project project, GlobalStatementSyntax syntax, INamedTypeSymbol? program)
         {
-            var parent = project.Id + ":top-level";
-            Add(new(parent, project.Id, Path.GetFileName(syntax.SyntaxTree.FilePath), MapKind.Type, "Top-level C# code"));
-            var id = parent + ":entry";
+            var hasDeclaredProgram = program is not null && program.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax(token) is BaseTypeDeclarationSyntax);
+            var parent = hasDeclaredProgram ? EnsureType(program!, project) : project.Id + ":top-level";
+            if (!hasDeclaredProgram)
+                Add(new(parent, project.Id, Path.GetFileName(syntax.SyntaxTree.FilePath), MapKind.Type, "Top-level C# code", Source(syntax.GetLocation())));
+            var id = project.Id + ":top-level:entry";
             Add(new(id, parent, "Top-level statements", MapKind.Function, "Synthesized entry point", Source(syntax.GetLocation())));
             return id;
         }
@@ -317,11 +331,11 @@ internal static class WhiteboardIndex
             return id;
         }
 
-        private string EnsureMethod(IMethodSymbol method, Project project)
+        private string EnsureMethod(IMethodSymbol method, Project project, string? owner)
         {
             var id = SymbolId(method);
             if (nodes.ContainsKey(id)) return id;
-            var parent = EnsureType(method.ContainingType, project);
+            var parent = owner ?? EnsureType(method.ContainingType, project);
             Add(new(id, parent, Signature(method), MapKind.Function, method.ContainingType.ToDisplayString(), Source(method.Locations.FirstOrDefault(l => l.IsInSource))));
             return id;
         }
