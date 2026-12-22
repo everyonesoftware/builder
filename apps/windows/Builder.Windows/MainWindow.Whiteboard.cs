@@ -83,4 +83,10 @@ public partial class MainWindow
         if (ActiveWhiteboard?.SetFolder(workspacePath, whiteboardFolderIdentity) == true)
             RemoveNavigationStops(stop => stop.Tab.Content is ProjectWhiteboardView);
     }
+
+    private void OnWorkspaceInventoryChanged(ExplorerFolder folder, bool extensionsChanged, bool whiteboardChanged)
+    {
+        if (extensionsChanged) QueueWorkspaceExtensionRefresh(folder);
+        if (whiteboardChanged && folder == workspaceFolder) ActiveWhiteboard?.RefreshFromDisk();
+    }
 }

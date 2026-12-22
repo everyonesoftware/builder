@@ -241,7 +241,7 @@ public partial class MainWindow : Window
         catch (Exception error) when (IsFileError(error)) { }
         var localIdentity = MsBuildLocalFile.DirectoryIdentity(path);
         pendingWorkspaceFolder?.Dispose();
-        var folder = new ExplorerFolder(path, Dispatcher, UpdateExplorer, QueueWorkspaceExtensionRefresh);
+        var folder = new ExplorerFolder(path, Dispatcher, UpdateExplorer, OnWorkspaceInventoryChanged);
         pendingWorkspaceFolder = folder;
         pendingFolderRetry = retry;
         var loadError = await folder.OpenAsync();

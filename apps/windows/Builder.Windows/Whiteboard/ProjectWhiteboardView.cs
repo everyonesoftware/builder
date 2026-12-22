@@ -31,9 +31,9 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private readonly List<(string From, string To, Shape[] Shapes)> lines = [];
     private ImmutableStack<Scene> trail = ImmutableStack<Scene>.Empty;
     private NavigationState? pendingNavigationState;
-    private CancellationTokenSource? scan, sourceRequest;
+    private CancellationTokenSource? scan, sourceRequest, diskRefresh;
     private WhiteboardIndex.Overview? overview;
-    private readonly List<(string Id, WhiteboardGraph Graph)> recentProjects = [];
+    private readonly List<(string Id, WhiteboardGraph Graph, bool Current)> recentProjects = [];
     private string? indexingProject, failedProject;
     private string? folder, selection;
     private MsBuildLocalFile.Identity? identity;
@@ -201,13 +201,12 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         if (overview is not { } map || indexingProject == id) return;
         CancelScan();
         failedProject = null;
-        var cached = recentProjects.FindIndex(project => project.Id == id);
-        if (cached >= 0)
+        var previous = recentProjects.Find(project => project.Id == id);
+        if (previous.Current)
         {
-            var previous = recentProjects[cached];
-            recentProjects.RemoveAt(cached);
-            recentProjects.Add(previous);
+            RememberProject(id, previous.Graph);
             SetGraph(previous.Graph);
+            RetryLockedInputs(previous.Graph);
             return;
         }
         SetGraph(map.Graph);
@@ -216,11 +215,11 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         var token = request.Token;
         try
         {
-            var graph = await Task.Run(() => map.IndexProject(id, token), token);
+            var graph = await Task.Run(() => map.IndexProject(id, token, previous.Graph), token);
             if (scan != request) return;
-            recentProjects.Add((id, graph));
-            if (recentProjects.Count > 8) recentProjects.RemoveAt(0);
+            RememberProject(id, graph);
             SetGraph(graph);
+            RetryLockedInputs(graph);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (MainWindow.IsFileError(error) || error is InvalidOperationException or BadImageFormatException)
@@ -246,6 +245,100 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }
     }
 
+    private void RememberProject(string id, WhiteboardGraph graph)
+    {
+        recentProjects.RemoveAll(project => project.Id == id);
+        recentProjects.Add((id, graph, true));
+        if (recentProjects.Count > 8) recentProjects.RemoveAt(0);
+    }
+
+    private void RetryLockedInputs(WhiteboardGraph graph)
+    {
+        if (graph.LockedPaths.Count != 0 && diskRefresh is null) RefreshFromDisk();
+    }
+
+    internal async void RefreshFromDisk()
+    {
+        if (folder is not { } path || identity is not { } id) return;
+        diskRefresh?.Cancel();
+        using var request = new CancellationTokenSource();
+        diskRefresh = request;
+        var token = request.Token;
+        try
+        {
+            var retrySeconds = 1;
+            while (await TryRefreshFromDisk(path, id, token))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(retrySeconds), token);
+                retrySeconds = Math.Min(retrySeconds * 2, 30);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) when (MainWindow.IsFileError(error) || error is InvalidOperationException or BadImageFormatException)
+        {
+            Debug.WriteLine(error);
+            if (!token.IsCancellationRequested)
+            {
+                // In particular, a removed or replaced workspace must not keep exposing old cards.
+                CancelScan();
+                CancelSource();
+                recentProjects.Clear();
+                overview = null;
+                Graph = null;
+                scope = WhiteboardGraph.Root;
+                trail = trail.Clear();
+                selection = null;
+                Render();
+            }
+        }
+        finally
+        {
+            if (diskRefresh == request) diskRefresh = null;
+        }
+    }
+
+    private async Task<bool> TryRefreshFromDisk(string path, MsBuildLocalFile.Identity identity, CancellationToken token)
+    {
+        var previousOverview = overview;
+        var discovered = await Task.Run(() => WhiteboardIndex.ScanProjects(new(path, identity), token, previousOverview), token);
+        // Keep the settled map usable while scanning. Follow the latest scene if the user
+        // navigates while a project is indexing, rather than restoring an obsolete scene.
+        string? indexed = null;
+        var graph = discovered.Graph;
+        while (!token.IsCancellationRequested)
+        {
+            var state = CaptureNavigationState();
+            var project = state is null ? null : FindProjectScene(discovered.Graph, state).Scope;
+            if (project is not null && project != indexed)
+            {
+                var previous = recentProjects.Find(item => item.Id == project).Graph;
+                graph = await Task.Run(() => discovered.IndexProject(project, token, previous), token);
+                indexed = project;
+                continue;
+            }
+
+            var next = project is null ? discovered.Graph : graph;
+            CancelScan();
+            CancelSource();
+            failedProject = null;
+            // Keep the last readable inputs for surviving projects, but never serve stale
+            // source graphs directly after the manifest snapshot has changed.
+            recentProjects.RemoveAll(cached => !discovered.Graph.Nodes.ContainsKey(cached.Id));
+            for (var i = 0; i < recentProjects.Count; i++)
+            {
+                var cached = recentProjects[i];
+                recentProjects[i] = (cached.Id, cached.Graph, false);
+            }
+            if (indexed is not null) RememberProject(indexed, graph);
+            overview = discovered;
+            SetGraph(next);
+            if (state is null) Render();
+            else ApplyNavigationState(state, focus: false);
+            return next.LockedPaths.Count != 0; // Releasing a sharing lock may emit no event.
+        }
+        return false;
+    }
+
     private void SetGraph(WhiteboardGraph graph)
     {
         children = graph.Nodes.Values.Where(n => n.Parent is not null && n.Kind != MapKind.Function).GroupBy(n => n.Parent!)
@@ -255,6 +348,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
     public void Dispose()
     {
+        diskRefresh?.Cancel();
+        diskRefresh = null;
         EndCardDrag(redraw: false);
         FinishSettling(redraw: false);
         CancelSource();
@@ -790,14 +885,17 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
     internal bool CanRestoreNavigationState(NavigationState state) => Graph is not null && scanRevision == state.ScanRevision;
 
+    private static Scene FindProjectScene(WhiteboardGraph graph, NavigationState state) =>
+        state.Trail.Prepend(state.Scene).FirstOrDefault(scene =>
+            graph.Nodes.TryGetValue(scene.Scope, out var node) && node.Kind == MapKind.Project);
+
     internal void RestoreNavigationState(NavigationState state)
     {
         CancelSource();
         pendingNavigationState = null;
         // The active graph only has source for one project. Reuse its cached graph or replay
         // the desired scene when the existing indexer finishes, without retaining graphs in history.
-        var project = state.Trail.Prepend(state.Scene).FirstOrDefault(scene =>
-            overview?.Graph.Nodes.TryGetValue(scene.Scope, out var node) == true && node.Kind == MapKind.Project);
+        var project = overview is null ? default : FindProjectScene(overview.Graph, state);
         if (project.Scope is not null && (scope != state.Scene.Scope || indexingProject == project.Scope))
         {
             BeginSourceIndex(project.Scope);

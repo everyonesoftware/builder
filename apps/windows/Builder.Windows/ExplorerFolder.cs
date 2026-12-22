@@ -21,7 +21,7 @@ internal sealed class ExplorerFolder : IDisposable
     private readonly Dispatcher dispatcher;
     private readonly DispatcherTimer timer;
     private readonly Action<Action> applyChanges;
-    private readonly Action<ExplorerFolder> onInventoryChanged;
+    private readonly Action<ExplorerFolder, bool, bool> onInventoryChanged;
     private readonly CancellationTokenSource lifetime = new();
     private readonly object batchLock = new();
     private readonly Dictionary<string, Branch> branches = new(StringComparer.Ordinal);
@@ -32,10 +32,11 @@ internal sealed class ExplorerFolder : IDisposable
     private HashSet<string> changedPaths = new(StringComparer.Ordinal);
     private int pending;
     private bool inventoryChanged;
+    private bool whiteboardChanged;
     private bool reading;
     private bool disposed;
 
-    public ExplorerFolder(string path, Dispatcher dispatcher, Action<Action> applyChanges, Action<ExplorerFolder> onInventoryChanged)
+    public ExplorerFolder(string path, Dispatcher dispatcher, Action<Action> applyChanges, Action<ExplorerFolder, bool, bool> onInventoryChanged)
     {
         root = new(path, [ExplorerNode.Note("Loading…")]);
         branches.Add(path, root);
@@ -111,9 +112,12 @@ internal sealed class ExplorerFolder : IDisposable
     private void OnChange(object sender, FileSystemEventArgs e)
     {
         var oldPath = (e as RenamedEventArgs)?.OldFullPath;
-        var inventory = e.ChangeType != WatcherChangeTypes.Changed &&
+        var structural = e.ChangeType != WatcherChangeTypes.Changed;
+        var inventory = structural &&
             (AffectsInventory(e.FullPath) || (oldPath is not null && AffectsInventory(oldPath)));
-        QueueRefresh(0, e.FullPath, oldPath, inventory);
+        var whiteboard = WhiteboardIndex.AffectsMap(Path.GetRelativePath(root.Path, e.FullPath), structural) ||
+            (oldPath is not null && WhiteboardIndex.AffectsMap(Path.GetRelativePath(root.Path, oldPath), structural));
+        QueueRefresh(0, e.FullPath, oldPath, inventory, whiteboard);
     }
 
     private bool AffectsInventory(string path)
@@ -127,12 +131,13 @@ internal sealed class ExplorerFolder : IDisposable
 
     private void OnRootChange(object sender, FileSystemEventArgs e) => QueueRefresh(RestartContentsWatch);
 
-    private void QueueRefresh(int change, string? path = null, string? oldPath = null, bool inventory = false)
+    private void QueueRefresh(int change, string? path = null, string? oldPath = null, bool inventory = false, bool whiteboard = false)
     {
         Interlocked.Increment(ref searchRevision);
         bool schedule;
         lock (batchLock)
         {
+            whiteboardChanged |= whiteboard || change != 0;
             if (inventory || change != 0)
             {
                 inventoryChanged = true;
@@ -170,15 +175,17 @@ internal sealed class ExplorerFolder : IDisposable
     {
         timer.Stop();
         int change;
-        bool updateInventory;
+        bool updateInventory, updateWhiteboard;
         HashSet<string> paths;
         lock (batchLock)
         {
             change = pending;
             updateInventory = inventoryChanged;
+            updateWhiteboard = whiteboardChanged;
             paths = changedPaths;
             pending = 0;
             inventoryChanged = false;
+            whiteboardChanged = false;
             changedPaths = new(StringComparer.Ordinal);
         }
         if ((change & RestartParentWatch) != 0) StopWatch(ref parentWatcher);
@@ -201,12 +208,12 @@ internal sealed class ExplorerFolder : IDisposable
                         targets.Add(branch);
         }
         var recoveringWatch = !WatchersReady;
-        if (updateInventory) onInventoryChanged(this);
+        if (updateInventory || updateWhiteboard) onInventoryChanged(this, updateInventory, updateWhiteboard);
         await RefreshAsync(targets.OrderBy(branch => branch.Path.Length).ToArray());
         if (!disposed && recoveringWatch && WatchersReady)
         {
             Interlocked.Increment(ref inventoryRevision);
-            onInventoryChanged(this);
+            onInventoryChanged(this, true, true);
         }
     }
 

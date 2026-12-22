@@ -20,9 +20,11 @@ internal static class MsBuildLocalFile
         return TextDocument.Read(stream, cancellation);
     }
 
-    internal static FileStream? TryOpen(string path, out Identity? identity, bool ignoreCase = true, bool pin = false)
+    internal sealed class SharingViolationException() : IOException("The file is temporarily locked.");
+
+    internal static FileStream? TryOpen(string path, out Identity? identity, bool ignoreCase = true, bool pin = false, bool reportSharingViolation = false)
     {
-        var handle = TryOpenHandle(path, directory: false, out identity, ignoreCase, pin);
+        var handle = TryOpenHandle(path, directory: false, out identity, ignoreCase, pin, reportSharingViolation);
         if (handle is null) return null;
         try { return new FileStream(handle, FileAccess.Read); }
         catch (Exception error) when (error is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException)
@@ -66,7 +68,7 @@ internal static class MsBuildLocalFile
         }
     }
 
-    private static SafeFileHandle? TryOpenHandle(string path, bool directory, out Identity? identity, bool ignoreCase, bool pin = false)
+    private static SafeFileHandle? TryOpenHandle(string path, bool directory, out Identity? identity, bool ignoreCase, bool pin = false, bool reportSharingViolation = false)
     {
         identity = null;
         if ((!IsLocalPath(path) && !(directory && path.Length == 3 && Path.IsPathFullyQualified(path))) || path.Length > 32760) return null;
@@ -96,6 +98,8 @@ internal static class MsBuildLocalFile
                 if (result != 0 || handle.IsInvalid || !Regular(handle, directory))
                 {
                     handle.Dispose();
+                    if (reportSharingViolation && result == unchecked((int)0xC0000043)) // STATUS_SHARING_VIOLATION
+                        throw new SharingViolationException();
                     return null;
                 }
                 GC.KeepAlive(volume);
@@ -104,7 +108,7 @@ internal static class MsBuildLocalFile
             }
             finally { Marshal.FreeHGlobal(name); Marshal.FreeHGlobal(characters); }
         }
-        catch (Exception error) when (error is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException)
+        catch (Exception error) when (error is not SharingViolationException && error is (IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException))
         {
             return null;
         }

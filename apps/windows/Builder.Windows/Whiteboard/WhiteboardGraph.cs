@@ -18,6 +18,9 @@ internal sealed record MapEdge(string From, string To, string Verb, int Count = 
 internal sealed record WhiteboardGraph(IReadOnlyDictionary<string, MapNode> Nodes, IReadOnlyList<MapEdge> Edges, string? Notice, WhiteboardWorkspace Workspace)
 {
     internal const string Root = "workspace";
+    internal IReadOnlySet<string> LockedPaths { get; init; } = new HashSet<string>();
+    internal IReadOnlyDictionary<string, (string Text, long Bytes)> SourceInputs { get; init; } =
+        new Dictionary<string, (string, long)>();
     internal IReadOnlyList<MapNode> Children(string id) => Nodes.Values.Where(n => n.Parent == id).ToArray();
 }
 
@@ -46,7 +49,7 @@ internal sealed class WhiteboardWorkspace(string root, MsBuildLocalFile.Identity
     internal FileStream OpenForScan(string path)
     {
         using var pin = Pin(Path.GetDirectoryName(path)!);
-        var stream = MsBuildLocalFile.TryOpen(path, out var file, ignoreCase: false);
+        var stream = MsBuildLocalFile.TryOpen(path, out var file, ignoreCase: false, reportSharingViolation: true);
         if (stream is not null && file is { } id)
         {
             files[path] = id;

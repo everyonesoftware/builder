@@ -721,6 +721,114 @@ internal static class WhiteboardChecks
                         "selecting a different card cancels the pending source jump");
                     board.SourceRequested -= ObserveSource;
 
+                    OpenProject("App");
+                    var liveProject = board.Scope;
+                    var entryFile = board.Graph!.Children(liveProject).Single(node => node.Name == "Entry.cs");
+                    Click("Entry.cs, File");
+                    Click("Zoom in");
+                    var liveCamera = Camera();
+                    var addedProject = Directory.CreateDirectory(Path.Combine(workspace.FullName, "AAA"));
+                    var addedManifest = Path.Combine(addedProject.FullName, "Added.csproj");
+                    var addedSource = Path.Combine(addedProject.FullName, "New.cs");
+                    var addedAppSource = Path.Combine(workspace.FullName, "App", "Live.cs");
+                    File.WriteAllText(addedManifest, "<Project />");
+                    File.WriteAllText(addedSource, "class NewType {}");
+                    File.WriteAllText(addedAppSource, "class LiveType {}");
+                    PumpUntil(() => board.Graph!.Children(WhiteboardGraph.Root).Any(node => node.Name == "Added") &&
+                        board.Graph.Children(liveProject).Any(node => node.Name == "Live.cs"),
+                        "external file and project creation update the open Whiteboard without Refresh");
+                    Layout();
+                    Require(board.Scope == liveProject && Camera() == liveCamera && board.CaptureNavigationState()?.Scene.Selected == entryFile.Id,
+                        "adding an earlier project preserves the existing project scope, selection, and camera");
+                    Click("Open Entry.cs");
+                    Click("Entry, Type");
+                    var typedScene = board.CaptureNavigationState()!.Scene;
+                    var oldGraph = board.Graph;
+                    File.Delete(addedManifest);
+                    PumpUntil(() => board.Graph != oldGraph && !board.Graph!.Children(WhiteboardGraph.Root).Any(node => node.Name == "Added"),
+                        "removing an earlier project refreshes a file scene");
+                    Require(board.CaptureNavigationState()!.Scene == typedScene, "an unchanged type stays selected after project order changes");
+
+                    var extraSource = Path.Combine(workspace.FullName, "App", "Extra.cs");
+                    using (File.Open(entryFile.Source!.Path, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        File.WriteAllText(extraSource, "class ExtraType {}");
+                        File.WriteAllText(addedManifest, "<Project />");
+                        PumpUntil(() => board.Graph!.Children(liveProject).Any(node => node.Name == "Extra.cs") &&
+                            board.Graph.Children(WhiteboardGraph.Root).Any(node => node.Name == "Added"),
+                            "an active sharing lock does not block unrelated source and project changes");
+                        Require(board.Graph!.LockedPaths.Contains(entryFile.Source!.Path), "the published refresh actually encountered the lock");
+                        Require(board.CaptureNavigationState()!.Scene == typedScene, "a temporary sharing lock does not eject the active file scene");
+                    }
+                    Require(RefusesChangedPath(() => board.Graph!.Workspace.ReadSource(entryFile.Source!, default)),
+                        "releasing the lock does not authorize a source jump from a cached snapshot");
+                    PumpUntil(() => board.Graph!.LockedPaths.Count == 0,
+                        "the map retries after the sharing lock clears without another filesystem mutation");
+                    Require(board.CaptureNavigationState()!.Scene == typedScene, "retry preserves the active scene");
+
+                    Click("Return to the previous view");
+                    Click("Return to the previous view");
+                    using (File.Open(entryFile.Source!.Path, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        var beforeOverviewRefresh = board.Graph;
+                        File.WriteAllText(addedSource, "class RefreshedType {}");
+                        PumpUntil(() => board.Graph != beforeOverviewRefresh, "the overview refreshes while App source is locked");
+                        OpenProject("App");
+                        Require(board.Graph!.LockedPaths.Contains(entryFile.Source!.Path) &&
+                            board.Graph.Children(liveProject).Any(node => node.Id == entryFile.Id),
+                            "drilling in after an overview refresh reuses the last readable locked source");
+                    }
+                    PumpUntil(() => board.Graph!.LockedPaths.Count == 0 &&
+                        board.Graph.Children(liveProject).Any(node => node.Id == entryFile.Id),
+                        "reopening an affected project schedules recovery without another file event");
+                    Click("Entry.cs, File");
+                    Click("Open Entry.cs");
+                    Click("Entry, Type");
+                    typedScene = board.CaptureNavigationState()!.Scene;
+
+                    var localProps = Path.Combine(workspace.FullName, "App", "Directory.Build.props");
+                    const string defaults = "<Project><PropertyGroup><EnableDefaultCompileItems>{0}</EnableDefaultCompileItems></PropertyGroup></Project>";
+                    File.WriteAllText(localProps, string.Format(defaults, "true"));
+                    File.WriteAllText(Path.Combine(workspace.FullName, "Directory.Build.props"), string.Format(defaults, "false"));
+                    var propsSource = Path.Combine(workspace.FullName, "App", "PropsReady.cs");
+                    File.WriteAllText(propsSource, "class PropsReady {}");
+                    PumpUntil(() => board.Graph!.Children(liveProject).Any(node => node.Name == "PropsReady.cs"), "local props take precedence");
+                    using (File.Open(localProps, FileMode.Open, FileAccess.Read, FileShare.None))
+                    using (File.Open(Path.Combine(workspace.FullName, "App", "App.csproj"), FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        File.Delete(propsSource);
+                        PumpUntil(() => board.Graph!.LockedPaths.Contains(localProps) &&
+                            !board.Graph.Children(liveProject).Any(node => node.Name == "PropsReady.cs"),
+                            "locked local props and manifest do not block unrelated deletion");
+                        Require(board.CaptureNavigationState()!.Scene == typedScene, "locked configuration preserves the last known source scope");
+                    }
+                    File.Delete(Path.Combine(workspace.FullName, "Directory.Build.props"));
+                    Click("Return to the previous view");
+                    Click("Live.cs, File");
+                    Click("Open Live.cs");
+                    File.Delete(addedAppSource);
+                    PumpUntil(() => board.Scope == liveProject && !board.Graph!.Children(liveProject).Any(node => node.Name == "Live.cs"),
+                        "deleting the displayed file returns to its project and removes its card");
+                    Require(board.CaptureNavigationState()?.Scene.Selected is null, "live refresh clears a deleted file selection");
+                    Click("Return to the previous view");
+                    PumpUntil(() => board.Graph!.Children(WhiteboardGraph.Root).Any(node => node.Name == "Added"),
+                        "the recreated project appears before opening it");
+                    OpenProject("Added");
+                    File.Delete(addedManifest);
+                    PumpUntil(() => board.Scope == WhiteboardGraph.Root &&
+                        !board.Graph!.Children(WhiteboardGraph.Root).Any(node => node.Name == "Added"),
+                        "deleting the displayed project returns to the workspace and removes its card");
+
+                    tabs.SelectedItem = aliasTab;
+                    var movedProject = Directory.CreateDirectory(Path.Combine(root, "Moved"));
+                    File.WriteAllText(Path.Combine(movedProject.FullName, "Moved.csproj"), "<Project />");
+                    Directory.Move(movedProject.FullName, Path.Combine(workspace.FullName, "Moved"));
+                    PumpUntil(() => board.Graph!.Children(WhiteboardGraph.Root).Any(node => node.Name == "Moved"),
+                        "moving in a populated directory updates the background Whiteboard tab");
+                    Require(tabs.SelectedItem == aliasTab, "a live refresh never activates the Whiteboard tab");
+                    item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
+                    Require(Find("Moved, Project").IsEnabled, "the refreshed project appears when returning to the board");
+
                     var replacedFile = entry.Source!.Path;
                     File.Move(replacedFile, replacedFile + ".old");
                     File.WriteAllText(replacedFile, "class ReplacementFile {} ");

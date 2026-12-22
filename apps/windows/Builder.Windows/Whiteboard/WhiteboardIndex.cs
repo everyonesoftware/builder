@@ -21,11 +21,13 @@ internal static class WhiteboardIndex
     private static readonly Lazy<MetadataReference[]> Framework = new(FrameworkReferences);
     private static readonly CSharpParseOptions ParseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
 
-    private sealed class Project(string path, string key, XElement xml, XElement? defaults)
+    private const string SourceAssembly = "WhiteboardSource";
+
+    private sealed class Project(string path, XElement xml, XElement? defaults)
     {
         internal string Path { get; } = path;
-        internal string Id { get; } = "project:" + key;
-        internal string Assembly { get; } = "WhiteboardProject" + key;
+        // Discovery order changes when a project is created or deleted; scene identity must not.
+        internal string Id { get; } = "project:" + path;
         internal string Name { get; } = System.IO.Path.GetFileNameWithoutExtension(path);
         internal XElement Xml { get; } = xml;
         internal string? Property(string name) => WhiteboardIndex.Property(Xml, name) ?? WhiteboardIndex.Property(defaults, name);
@@ -37,18 +39,37 @@ internal static class WhiteboardIndex
         };
     }
 
-    internal sealed record Overview(WhiteboardGraph Graph, Func<string, CancellationToken, WhiteboardGraph> IndexProject);
+    internal sealed record Overview(WhiteboardGraph Graph, IReadOnlyDictionary<string, XElement> XmlInputs,
+        Func<string, WhiteboardGraph?, CancellationToken, WhiteboardGraph> ReadProject)
+    {
+        internal WhiteboardGraph IndexProject(string id, CancellationToken token, WhiteboardGraph? previous = null) => ReadProject(id, previous, token);
+    }
 
-    internal static Overview ScanProjects(WhiteboardWorkspace workspace, CancellationToken token) => new ScanSession(workspace, token).ReadProjects();
+    internal static Overview ScanProjects(WhiteboardWorkspace workspace, CancellationToken token, Overview? previous = null) =>
+        new ScanSession(workspace, token).ReadProjects(previous?.XmlInputs);
+
+    internal static bool AffectsMap(string relativePath, bool structural)
+    {
+        var parts = relativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        // A structural event can represent a whole subtree, even when the path is now gone.
+        return (IsMapInput(parts[^1]) || (structural && !IgnoreDirectory(parts[^1]))) &&
+            !parts.Take(parts.Length - 1).Any(IgnoreDirectory);
+    }
+
+    private static bool IgnoreDirectory(string name) => IgnoredDirectories.Contains(name) || name.StartsWith('.');
+    private static bool IsMapInput(string name) => Extension(name, ".cs") || Extension(name, ".csproj") || name == "Directory.Build.props";
 
     private sealed class ScanSession(WhiteboardWorkspace workspace, CancellationToken token)
     {
         private readonly string root = workspace.Root;
         private readonly Dictionary<string, MapNode> nodes = new(StringComparer.Ordinal);
         private readonly Dictionary<MapEdge, int> edges = [];
+        private readonly HashSet<string> lockedPaths = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, XElement> xmlInputs = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (string Text, long Bytes)> sourceInputs = new(StringComparer.Ordinal);
         private bool partial;
 
-        internal Overview ReadProjects()
+        internal Overview ReadProjects(IReadOnlyDictionary<string, XElement>? previous)
         {
             using (workspace.Pin(root)) { }
             Add(new(WhiteboardGraph.Root, null, Path.GetFileName(root) is { Length: > 0 } name ? name : root,
@@ -60,16 +81,16 @@ internal static class WhiteboardIndex
             foreach (var path in manifests.Take(MaxProjects))
             {
                 token.ThrowIfCancellationRequested();
-                if (ReadXml(path) is not { } xml || xml.Name.LocalName != "Project") continue;
+                if (ReadXml(path, previous) is not { } xml || xml.Name.LocalName != "Project") continue;
                 var directory = Path.GetDirectoryName(path)!;
                 XElement? defaults = null;
                 for (var parent = directory; Within(root, parent); parent = Path.GetDirectoryName(parent)!)
                 {
                     var candidate = Path.Combine(parent, "Directory.Build.props");
-                    if (!props.TryGetValue(candidate, out defaults)) props[candidate] = defaults = discovered.Contains(candidate) ? ReadXml(candidate) : null;
+                    if (!props.TryGetValue(candidate, out defaults)) props[candidate] = defaults = discovered.Contains(candidate) ? ReadXml(candidate, previous) : null;
                     if (defaults is not null || parent == root) break;
                 }
-                var project = new Project(path, projects.Count.ToString(System.Globalization.CultureInfo.InvariantCulture), xml, defaults);
+                var project = new Project(path, xml, defaults);
                 projects.Add(path, project);
                 AddProject(project);
             }
@@ -81,18 +102,19 @@ internal static class WhiteboardIndex
             // A discovered manifest is a source ownership boundary even when it cannot produce a card.
             var projectDirectories = manifests.Select(p => Path.GetDirectoryName(p)!).ToHashSet(StringComparer.Ordinal);
             var sourcePaths = paths.Where(p => Extension(p, ".cs")).ToArray();
-            return new(graph, (id, cancellation) => new ScanSession(graph.Workspace.Fork(), cancellation)
-                .ReadSources(graph, sourcePaths, byId[id], projectDirectories));
+            return new(graph, xmlInputs, (id, prior, cancellation) => new ScanSession(graph.Workspace.Fork(), cancellation)
+                .ReadSources(graph, sourcePaths, byId[id], projectDirectories, prior));
         }
 
-        private WhiteboardGraph ReadSources(WhiteboardGraph overview, string[] paths, Project project, HashSet<string> projectDirectories)
+        private WhiteboardGraph ReadSources(WhiteboardGraph overview, string[] paths, Project project, HashSet<string> projectDirectories, WhiteboardGraph? previous)
         {
             token.ThrowIfCancellationRequested();
             using (workspace.Pin(root)) { }
             foreach (var node in overview.Nodes.Values) Add(node);
             foreach (var edge in overview.Edges) edges.Add(edge with { Count = 1 }, edge.Count);
             partial = overview.Notice is not null;
-            var trees = AddSources(paths, project, projectDirectories);
+            lockedPaths.UnionWith(overview.LockedPaths);
+            var trees = AddSources(paths, project, projectDirectories, previous);
             if (trees.Count != 0)
             {
                 var compilation = Compile(project, trees);
@@ -109,7 +131,8 @@ internal static class WhiteboardIndex
             return new(new Dictionary<string, MapNode>(nodes, StringComparer.Ordinal), edges.Select(pair => pair.Key with { Count = pair.Value }).OrderBy(e => e.From, StringComparer.Ordinal).ThenBy(e => e.To, StringComparer.Ordinal)
                 .ThenBy(e => e.Verb, StringComparer.Ordinal).ToArray(), projectCount == 0
                     ? "No C# project files found in this folder."
-                    : partial ? "Partial map: some files, references, or scan limits prevented complete coverage." : null, workspace);
+                    : partial ? "Partial map: some files, references, or scan limits prevented complete coverage." : null, workspace)
+                { LockedPaths = lockedPaths, SourceInputs = sourceInputs };
         }
 
         private readonly HashSet<string> discovered = new(StringComparer.Ordinal);
@@ -135,14 +158,14 @@ internal static class WhiteboardIndex
                         if (++seen > MaxEntries) { partial = true; return Ordered(); }
                         if (entry is DirectoryInfo)
                         {
-                            if (!IgnoredDirectories.Contains(entry.Name) && !entry.Name.StartsWith('.') &&
+                            if (!IgnoreDirectory(entry.Name) &&
                                 MsBuildLocalFile.DirectoryIdentity(entry.FullName) is { } child)
                             {
                                 workspace.Directories.Add(entry.FullName, child);
                                 pending.Push(entry.FullName);
                             }
                         }
-                        else if (Extension(entry.Name, ".cs") || Extension(entry.Name, ".csproj") || entry.Name == "Directory.Build.props")
+                        else if (IsMapInput(entry.Name))
                             discovered.Add(entry.FullName);
                     }
                 }
@@ -152,16 +175,22 @@ internal static class WhiteboardIndex
             string[] Ordered() => discovered.Order(StringComparer.Ordinal).ToArray();
         }
 
-        private XElement? ReadXml(string path)
+        private XElement? ReadXml(string path, IReadOnlyDictionary<string, XElement>? previous)
         {
             try
             {
                 using var file = workspace.OpenForScan(path);
                 if (file.Length > MaxFileBytes) { partial = true; return null; }
                 using var reader = XmlReader.Create(file, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = MaxFileBytes });
-                return XElement.Load(reader);
+                return xmlInputs[path] = XElement.Load(reader);
             }
-            catch (Exception error) when (error is IOException or XmlException or UnauthorizedAccessException) { partial = true; return null; }
+            catch (Exception error) when (error is IOException or XmlException or UnauthorizedAccessException)
+            {
+                NoteReadFailure(path, error);
+                if (error is MsBuildLocalFile.SharingViolationException && previous?.TryGetValue(path, out var saved) == true)
+                    return xmlInputs[path] = saved;
+                return null;
+            }
         }
 
         private void AddProject(Project project)
@@ -199,7 +228,7 @@ internal static class WhiteboardIndex
             }
         }
 
-        private List<SyntaxTree> AddSources(string[] paths, Project project, HashSet<string> projectDirectories)
+        private List<SyntaxTree> AddSources(string[] paths, Project project, HashSet<string> projectDirectories, WhiteboardGraph? previous)
         {
             var trees = new List<SyntaxTree>();
             var count = 0;
@@ -223,16 +252,36 @@ internal static class WhiteboardIndex
                 {
                     using var stream = workspace.OpenForScan(path);
                     if (stream.Length > MaxFileBytes || bytes + stream.Length > MaxSourceBytes) { partial = true; continue; }
-                    bytes += stream.Length;
-                    count++;
+                    var length = stream.Length;
                     var source = TextDocument.Read(stream, token).Text;
-                    trees.Add(CSharpSyntaxTree.ParseText(source, ParseOptions, path, cancellationToken: token));
-                    Add(new(FileId(project, path), project.Id, Path.GetFileName(path), MapKind.File,
-                        Path.GetRelativePath(projectDirectory, path), new(path)));
+                    AddText(path, source, length);
                 }
-                catch (Exception error) when (MainWindow.IsFileError(error)) { partial = true; }
+                catch (Exception error) when (MainWindow.IsFileError(error))
+                {
+                    NoteReadFailure(path, error);
+                    // Cached bytes are for the map only; no verified file identity was added for this path.
+                    if (error is MsBuildLocalFile.SharingViolationException && previous?.SourceInputs.TryGetValue(path, out var saved) == true &&
+                        bytes + saved.Bytes <= MaxSourceBytes)
+                        AddText(path, saved.Text, saved.Bytes);
+                }
             }
             return trees;
+
+            void AddText(string path, string text, long length)
+            {
+                bytes += length;
+                count++;
+                sourceInputs[path] = (text, length);
+                trees.Add(CSharpSyntaxTree.ParseText(text, ParseOptions, path, cancellationToken: token));
+                Add(new(FileId(project, path), project.Id, Path.GetFileName(path), MapKind.File,
+                    Path.GetRelativePath(projectDirectory, path), new(path)));
+            }
+        }
+
+        private void NoteReadFailure(string path, Exception error)
+        {
+            if (error is MsBuildLocalFile.SharingViolationException) lockedPaths.Add(path);
+            partial = true;
         }
 
         private CSharpCompilation Compile(Project project, IEnumerable<SyntaxTree> trees)
@@ -241,7 +290,7 @@ internal static class WhiteboardIndex
             if (project.Property("ImplicitUsings") is { } implicitUsings &&
                 (implicitUsings.Equals("enable", StringComparison.OrdinalIgnoreCase) || implicitUsings.Equals("true", StringComparison.OrdinalIgnoreCase)))
                 trees = trees.Append(CSharpSyntaxTree.ParseText("global using System; global using System.Collections.Generic; global using System.IO; global using System.Linq; global using System.Net.Http; global using System.Threading; global using System.Threading.Tasks;", ParseOptions, cancellationToken: token));
-            return CSharpCompilation.Create(project.Assembly, trees, Framework.Value,
+            return CSharpCompilation.Create(SourceAssembly, trees, Framework.Value,
                 new CSharpCompilationOptions(project.Executable ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary));
         }
 
@@ -316,7 +365,7 @@ internal static class WhiteboardIndex
                             IPropertySymbol or IFieldSymbol or IEventSymbol => referenced.ContainingType,
                             _ => null,
                         };
-                        if (target?.ContainingAssembly?.Name != project.Assembly) continue;
+                        if (target?.ContainingAssembly?.Name != SourceAssembly) continue;
                         var owner = semantic.GetEnclosingSymbol(syntax.SpanStart, token);
                         var containing = owner as INamedTypeSymbol ?? owner?.ContainingType;
                         var declaration = syntax.FirstAncestorOrSelf<MemberDeclarationSyntax>(n => n is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax);
@@ -412,8 +461,8 @@ internal static class WhiteboardIndex
         var id = SymbolId(type);
         // A partial type has one card per declaring file. A bare reference prefers the
         // local declaration; outside those files, use Roslyn's first declaration.
-        var primary = type.Locations.FirstOrDefault(l => l.IsInSource)?.SourceTree;
-        return primary != tree && type.Locations.Any(l => l.SourceTree == tree) ? id + ":part:" + tree.FilePath : id;
+        var declaration = type.Locations.Any(l => l.SourceTree == tree) ? tree : type.Locations.FirstOrDefault(l => l.IsInSource)?.SourceTree;
+        return declaration is null ? id : id + ":part:" + declaration.FilePath;
     }
 
     private static string MethodId(IMethodSymbol method) => SymbolId(method) + (method.PartialDefinitionPart is null ? "" : ":implementation");
