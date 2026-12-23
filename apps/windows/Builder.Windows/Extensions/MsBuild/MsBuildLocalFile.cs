@@ -59,6 +59,10 @@ internal static class MsBuildLocalFile
         catch { pinned.Dispose(); throw; }
     }
 
+    internal static IDisposable PinDirectory(string path) =>
+        TryOpenHandle(path, directory: true, out _, ignoreCase: false, pin: true) ??
+        throw new IOException("Cannot protect the directory.");
+
     private sealed class DirectoryPins : IDisposable
     {
         internal List<SafeFileHandle> Handles { get; } = [];

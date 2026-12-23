@@ -22,7 +22,7 @@ using Builder.Windows;
 using Builder.Windows.Extensions;
 using ExtensionApi = Builder.Extensions.Api;
 
-internal static class DocumentViews
+internal static partial class DocumentViews
 {
     internal static void Check(string root, string? languageOnly = null, string? roslynExecutable = null)
     {
@@ -65,6 +65,7 @@ internal static class DocumentViews
                         else if (languageOnly == "--compose") CheckCompose(window, root, settings);
                         else if (languageOnly == "--markdown") CheckMarkdown(window, root, settings);
                         else if (languageOnly == "--json") CheckJson(window, root, settings);
+                        else if (languageOnly == "--powershell") CheckPowerShell(window, root, settings);
                         else CheckWebScript(window, root, settings);
                         return;
                     }
@@ -2658,79 +2659,11 @@ internal static class DocumentViews
 
     private static void CheckPowerShell(MainWindow window, string root, string settings)
     {
-        CheckPowerShellWorker(root);
-        var path = Path.Combine(root, "Hike.PS1");
-        const string source = "function Get-Trail { param($Name); $Name }\r\n$label = @'\r\n🏔 Trail\r\n'@\r\n\tget-trail -Name $label\n$broken = (1 + )\n";
-        File.WriteAllText(path, source);
-        _ = window.OpenStartupPath(path);
-        var tabs = (TabControl)window.FindName("DocumentTabs");
-        WaitFor(window, () => VisibleText(tabs) == source);
-        if (window.FindName("PowerShellExtensionMode") is not ComboBox { SelectedIndex: 1 } toggle ||
-            AutomationProperties.GetName(toggle) != "PowerShell mode")
-            throw new InvalidOperationException("Extensions should expose an accessible PowerShell toggle.");
-        var file = (TabItem)tabs.SelectedItem;
-        var viewport = ((FileDocumentView)file.Content).Viewport;
-        TextElement.SetForeground(viewport, Brushes.Black);
-        bool Diagnostic() => Enumerable.Range(45, 380).Any(x => viewport.WarningAt(new Point(x, 5 * 22 + 12)) is not null);
-        WaitFor(window, () => Diagnostic() && (SystemParameters.HighContrast || PaintsColor(viewport)));
-        if (!SystemParameters.HighContrast && !PaintsWarning(viewport, 5, error: true))
-            throw new InvalidOperationException("The PowerShell diagnostic must paint at the broken expression.");
-        var go = (MenuItem)window.FindName("GoToPowerShellDefinitionItem");
-        var origin = source.IndexOf("get-trail", StringComparison.Ordinal);
-        viewport.PlaceCaret(origin);
-        viewport.HandleEditingKey(Key.Right, ModifierKeys.Shift);
-        go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
-        if (viewport.CaretOffset != source.IndexOf("Get-Trail", StringComparison.Ordinal))
-            throw new InvalidOperationException("Go to Definition must jump to the same-file declaration irrespective of case.");
-        var definition = viewport.CaretOffset;
-        bool PressAlt(Key direction) => PressAltArrow(viewport, direction);
-        if (PressAltArrow(viewport, Key.Left, shift: true) || viewport.CaretOffset != definition)
-            throw new InvalidOperationException("Alt+Shift+Left must not trigger navigation history.");
-        if (!PressAlt(Key.Left) || viewport.CaretOffset != origin + 1)
-            throw new InvalidOperationException("Alt+Left must restore the call site.");
-        if (!PressAlt(Key.Right) || viewport.CaretOffset != definition)
-            throw new InvalidOperationException("Alt+Right must restore the definition.");
-        if (!PressMouseBack(viewport) || viewport.CaretOffset != origin + 1)
-            throw new InvalidOperationException("Mouse Back must restore the same-file definition's origin.");
-        if (!PressMouseButton(viewport, MouseButton.XButton2) || viewport.CaretOffset != definition ||
-            !PressAlt(Key.Left) || viewport.CaretOffset != origin + 1)
-            throw new InvalidOperationException("Mouse Forward and keyboard Back must traverse the same history.");
-        viewport.HandleEditingKey(Key.Left, ModifierKeys.None);
-        if (viewport.CaretOffset != origin || PressMouseBack(viewport))
-            throw new InvalidOperationException("Back must restore the selection and not add another jump to history.");
-        go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
-        if (PressAlt(Key.Right) || viewport.CaretOffset != definition || !PressMouseBack(viewport))
-            throw new InvalidOperationException("A new definition jump must clear Forward history.");
-        var insertion = source.IndexOf("+ )", StringComparison.Ordinal) + 2;
-        try
-        {
-            viewport.PlaceCaret(insertion);
-            viewport.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
-                new TextComposition(InputManager.Current, viewport, "2")) { RoutedEvent = TextCompositionManager.TextInputEvent });
-            viewport.PlaceCaret(source.IndexOf("get-trail", StringComparison.Ordinal));
-            go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
-            if (viewport.CaretOffset != source.IndexOf("get-trail", StringComparison.Ordinal) || Diagnostic())
-                throw new InvalidOperationException("Editing must immediately invalidate stale definition and diagnostic ranges.");
-            WaitFor(window, () => ((FileDocumentView)file.Content).PowerShellDefinitions is { Length: 1 });
-            if (Diagnostic()) throw new InvalidOperationException("Fixing the expression must clear the diagnostic after reparse.");
-        }
-        finally { viewport.HandleEditingKey(Key.Z, ModifierKeys.Control); }
-        WaitFor(window, () => VisibleText(tabs) == source && Diagnostic());
-        toggle.SelectedIndex = 0;
-        var second = new MainWindow(settings);
-        try
-        {
-            if (second.FindName("PowerShellExtensionMode") is not ComboBox { SelectedIndex: 0 })
-                throw new InvalidOperationException("The disabled PowerShell setting must persist.");
-        }
-        finally { second.Close(); }
-        WaitFor(window, () => VisibleText(tabs) == source);
-        if (Diagnostic() || PaintsColor(viewport))
-            throw new InvalidOperationException("Disabling PowerShell must clear annotations without closing the source.");
-        toggle.SelectedIndex = 1;
-        WaitFor(window, Diagnostic);
-        CloseTab(window, file);
-        Console.WriteLine("PASS PowerShell colors, inline syntax errors, same-file definition and persistent toggle");
+        if (window.FindName("PowerShellToolsButton") is not Button)
+            throw new InvalidOperationException("PowerShell must offer explicit setup from the Extensions row.");
+        CheckPowerShellSetupReview(window, root, settings);
+        CheckPowerShellPlainText(window, root);
+        if (Environment.GetEnvironmentVariable("BUILDER_TEST_PSES_INSTALL") == "1") CheckLivePowerShell(root);
     }
 
     private static void CheckGo(MainWindow window, string root, string settings, bool nativeDialog = false)
@@ -3210,34 +3143,6 @@ internal static class DocumentViews
     }
 
     private sealed record TestExtensionDocument(string FilePath, string Text) : ExtensionApi.IExtensionDocument;
-
-    private static void CheckPowerShellWorker(string root)
-    {
-        var marker = Path.Combine(root, "powershell-ran.txt");
-        var module = Path.Combine(root, "fixture-module.psm1");
-        File.WriteAllText(module, $"Set-Content -LiteralPath '{Escape(marker)}' -Value ran");
-        var source = $"using module '{Escape(module)}'\r\n# 🏔\rfunction Get-Trail {{ param($Name); $Name }}\n\tget-trail -Name @opts\n";
-        var result = Analyze(source);
-        var call = source.IndexOf("get-trail", StringComparison.Ordinal);
-        if (File.Exists(marker) || result.Diagnostics.Length != 0 || result.Definitions is not [var definition] ||
-            definition != new PowerShellDefinition(call, 9, source.IndexOf("Get-Trail", StringComparison.Ordinal)) ||
-            !result.Highlights.Any(span => source.AsSpan(span.Start, span.Length).SequenceEqual("@opts")) ||
-            !result.Highlights.Any(span => source.AsSpan(span.Start, span.Length).SequenceEqual("-Name")))
-            throw new InvalidOperationException("PowerShell must preserve UTF-16 spans and never import the source's module.");
-        if (Analyze("function Outer { function Inner {} }; Inner\n").Definitions.Length != 0 ||
-            Analyze("function Get-Trail {}; function get-trail {}; Get-Trail\n").Definitions.Length != 0 ||
-            Analyze("function Get-Trail {}; function SCRIPT:get-trail {}; Get-Trail\n").Definitions.Length != 0 ||
-            Analyze("# comment only\n").Diagnostics.Length != 0 ||
-            Analyze("@{ RootModule = 'Trail.psm1'; ModuleVersion = '1.0' }\n").Diagnostics.Length != 0)
-            throw new InvalidOperationException("PowerShell must avoid ambiguous definition jumps and valid source diagnostics.");
-        if (!PowerShellAnalysis.Supports("Trail.PSM1") || !PowerShellAnalysis.Supports("Trail.psd1") || PowerShellAnalysis.Supports("Trail.txt"))
-            throw new InvalidOperationException("PowerShell must recognize script, module, and manifest filenames only.");
-        Console.WriteLine("PASS isolated PowerShell syntax worker: no module execution, UTF-16 spans, and conservative definitions");
-
-        static string Escape(string value) => value.Replace("'", "''", StringComparison.Ordinal);
-        static PowerShellAnalysis Analyze(string input) => PowerShellWorker.AnalyzeAsync(input, default).GetAwaiter().GetResult()
-            ?? throw new InvalidOperationException("The PowerShell syntax worker returned no result.");
-    }
 
     private static void CheckCSharp(MainWindow window, string root, string settings)
     {

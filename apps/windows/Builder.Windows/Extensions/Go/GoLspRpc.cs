@@ -27,6 +27,7 @@ internal sealed class GoLspRpc
         Completion = Task.Run(PumpAsync);
     }
 
+    internal int ProcessId => process.Id;
     internal bool IsStopped => stopped.IsCancellationRequested;
     internal Task Completion { get; }
 
@@ -46,7 +47,7 @@ internal sealed class GoLspRpc
         cancellation.ThrowIfCancellationRequested();
         var id = Interlocked.Increment(ref lastId);
         var response = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!pending.TryAdd(id, response)) throw new IOException("Go language server request ID conflict.");
+        if (!pending.TryAdd(id, response)) throw new IOException("language server request ID conflict.");
         try { await SendAsync(new { jsonrpc = "2.0", id, method, @params = parameters }).ConfigureAwait(false); }
         catch { pending.TryRemove(id, out _); throw; }
         return AwaitResponseAsync();
@@ -82,7 +83,7 @@ internal sealed class GoLspRpc
         catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
         {
             Stop();
-            throw new IOException("The Go language server connection is unavailable.");
+            throw new IOException("The language server connection is unavailable.");
         }
     }
 
@@ -121,6 +122,8 @@ internal sealed class GoLspRpc
             // Killing the job closes all write ends. Drain stderr without retaining potentially private logs.
             try { await stderr.ConfigureAwait(false); }
             catch (Exception ex) when (ex is IOException or OperationCanceledException) { }
+            // Closing the job and pipes doesn't wait for Windows to finish releasing loaded DLLs.
+            process.WaitForExitAfterStop();
             process.Dispose();
         }
     }

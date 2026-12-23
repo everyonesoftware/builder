@@ -75,6 +75,10 @@ internal sealed class ExtensionProcess : IDisposable
     internal Stream? Error => stderr;
     internal int Id { get; }
     internal void Stop() => job.Dispose();
+    internal void WaitForExitAfterStop() => _ = WaitForSingleObject(worker, 5000);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
 
     public void Dispose()
     {

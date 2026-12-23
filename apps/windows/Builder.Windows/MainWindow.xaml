@@ -682,12 +682,25 @@
                                                     <TextBlock Text="Built in" FontSize="11"/>
                                                 </Border>
                                             </WrapPanel>
-                                            <TextBlock Text="Syntax diagnostics and same-file navigation without running scripts." TextTrimming="CharacterEllipsis" ToolTip="Syntax diagnostics and same-file navigation without running scripts."
+                                            <TextBlock Text="Microsoft PowerShell Editor Services for diagnostics, semantic colors, and definition navigation." TextTrimming="CharacterEllipsis" ToolTip="Microsoft PowerShell Editor Services for diagnostics, semantic colors, and definition navigation."
                                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </DockPanel>
                                     <ComboBox Grid.Column="1" x:Name="PowerShellExtensionMode" AutomationProperties.Name="PowerShell mode"
                                           MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                    <Button x:Name="PowerShellToolsButton" Grid.Column="2" Style="{StaticResource ExtensionModeAction}"
+                                            ToolTip="More PowerShell actions" AutomationProperties.Name="More PowerShell actions" Click="OpenPowerShellTools">
+                                        <Grid Width="18" Height="18" IsHitTestVisible="False">
+                                            <Path Data="M4,9 L4.1,9 M9,9 L9.1,9 M14,9 L14.1,9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        </Grid>
+                                        <Button.ContextMenu>
+                                            <ContextMenu Placement="Bottom">
+                                                <MenuItem Header="Set up PowerShell…" Click="ShowPowerShellSetup"/>
+                                                <MenuItem Header="Enable or retry PowerShell" Click="AuthorizeOrRetryPowerShell"/>
+                                            </ContextMenu>
+                                        </Button.ContextMenu>
+                                    </Button>
                                 </Grid>
                             </Border>
                             <Border x:Name="ComposeExtensionRow" Style="{StaticResource ExtensionModeRow}">

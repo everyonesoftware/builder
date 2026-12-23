@@ -11,6 +11,8 @@
         <DockPanel DockPanel.Dock="Bottom" Margin="14,3,10,2">
             <Button x:Name="GoFileSetup" DockPanel.Dock="Right" Visibility="Collapsed" Padding="7,2"
                     Click="RequestGoSetup" AutomationProperties.Name="Set up Go for this file"/>
+            <Button x:Name="PowerShellFileAction" DockPanel.Dock="Right" Visibility="Collapsed" Padding="7,2"
+                    Click="RequestPowerShellAction" AutomationProperties.AutomationId="PowerShellFileAction"/>
             <TextBlock x:Name="FileStatus" VerticalAlignment="Center" Opacity="0.72"/>
         </DockPanel>
         <DockPanel DockPanel.Dock="Bottom" x:Name="EditErrorPanel" Visibility="Collapsed" Margin="14,4,10,2">

@@ -12,8 +12,6 @@ internal static class Program
     {
         if (args is [JsonExtensionClient.WorkerArgument])
             return JsonLanguageServer.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
-        if (args is [PowerShellWorker.Argument])
-            return PowerShellWorker.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
         if (args is [WebScriptWorker.Argument])
             return WebScriptWorker.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
 

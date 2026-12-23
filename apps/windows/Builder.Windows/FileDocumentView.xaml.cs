@@ -26,6 +26,16 @@ public partial class FileDocumentView : UserControl
     internal TextDocument? Document { get; private set; }
     internal TextDocument? SavedDocument { get; set; }
     internal Task<bool>? PendingSave { get; set; }
+    internal event Action? PowerShellActionRequested;
+    private void RequestPowerShellAction(object sender, RoutedEventArgs e) => PowerShellActionRequested?.Invoke();
+
+    internal void SetPowerShellAction(string? caption)
+    {
+        PowerShellFileAction.Content = caption;
+        AutomationProperties.SetName(PowerShellFileAction, caption ?? "");
+        PowerShellFileAction.Visibility = caption is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     internal event Action? GoSetupRequested;
     private void RequestGoSetup(object sender, RoutedEventArgs e) => GoSetupRequested?.Invoke();
 
@@ -40,7 +50,6 @@ public partial class FileDocumentView : UserControl
     internal int? DefinitionLine { get; set; }
     internal int? CSharpDefinitionColumn { get; set; }
     internal int CSharpOffset { get => Viewport.CaretOffset; set => Viewport.PlaceCaret(value); }
-    internal PowerShellDefinition[]? PowerShellDefinitions { get; private set; }
     internal bool DefinitionOnly { get; set; }
     private MsBuildInlay[] msBuildInlays = [];
     internal bool HasMsBuildInlays => msBuildInlays.Length != 0;
@@ -89,15 +98,6 @@ public partial class FileDocumentView : UserControl
         LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    internal void ShowPowerShell(PowerShellAnalysis? analysis, string? status = null)
-    {
-        PowerShellDefinitions = analysis?.Definitions;
-        Viewport.ShowHighlights(analysis?.Highlights ?? []);
-        Viewport.ShowWarnings(analysis?.Diagnostics ?? []);
-        LanguageStatus.Text = status ?? "";
-        LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
-    }
-
     internal void ShowSyntax(SyntaxAnalysis? analysis, string? status = null)
     {
         Viewport.ShowHighlights(analysis?.Highlights ?? []);
@@ -107,7 +107,7 @@ public partial class FileDocumentView : UserControl
         LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    internal void ShowSourceAnalysis(ExtensionApi.SourceAnalysis? analysis, string? status = null)
+    internal void ShowSourceAnalysis(ExtensionApi.SourceAnalysis? analysis, string? status = null, bool usePowerShellPalette = false)
     {
         var document = Document;
         var sourceLength = document?.Text.Length ?? 0;
@@ -115,6 +115,10 @@ public partial class FileDocumentView : UserControl
         Viewport.ShowHighlights(analysis is null ? [] : [.. Normalize(analysis.Highlights, span => (span.Start, span.Length)).Select(span =>
             new HighlightSpan(span.Start, span.Length, span.Kind switch
             {
+                // Preserve PowerShell's existing colors while sharing the annotation renderer.
+                ExtensionApi.SourceHighlightKind.Keyword when usePowerShellPalette => 0,
+                ExtensionApi.SourceHighlightKind.Comment when usePowerShellPalette => 2,
+                ExtensionApi.SourceHighlightKind.PlainValue when usePowerShellPalette => 3,
                 ExtensionApi.SourceHighlightKind.Key or ExtensionApi.SourceHighlightKind.Heading or ExtensionApi.SourceHighlightKind.Link => 0,
                 ExtensionApi.SourceHighlightKind.QuotedValue or ExtensionApi.SourceHighlightKind.Emphasis => 1,
                 ExtensionApi.SourceHighlightKind.PlainValue or ExtensionApi.SourceHighlightKind.Code => 2,
@@ -206,7 +210,6 @@ public partial class FileDocumentView : UserControl
 
     internal void ShowEditedDocument(TextDocument document, int start, int removed, int inserted)
     {
-        PowerShellDefinitions = null;
         Document = document;
         msBuildInlays = [];
         LanguageFailed = false;

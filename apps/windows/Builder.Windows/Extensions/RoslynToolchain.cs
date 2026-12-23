@@ -139,7 +139,7 @@ internal static class RoslynToolchain
         }
     }
 
-    private static async Task<FileStream> LockPublicationAsync(string path, CancellationToken token)
+    internal static async Task<FileStream> LockPublicationAsync(string path, CancellationToken token)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -152,7 +152,7 @@ internal static class RoslynToolchain
         }
     }
 
-    private static async Task DownloadAsync(Stream source, Stream target, long length, CancellationToken token)
+    internal static async Task DownloadAsync(Stream source, Stream target, long length, CancellationToken token)
     {
         var buffer = ArrayPool<byte>.Shared.Rent(81920);
         try

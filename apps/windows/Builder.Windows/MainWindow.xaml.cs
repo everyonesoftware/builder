@@ -47,7 +47,7 @@ public partial class MainWindow : Window
         PreviewKeyDown += NavigateOnKeyDown;
         OpenFileItem.CommandTarget = OpenFolderItem.CommandTarget = this;
         InitializeMarkdown();
-        InitializePowerShell();
+        InitializePowerShell(settingsDirectory);
         InitializeGo(settingsDirectory);
         InitializeCSharpSetup(settingsDirectory);
         InitializeCSharpServer();
@@ -180,6 +180,7 @@ public partial class MainWindow : Window
         {
             fileTabs.Remove(path);
             CloseGoFile(path);
+            ClosePowerShellFile(path);
             if (IsGo(path)) UpdateWorkspaceGoIdle();
             CloseCSharpFile(path);
             if (IsCSharp(path)) UpdateCSharpIdle();
@@ -488,6 +489,7 @@ public partial class MainWindow : Window
         CloseWorkspaceExtensionPopup();
         workspaceGoApprovalMonitor.Stop();
         StopGo();
+        StopPowerShellServers(resetConsent: true);
         foreach (var tab in pendingEditAnalysis.Keys.ToArray()) CancelEditAnalysis(tab);
         ReleaseCSharpProject();
         workspaceFolder?.Dispose();

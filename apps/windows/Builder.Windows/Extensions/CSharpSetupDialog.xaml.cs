@@ -16,6 +16,10 @@ internal partial class CSharpSetupDialog : Window
     private readonly Action? beforeReinstall;
     private CancellationTokenSource? cancellation;
     private bool closeRequested;
+    private readonly bool powershell;
+    private string Tool => powershell ? "PowerShell Editor Services" : "Roslyn";
+    private string Source => powershell ? "GitHub" : "NuGet.org";
+    private bool Supported => powershell ? PowerShellToolchain.IsSupported : RoslynToolchain.IsSupported;
     private string? installed;
 
     internal CSharpSetupDialog(string settingsDirectory, Action<string> toolsReady, Action beforeReinstall)
@@ -23,33 +27,61 @@ internal partial class CSharpSetupDialog : Window
             token => Task.Run(() => RoslynToolchain.InstallAsync(settingsDirectory, token, reinstall: true), token), beforeReinstall) { }
 
     internal CSharpSetupDialog(string settingsDirectory, Action<string> toolsReady, Func<CancellationToken, Task<string>> install,
-        Func<CancellationToken, Task<string>>? reinstall = null, Action? beforeReinstall = null)
+        Func<CancellationToken, Task<string>>? reinstall = null, Action? beforeReinstall = null, bool powershell = false)
     {
         this.toolsReady = toolsReady;
+        this.powershell = powershell;
         this.install = install;
         this.reinstall = reinstall;
         this.beforeReinstall = beforeReinstall;
         InitializeComponent();
-        Package.Text = $"Microsoft Roslyn Language Server {RoslynToolchain.Version}";
-        Description.Text = "Builder installs Roslyn just for your account, without changing system settings or granting folder access. " +
-            "Roslyn requires the x64 .NET 10 runtime or later.";
-        if (RoslynToolchain.Discover(settingsDirectory) is { } executable)
+        Title = Heading.Text = powershell ? "Set Up PowerShell" : "Set Up C#";
+        System.Windows.Automation.AutomationProperties.SetName(Progress, $"Installing {Tool}");
+        Reinstall.Content = $"Reinstall {Tool}";
+        Package.Text = powershell
+            ? $"PowerShell Editor Services {PowerShellToolchain.ServerVersion} and PowerShell {PowerShellToolchain.RuntimeVersion}"
+            : $"Microsoft Roslyn Language Server {RoslynToolchain.Version}";
+        Description.Text = $"Builder installs {Tool} just for your account, without changing system settings or granting folder access. " +
+            (powershell ? "Install downloads the official archives from GitHub (about 136 MB)." : "Roslyn requires the x64 .NET 10 runtime or later.");
+        if (!powershell && RoslynToolchain.Discover(settingsDirectory) is { } executable)
             ShowInstalled(executable);
-        else if (!RoslynToolchain.IsSupported)
+        else if (powershell && PowerShellToolchain.HasInstallationDirectory(settingsDirectory))
+            Loaded += (_, _) => VerifyExistingPowerShell(settingsDirectory);
+        else if (!Supported)
         {
             Install.Visibility = Visibility.Collapsed;
-            ShowStatus("This Roslyn package requires x64 Windows.");
+            ShowStatus($"This {Tool} package requires x64 Windows.");
         }
         else
         {
-            Description.Text += " Selecting Install downloads the official package from NuGet.org and accepts its MIT license.";
+            if (!powershell) Description.Text += " Selecting Install downloads the official package from NuGet.org and accepts its MIT license.";
             ShowStatus("Not installed");
         }
     }
 
+    private async void VerifyExistingPowerShell(string settingsDirectory)
+    {
+        if (cancellation is not null || installed is not null) return;
+        using var request = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        cancellation = request;
+        SetBusy(true);
+        ShowStatus("Verifying installed PowerShell Editor Services…");
+        string? executable = null;
+        try { executable = (await Task.Run(() => PowerShellToolchain.Discover(settingsDirectory, request.Token)))?.Runtime; }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            cancellation = null;
+            SetBusy(false);
+        }
+        if (closeRequested) { Close(); return; }
+        if (executable is not null) ShowInstalled(executable);
+        else ShowStatus("PowerShell Editor Services could not be verified. Select Install to download a verified copy.");
+    }
+
     private async void InstallClick(object sender, RoutedEventArgs e)
     {
-        if (cancellation is not null || !RoslynToolchain.IsSupported) return;
+        if (cancellation is not null || !Supported) return;
         var repair = ReferenceEquals(sender, Reinstall);
         if (!repair && installed is { } existing)
         {
@@ -62,7 +94,7 @@ internal partial class CSharpSetupDialog : Window
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(request.Token, timeout.Token);
         cancellation = request;
         SetBusy(true);
-        ShowStatus("Downloading, verifying and installing Roslyn…");
+        ShowStatus($"Downloading, verifying and installing {Tool}…");
         string? executable = null;
         try
         {
@@ -72,19 +104,19 @@ internal partial class CSharpSetupDialog : Window
         catch (OperationCanceledException)
         {
             ShowStatus(request.IsCancellationRequested ? "Installation canceled. Try again when ready." :
-                "The download timed out. Check your connection to NuGet.org, then try again.");
+                $"The download timed out. Check your connection to {Source}, then try again.");
         }
         catch (InvalidDataException)
         {
-            ShowStatus("The Roslyn package could not be verified. Nothing was installed. Try again.");
+            ShowStatus($"The {Tool} download could not be verified. No new files were installed. Try again.");
         }
         catch (HttpRequestException)
         {
-            ShowStatus("Couldn’t download Roslyn. Check your connection to NuGet.org, then try again.");
+            ShowStatus($"Couldn’t download {Tool}. Check your connection to {Source}, then try again.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            ShowStatus("Couldn’t install Roslyn. Close other Builder windows using Roslyn and check that Builder’s settings folder is writable and has free space.");
+            ShowStatus($"Couldn’t install {Tool}. Close other Builder windows using it and check that Builder’s settings folder is writable and has free space.");
         }
         finally
         {
@@ -105,9 +137,9 @@ internal partial class CSharpSetupDialog : Window
     private void ShowInstalled(string executable)
     {
         installed = executable;
-        Install.Content = "Use installed Roslyn";
+        Install.Content = $"Use installed {Tool}";
         Reinstall.Visibility = reinstall is null ? Visibility.Collapsed : Visibility.Visible;
-        Description.Text = "Roslyn is installed for your account. Reinstall Roslyn downloads a fresh verified copy from NuGet.org without changing any folder approvals.";
+        Description.Text = $"{Tool} is installed for your account. Reinstall downloads a fresh verified copy from {Source} without changing any folder approvals.";
         Location.Text = executable;
         Location.ToolTip = executable;
         Location.Visibility = Visibility.Visible;
@@ -123,7 +155,7 @@ internal partial class CSharpSetupDialog : Window
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            ShowStatus("Roslyn is installed, but Builder couldn’t save the configuration. Try again.");
+            ShowStatus($"{Tool} is installed, but Builder couldn’t configure it. Try again.");
         }
     }
 

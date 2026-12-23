@@ -1,0 +1,5 @@
+# PowerShell Editor Services tool integrity
+
+Setup requires local NTFS and extracts the two pinned Microsoft archives into a private per-user staging directory. Before publishing, Builder removes ordinary write access to the payload and verifies the Windows permissions, exact entry list, and file hashes. At launch it repeats these checks, rejecting a changed or writable payload. The directory ACLs prevent new entries; file and path handles deny write/delete sharing for verified paths while the worker runs. Setup can replace the tools after those handles are released. The worker writes its session details outside the tool payload.
+
+This protects the verified tool tree against ordinary filesystem writes, not against software with control of the Builder account. The owner can deliberately change the ACLs, and privileged callers can override them. The PowerShell process is not sandboxed; only enable it for files and folders you trust. Without verified tools and approval, Builder opens PowerShell files as plain text, with no fallback parser.

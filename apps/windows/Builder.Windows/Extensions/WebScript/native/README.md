@@ -1,6 +1,6 @@
 # TypeScript and JavaScript syntax parsers (Windows x64)
 
-`Builder.WebScript.Native.dll` bundles the Tree-sitter runtime and the JavaScript (including JSX), TypeScript, and TSX grammars. Builder loads it only in a headless analysis worker. The DLL contains neither Node.js nor a JavaScript engine. Builder ships the two grammar licenses beside it and shares the identical runtime license with the PowerShell parser.
+`Builder.WebScript.Native.dll` bundles the Tree-sitter runtime and the JavaScript (including JSX), TypeScript, and TSX grammars. Builder loads it only in a headless analysis worker. The DLL contains neither Node.js nor a JavaScript engine. Builder ships the two grammar licenses and the Tree-sitter runtime license.
 
 | GitHub source archive | Revision | SHA-256 of `codeload` tarball |
 | --- | --- | --- |

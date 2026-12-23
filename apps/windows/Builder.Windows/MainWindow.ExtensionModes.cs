@@ -27,6 +27,7 @@ public partial class MainWindow
         WorkspaceLanguage.WebScript => "web-script",
         // Legacy C# modes controlled an inert parser, not MSBuild execution.
         WorkspaceLanguage.CSharp => "csharp-roslyn",
+        WorkspaceLanguage.PowerShell => "powershell-editor-services",
         _ => language.ToString().ToLowerInvariant()
     };
 
@@ -100,7 +101,7 @@ public partial class MainWindow
     {
         var oldKey = language == WorkspaceLanguage.WebScript ? "web-script" : language.ToString().ToLowerInvariant();
         var value = saved?.GetValueOrDefault(ExtensionModeKey(language));
-        if (language == WorkspaceLanguage.CSharp && value is null && saved?.GetValueOrDefault(oldKey) == "Disabled")
+        if (language is (WorkspaceLanguage.CSharp or WorkspaceLanguage.PowerShell) && value is null && saved?.GetValueOrDefault(oldKey) == "Disabled")
             value = "Disabled";
         return value switch
         {
@@ -112,12 +113,14 @@ public partial class MainWindow
         };
     }
 
-    private ExtensionMode? DurableCSharpMode()
+    private ExtensionMode? DurableCSharpMode() => DurableExtensionMode(WorkspaceLanguage.CSharp);
+
+    private ExtensionMode? DurableExtensionMode(WorkspaceLanguage language)
     {
         try
         {
             var snapshot = ReadExtensionModesSnapshot();
-            return ReadMode(snapshot is null ? null : JsonSerializer.Deserialize<Dictionary<string, string>>(snapshot), WorkspaceLanguage.CSharp);
+            return ReadMode(snapshot is null ? null : JsonSerializer.Deserialize<Dictionary<string, string>>(snapshot), language);
         }
         catch (Exception error) when (IsFileError(error) || error is JsonException) { return null; }
     }
@@ -209,13 +212,15 @@ public partial class MainWindow
         var expected = extensionModesSnapshot;
         var alwaysGo = ModeFor(WorkspaceLanguage.Go) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.Go] == ExtensionMode.AlwaysEnabled;
         var alwaysCSharp = ModeFor(WorkspaceLanguage.CSharp) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.CSharp] == ExtensionMode.AlwaysEnabled;
-        if (alwaysGo || alwaysCSharp)
+        var alwaysPowerShell = ModeFor(WorkspaceLanguage.PowerShell) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.PowerShell] == ExtensionMode.AlwaysEnabled;
+        if (alwaysGo || alwaysCSharp || alwaysPowerShell)
         {
             SyncExtensionModeControls();
-            var names = alwaysGo && alwaysCSharp ? "Go and C#/.NET" : alwaysGo ? "Go" : "C#/.NET";
+            var names = string.Join(", ", new[] { alwaysGo ? "Go" : null, alwaysCSharp ? "C#/.NET" : null, alwaysPowerShell ? "PowerShell" : null }.OfType<string>());
             var consequences = (alwaysGo ? "Go runs your Go toolchain. Standalone Go files still require separate approval.\n\n" : "") +
-                (alwaysCSharp ? $"{WorkspaceCSharpTrustHint}\n\n" : "");
-            var confirm = alwaysGo ? ConfirmAlwaysEnabledGo : ConfirmAlwaysEnabledCSharp;
+                (alwaysCSharp ? $"{WorkspaceCSharpTrustHint}\n\n" : "") +
+                (alwaysPowerShell ? $"{WorkspacePowerShellTrustHint} Standalone files still require separate approval.\n\n" : "");
+            var confirm = alwaysGo ? ConfirmAlwaysEnabledGo : alwaysCSharp ? ConfirmAlwaysEnabledCSharp : ConfirmAlwaysEnabledPowerShell;
             if (!(confirm?.Invoke() ?? MessageBox.Show(this,
                 $"Always enable {names} for opened folders?\n\n{consequences}Builder will use installed tools in matching folders without asking for folder approval. Choose Always enabled only if you trust the folders you open.",
                 $"Always enable {names}", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)) return false;
@@ -297,6 +302,7 @@ public partial class MainWindow
                     ResetCSharpFolder();
                     RestoreCSharpFolder(useInventory: true);
                 }
+                if (entry.Language == WorkspaceLanguage.PowerShell) StopPowerShellServers(resetConsent: true);
                 RefreshWorkspaceExtensionDocuments(entry);
             }
         }

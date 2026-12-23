@@ -5,17 +5,15 @@ namespace Builder.Windows.Extensions;
 
 internal static class NativeGrammarLibrary
 {
-    internal const string PowerShell = "Builder.PowerShell.Native.dll";
     internal const string WebScript = "Builder.WebScript.Native.dll";
-    private static readonly Lazy<nint> PowerShellModule = new(() => Load(PowerShell));
     private static readonly Lazy<nint> WebScriptModule = new(() => Load(WebScript));
 
     static NativeGrammarLibrary() => NativeLibrary.SetDllImportResolver(typeof(NativeGrammarLibrary).Assembly,
-        (name, _, _) => name switch { PowerShell => PowerShellModule.Value, WebScript => WebScriptModule.Value, _ => 0 });
+        (name, _, _) => name == WebScript ? WebScriptModule.Value : 0);
 
     internal static void EnsureResolver() { }
 
-    // Shared ABI for the Tree-sitter 0.25.10 runtime bundled by both native libraries.
+    // ABI for the Tree-sitter 0.25.10 runtime bundled by WebScript.
     [StructLayout(LayoutKind.Sequential)]
     internal struct Node { private uint c0, c1, c2, c3; private nint id, tree; }
     [StructLayout(LayoutKind.Sequential)]

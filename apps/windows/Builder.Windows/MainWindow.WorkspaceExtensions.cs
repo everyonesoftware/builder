@@ -59,7 +59,7 @@ public partial class MainWindow
             new(WorkspaceLanguage.Markdown, "Markdown", MarkdownIconGeometry, IsMarkdown, AnalyzeMarkdown, view => view.ShowMarkdown(null)),
             new(WorkspaceLanguage.MsBuild, "MSBuild", MsBuildExtensionIcon, MsBuildAnalysis.Supports, AnalyzeMsBuild, view => view.ShowMsBuild(null)),
             new(WorkspaceLanguage.CSharp, "C#/.NET", CSharpExtensionIcon, MatchesCSharpWorkspace, AnalyzeCSharp, ClearCSharp),
-            new(WorkspaceLanguage.PowerShell, "PowerShell", PowerShellExtensionIcon, PowerShellAnalysis.Supports, AnalyzePowerShell, view => view.ShowPowerShell(null)),
+            new(WorkspaceLanguage.PowerShell, "PowerShell", PowerShellExtensionIcon, PowerShellLanguageServer.Supports, AnalyzePowerShell, ClearPowerShellView),
             new(WorkspaceLanguage.WebScript, "TypeScript / JavaScript", WebScriptExtensionIcon, path => WebScriptAnalysis.GrammarFor(path) is not null,
                 AnalyzeStandaloneSyntax, view => view.ShowSyntax(null)),
             new(WorkspaceLanguage.Go, "Go", GoExtensionIcon, IsGo, AnalyzeGo, ClearGoView),
@@ -121,6 +121,8 @@ public partial class MainWindow
         // Keep the previous root for document refresh, but make it ineligible before
         // refreshing Go views; Always enabled must not restart the folder we are leaving.
         appliedWorkspaceExtensionFolder = null;
+        StopPowerShellServers(resetConsent: true);
+        ClearPowerShellDocuments();
         ResetCSharpFolder();
         if (workspaceGoApproval is { } approved)
         {
@@ -155,6 +157,11 @@ public partial class MainWindow
         }
         foreach (var language in workspaceLanguages)
         {
+            if (language.Language == WorkspaceLanguage.PowerShell)
+            {
+                RefreshWorkspaceExtensionDocuments(language);
+                continue;
+            }
             if (root is not null) RefreshWorkspaceExtensionDocuments(language, root);
             if (previous is not null && !string.Equals(previous, root, StringComparison.Ordinal))
                 RefreshWorkspaceExtensionDocuments(language, previous, except: root);
@@ -169,7 +176,14 @@ public partial class MainWindow
 
     private string WorkspaceExtensionApprovalPath(MsBuildLocalFile.Identity id, WorkspaceLanguage language) =>
         FilePath.Combine(workspaceExtensionApprovalDirectory,
-            $"{id.Volume:x16}-{id.High:x16}-{id.Low:x16}.{(language == WorkspaceLanguage.CSharp ? "CSharpRoslyn" : language.ToString())}");
+            $"{id.Volume:x16}-{id.High:x16}-{id.Low:x16}.{ApprovalKind(language)}");
+
+    private static string ApprovalKind(WorkspaceLanguage language) => language switch
+    {
+        WorkspaceLanguage.CSharp => "CSharpRoslyn",
+        WorkspaceLanguage.PowerShell => "PowerShellEditorServices",
+        _ => language.ToString()
+    };
 
     private void LoadWorkspaceExtensionApprovals(string root)
     {
@@ -443,6 +457,8 @@ public partial class MainWindow
             masterAction += $". {WorkspaceGoTrustHint}";
         if (extensions.Any(entry => entry.Language == WorkspaceLanguage.CSharp) && !WorkspaceExtensionApproved(WorkspaceLanguage.CSharp))
             masterAction += $". {WorkspaceCSharpTrustHint}";
+        if (extensions.Any(entry => entry.Language == WorkspaceLanguage.PowerShell) && !WorkspaceExtensionApproved(WorkspaceLanguage.PowerShell))
+            masterAction += $". {WorkspacePowerShellTrustHint}";
         WorkspaceExtensionMaster.ToolTip = masterAction;
         syncingWorkspaceSwitches = true;
         try
@@ -480,6 +496,7 @@ public partial class MainWindow
         {
             WorkspaceLanguage.Go => WorkspaceGoTrustHint,
             WorkspaceLanguage.CSharp => WorkspaceCSharpTrustHint,
+            WorkspaceLanguage.PowerShell => WorkspacePowerShellTrustHint,
             _ => null
         };
         if (trust is not null)
@@ -526,7 +543,7 @@ public partial class MainWindow
         var changes = extensions.Where(entry => states.GetValueOrDefault(entry.Language) != enabled).ToArray();
         // The switch grants approval for this folder only. Go requires a verified directory identity.
         if (enabled && (identity is { } idToVerify ? MsBuildLocalFile.DirectoryIdentity(root) != idToVerify :
-                changes.Any(entry => entry.Language is WorkspaceLanguage.Go or WorkspaceLanguage.CSharp)))
+                changes.Any(entry => entry.Language is WorkspaceLanguage.Go or WorkspaceLanguage.CSharp or WorkspaceLanguage.PowerShell)))
         {
             workspaceExtensionWriteError = "Builder couldn’t verify this folder. Reopen it before enabling extensions.";
             RenderWorkspaceExtensions();
@@ -551,6 +568,16 @@ public partial class MainWindow
                             if (!enabled) csharpGrant = null;
                         }
                     }
+                    else if (extension.Language == WorkspaceLanguage.PowerShell)
+                    {
+                        lock (goLaunchPolicyLock)
+                        {
+                            using var transaction = LockExtensionModeStore();
+                            if (enabled && DurableExtensionMode(WorkspaceLanguage.PowerShell) != ExtensionMode.FolderApproval)
+                                throw new IOException("PowerShell mode changed before approval.");
+                            SaveWorkspaceExtensionApproval(root, id, extension.Language, enabled);
+                        }
+                    }
                     else SaveWorkspaceExtensionApproval(root, id, extension.Language, enabled);
                 }
             }
@@ -572,6 +599,7 @@ public partial class MainWindow
                 ResetCSharpFolder();
                 if (enabled) RestoreCSharpFolder();
             }
+            if (extension.Language == WorkspaceLanguage.PowerShell) StopPowerShellWorkspace(root);
             RefreshWorkspaceExtensionDocuments(extension, root);
         }
         if (failures.Count > 0) workspaceExtensionWriteError = $"Couldn’t save changes for {string.Join(", ", failures)}.";

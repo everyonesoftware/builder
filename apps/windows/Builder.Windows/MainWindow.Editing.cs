@@ -37,6 +37,7 @@ public partial class MainWindow
             : MsBuildAnalysis.Supports(path) ? context => msBuildEnabled && WorkspaceAllows(WorkspaceLanguage.MsBuild, path) ? SmartIndentation.MsBuild(context) : null
             : IsCSharp(path) ? context => CSharpServerFor(path) is not null ? SmartIndentation.CSharp(context) : null
             : null;
+        if (PowerShellLanguageServer.Supports(path)) view.PowerShellActionRequested += () => ActivatePowerShellForFile(tab);
         view.RefreshFileStatus();
     }
 
@@ -54,6 +55,8 @@ public partial class MainWindow
         }
         CancelAnalysis(tab);
         view.ShowEditedDocument(updated, start, length, text.Length);
+        if (PowerShellLanguageServer.Supports(path) && updated.Text.Length > PowerShellLanguageServer.MaxSourceLength) ClosePowerShellFile(path);
+        if (PowerShellLanguageServer.Supports(path)) RefreshPowerShellCommands();
         RefreshDirtyState(tab, view);
         _ = ReanalyzeAfterEditAsync(path, tab, view);
         return true;
@@ -62,7 +65,7 @@ public partial class MainWindow
     private async Task ReanalyzeAfterEditAsync(string path, TabItem tab, FileDocumentView view)
     {
         if (!IsJson(path) && !IsMarkdown(path) && !IsCSharp(path) && !MsBuildAnalysis.Supports(path) &&
-            !PowerShellAnalysis.Supports(path) && !composeExtension.Supports(path) && !IsGo(path) && WebScriptAnalysis.GrammarFor(path) is null) return;
+            !PowerShellLanguageServer.Supports(path) && !composeExtension.Supports(path) && !IsGo(path) && WebScriptAnalysis.GrammarFor(path) is null) return;
         CancelEditAnalysis(tab);
         var request = new CancellationTokenSource();
         pendingEditAnalysis.Add(tab, request);
