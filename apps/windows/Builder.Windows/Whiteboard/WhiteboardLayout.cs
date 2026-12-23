@@ -54,10 +54,14 @@ internal static class WhiteboardLayout
 
     internal static Rect[] PlaceOverview(MapNode[] cards, MapEdge[] edges, int columns, Size size, Vector gaps, Size viewport, double padding)
     {
-        var baseline = Place(cards, edges, columns, size, gaps);
+        // Proximity in the project map is mutual; direction belongs to the arrows.
+        var links = edges.GroupBy(e => WhiteboardOverviewRoutes.Pair(e.From, e.To))
+            .OrderBy(g => g.Key.Item1, StringComparer.Ordinal).ThenBy(g => g.Key.Item2, StringComparer.Ordinal)
+            .Select(g => new MapEdge(g.Key.Item1, g.Key.Item2, "", (int)Math.Min(int.MaxValue, g.Sum(e => (long)e.Count)))).ToArray();
+        var baseline = Place(cards, links, columns, size, gaps, flow: false);
         // Keep the expensive routing comparison off large maps and the resize hot path.
         if (viewport.IsEmpty || !CanOptimizeOverview(cards.Length, edges)) return baseline;
-        var connections = edges.Select(e => (e.From, e.To)).Distinct().ToArray();
+        var connections = WhiteboardOverviewRoutes.Canonical(edges.Select(e => (e.From, e.To)).Distinct().ToArray());
         var directions = connections.ToHashSet();
         var candidates = new List<Rect[]> { baseline };
         if (connections.Length == 0)
@@ -67,33 +71,41 @@ internal static class WhiteboardLayout
         }
         else
         {
-            var reversed = edges.Select(e => new MapEdge(e.To, e.From, e.Verb, e.Count)).ToArray();
             foreach (var gap in new[] { new Vector(42, 40), new Vector(30, 54), new Vector(54, 30) })
-            foreach (var down in new[] { false, true })
-            foreach (var fromSinks in new[] { false, true })
+            foreach (var width in Enumerable.Range(2, Math.Min(cards.Length, 5) - 1))
             {
-                var boxes = Place(cards, fromSinks ? reversed : edges, columns,
-                    down ? new(size.Height, size.Width) : size, down ? new(gap.Y, gap.X) : gap);
-                var right = boxes.Max(b => b.Right);
-                for (var i = 0; i < boxes.Length; i++)
+                candidates.Add(Place(cards, links, width, size, gap, flow: false));
+                if (connections.Length <= 14)
+                    candidates.Add(Place(cards, links, width, new(size.Height, size.Width), new(gap.Y, gap.X), flow: false)
+                        .Select(box => new Rect(new Point(box.Y, box.X), size)).ToArray());
+            }
+            if (connections.Length <= 14)
+            {
+                // Different starting orders let the force solver escape a crowded local arrangement.
+                for (var shift = 1; shift < cards.Length; shift++)
+                foreach (var width in Enumerable.Range(2, Math.Min(cards.Length, 4) - 1))
                 {
-                    var box = boxes[i];
-                    var x = fromSinks ? right - box.Right : box.X;
-                    boxes[i] = new(down ? new(box.Y, x) : new(x, box.Y), size);
+                    var order = cards.Skip(shift).Concat(cards.Take(shift)).ToArray();
+                    var placed = Place(order, links, width, size, new(48, 50), flow: false);
+                    candidates.Add(placed.Skip(cards.Length - shift).Concat(placed.Take(cards.Length - shift)).ToArray());
                 }
-                candidates.Add(boxes);
             }
         }
 
         // Card bounds are an upper bound on fit: routing can only expand the footprint.
         var bestCardFit = candidates.Max(boxes => Fit(boxes.Aggregate(Rect.Union)));
+        var fitMargin = connections.Length is > 0 and <= 14 ? .68 : .95;
         var promising = candidates.Skip(1).Select(boxes => (Boxes: boxes, Fit: Fit(boxes.Aggregate(Rect.Union))))
-            .Where(candidate => candidate.Fit >= bestCardFit * .95).OrderByDescending(candidate => candidate.Fit);
-        var ranked = promising.Take(connections.Length <= 14 ? 8 : 3).Select(candidate => Score(candidate.Boxes)).ToList();
+            .Where(candidate => candidate.Fit >= bestCardFit * fitMargin).OrderByDescending(candidate => candidate.Fit);
+        var ranked = (connections.Length <= 14 ? promising : promising.Take(3)).Select(candidate => Score(candidate.Boxes)).ToList();
         var original = Score(baseline);
         ranked.Add(original);
-        // Barycenter ordering can miss crossings on edges that skip a rank. Try swapping
-        // adjacent cards in the same band of the strongest seeds and rescore the routed lines.
+        var indices = cards.Select((card, index) => (card.Id, index)).ToDictionary(item => item.Id, item => item.index, StringComparer.Ordinal);
+        var neighbors = links.SelectMany(e => new[] { (Card: indices[e.From], Other: indices[e.To]), (Card: indices[e.To], Other: indices[e.From]) })
+            .Where(e => e.Card != e.Other).ToLookup(e => e.Card, e => e.Other);
+        var leaves = Enumerable.Range(0, cards.Length).Where(i => neighbors[i].Count() == 1)
+            .Select(i => (Card: i, Neighbor: neighbors[i].Single())).ToArray();
+        // Start from several graph neighborhoods; a nearby swap can free a routed lane.
         if (connections.Length is > 0 and <= 14)
         {
             var swapsLeft = 18;
@@ -112,26 +124,63 @@ internal static class WhiteboardLayout
                 ranked.Add(Score(swapped));
                 swapsLeft--;
             }
-        }
-        // Prefer cleaner wiring among layouts with nearly the same fit, never trading away
-        // the zoom the original layout already offered.
-        var minimumFit = Math.Max(original.Fit, ranked.Max(candidate => candidate.Fit) * .95);
-        return ranked.Where(candidate => candidate.Fit >= minimumFit).OrderBy(candidate => candidate.Fallbacks)
-            .ThenBy(candidate => candidate.Crossings).ThenByDescending(candidate => candidate.Fit)
-            .ThenBy(candidate => candidate.Length).First().Boxes;
 
-        (Rect[] Boxes, double Fit, int Fallbacks, int Crossings, double Length) Score(Rect[] boxes)
+            // A leaf has no reason to compete for a slot far away from its only neighbor.
+            // Try attaching it to each open side, without constraining the arrow direction.
+            foreach (var (card, neighbor) in leaves)
+            foreach (var seed in ranked.OrderBy(candidate => candidate.Fallbacks).ThenBy(candidate => candidate.Crossings)
+                .ThenBy(candidate => DetachedLeaves(candidate.Boxes)).ThenByDescending(candidate => candidate.Fit).Take(4).ToArray())
+            {
+                var anchor = seed.Boxes[neighbor];
+                foreach (var (x, y) in new[] { (0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (-1, 1), (1, -1), (-1, -1) })
+                {
+                    var slot = new Rect(anchor.TopLeft + new Vector(x * (size.Width + 24), y * (size.Height + 24)), size);
+                    if (seed.Boxes.Where((_, i) => i != card).Any(box => Collides(box, slot, 24))) continue;
+                    var attached = (Rect[])seed.Boxes.Clone();
+                    attached[card] = slot;
+                    if (Fit(attached.Aggregate(Rect.Union)) >= bestCardFit * fitMargin) ranked.Add(Score(attached));
+                }
+            }
+        }
+        // Refine the most promising compact layouts using the same router as the view.
+        // A perimeter bypass may use a little of the available Fit zoom.
+        var minimumFit = ranked.Max(candidate => candidate.Fit) * fitMargin;
+        var finalists = ranked.Where(candidate => candidate.Fit >= minimumFit).OrderBy(candidate => candidate.Fallbacks)
+            .ThenBy(candidate => candidate.Crossings).ThenBy(candidate => DetachedLeaves(candidate.Boxes)).ThenByDescending(candidate => candidate.Fit)
+            .ThenBy(candidate => candidate.Length).ToArray();
+        if (connections.Length is > 0 and <= 14)
+        {
+            var routed = finalists.Take(14).Concat(finalists.OrderBy(candidate => DetachedLeaves(candidate.Boxes)).Take(14))
+                .DistinctBy(candidate => candidate.Boxes).Select(candidate => Score(candidate.Boxes, planTogether: true))
+                .Where(candidate => candidate.Fit >= minimumFit * .96)
+                .OrderBy(candidate => candidate.Fallbacks).ThenBy(candidate => candidate.Crossings)
+                .ThenBy(candidate => candidate.Crowding).ThenBy(candidate => DetachedLeaves(candidate.Boxes)).ThenByDescending(candidate => candidate.Fit)
+                .ThenBy(candidate => candidate.Length).FirstOrDefault();
+            if (routed.Boxes is not null) return routed.Boxes;
+        }
+        return finalists[0].Boxes;
+
+        int DetachedLeaves(Rect[] boxes) => leaves.Count(leaf => Enumerable.Range(0, boxes.Length)
+            .Any(i => i != leaf.Card && i != leaf.Neighbor &&
+                Gap(boxes[i], boxes[leaf.Card]) <= Gap(boxes[leaf.Neighbor], boxes[leaf.Card])));
+
+        static double Gap(Rect a, Rect b) => new Vector(Math.Max(0, Math.Max(a.Left - b.Right, b.Left - a.Right)),
+            Math.Max(0, Math.Max(a.Top - b.Bottom, b.Top - a.Bottom))).LengthSquared;
+
+        (Rect[] Boxes, double Fit, int Fallbacks, int Crossings, double Length, int Crowding) Score(Rect[] boxes, bool planTogether = false)
         {
             var indexed = cards.Select((card, i) => (card.Id, Box: boxes[i])).ToDictionary(pair => pair.Id, pair => pair.Box, StringComparer.Ordinal);
+            var planned = planTogether ? WhiteboardOverviewRoutes.Plan(indexed, connections) : null;
             var bounds = boxes.Aggregate(Rect.Union);
             var routes = new List<(Point First, Point Second)[]>();
+            var paths = new List<Point[]>();
             var fallbacks = 0;
             var crossings = 0;
             var length = 0d;
             foreach (var (from, to) in connections)
             {
                 var reciprocal = directions.Contains((to, from));
-                var points = WhiteboardEdgeRoute.Route(indexed, from, to, reciprocal, clearance: 6);
+                var points = planned?[(from, to)] ?? WhiteboardEdgeRoute.Route(indexed, from, to, reciprocal, clearance: 6);
                 if (points.Length < 2)
                 {
                     fallbacks++;
@@ -143,8 +192,9 @@ internal static class WhiteboardLayout
                     Side(a, b.First) * Side(a, b.Second) < -1e-6 && Side(b, a.First) * Side(b, a.Second) < -1e-6)));
                 length += segments.Sum(segment => (segment.First - segment.Second).Length);
                 routes.Add(segments);
+                if (planTogether) paths.Add(points);
             }
-            return (boxes, Fit(bounds), fallbacks, crossings, length);
+            return (boxes, Fit(bounds), fallbacks, crossings, length, WhiteboardOverviewRoutes.Crowding(paths));
         }
 
         double Fit(Rect bounds) => Math.Min(viewport.Width / (bounds.Width + padding * 2), viewport.Height / (bounds.Height + padding * 2));

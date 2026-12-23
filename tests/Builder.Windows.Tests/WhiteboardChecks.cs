@@ -1151,20 +1151,50 @@ internal static class WhiteboardChecks
         var camera = board.CaptureNavigationState()!.Scene;
         var cards = world.Children.OfType<Button>().ToArray();
         var positions = cards.Select(card => new Point(Canvas.GetLeft(card), Canvas.GetTop(card))).ToArray();
+        var boxes = cards.Select((card, i) => new Rect(positions[i], card.RenderSize)).ToArray();
+        var names = cards.Select(card => ((Panel)card.Content).Children.OfType<TextBlock>().Single().Text).ToArray();
         var visible = new Rect(0, 0, viewport.ActualWidth, viewport.ActualHeight);
         var strokes = shapes.Where((_, index) => index % 2 == 0).Select(line => line.Points.Zip(line.Points.Skip(1)).ToArray()).ToArray();
         var crossings = 0;
+        var tightPairs = 0;
         for (var i = 0; i < strokes.Length; i++)
         for (var j = i + 1; j < strokes.Length; j++)
+        {
             if (strokes[i].Any(a => strokes[j].Any(b =>
                 Side(a, b.First) * Side(a, b.Second) < -1e-6 && Side(b, a.First) * Side(b, a.Second) < -1e-6))) crossings++;
+            if (strokes[i].Any(a => strokes[j].Any(b => new[] { Distance(a.First, b), Distance(a.Second, b), Distance(b.First, a), Distance(b.Second, a) }.Min() < 5)))
+                tightPairs++;
+        }
         Require(cards.Length == 9 && shapes.Length == 26, "overview renders all nine Builder project cards and thirteen connectors with arrowheads");
+        var pairs = strokes.Select(stroke => (From: Nearest(stroke[0].First), To: Nearest(stroke[^1].Second))).ToArray();
+        var graph = board.Graph!;
+        var nodes = names.Select(name => graph.Children(WhiteboardGraph.Root).Single(node => node.Name == name)).ToArray();
+        var references = graph.Edges.ToArray();
+        Rect[] Arrange(MapEdge[] edges) => WhiteboardLayout.PlaceOverview(nodes, edges, 4, cards[0].RenderSize, new(80, 59), visible.Size, 30);
+        var arranged = Arrange(references);
+        Require(arranged.SequenceEqual(Arrange(references.Select(e => e with { From = e.To, To = e.From }).ToArray())) &&
+            arranged.SequenceEqual(Arrange(references.Select((e, i) => i % 2 == 0 ? e with { From = e.To, To = e.From } : e).ToArray())),
+            "reversing some or all references does not move the fitted project cards");
+        Require(pairs.Select(pair => (names[pair.From], names[pair.To])).Order().SequenceEqual(
+            graph.Edges.Select(edge => (graph.Nodes[edge.From].Name, graph.Nodes[edge.To].Name)).Order()),
+            "every declared reference retains its own correctly directed connector");
+        for (var i = 0; i < strokes.Length; i++)
+        for (var j = 0; j < boxes.Length; j++)
+            if (j != pairs[i].From && j != pairs[i].To)
+                Require(strokes[i].All(s => !WhiteboardEdgeRoute.Intersects(boxes[j], s.First, s.Second)), "connector stems clear unrelated cards");
+        foreach (var (parent, leaf) in new[] { ("Builder.Core", "Builder.Core.Tests"), ("Builder.Windows", "Builder.Windows.Tests") })
+        {
+            var neighbor = Array.IndexOf(names, parent);
+            var test = Array.IndexOf(names, leaf);
+            Require(Enumerable.Range(0, boxes.Length).Where(i => i != test).MinBy(i => Gap(boxes[i], boxes[test])) == neighbor,
+                $"{leaf} is closest to {parent}, its only neighbor in the dependency graph");
+        }
         Require(cards.All(card => visible.Contains(card.TransformToAncestor(viewport).TransformBounds(new Rect(card.RenderSize)))) &&
             world.Children.OfType<System.Windows.Shapes.Polyline>().SelectMany(line => line.Points)
                 .All(point => visible.Contains(world.TranslatePoint(point, viewport))), "Fit leaves the cards and connectors visible");
-        Console.WriteLine($"Builder overview: {viewport.ActualWidth:F0}×{viewport.ActualHeight:F0} DIP, fit {camera.Zoom:P1}, {crossings} crossing pairs");
-        Require(camera.Zoom >= minimumZoom && crossings <= 1,
-            $"Builder overview fits at {minimumZoom:P0} or higher with at most one crossing pair");
+        Console.WriteLine($"Builder overview: {viewport.ActualWidth:F0}×{viewport.ActualHeight:F0} DIP, fit {camera.Zoom:P1}, {crossings} crossing pairs, {tightPairs} close pairs");
+        Require(camera.Zoom >= minimumZoom && crossings == 0 && tightPairs == 0,
+            $"Builder overview fits at {minimumZoom:P0} or higher without connector crossings, touches or near-overlaps");
         ClickBoardAction(board, "Zoom out");
         Require(board.CaptureNavigationState()!.Scene.Zoom < camera.Zoom, "manual zoom changes the camera");
         ClickBoardAction(board, "Fit map to viewport");
@@ -1174,6 +1204,20 @@ internal static class WhiteboardChecks
 
         static double Side((Point First, Point Second) segment, Point point) =>
             Vector.CrossProduct(segment.Second - segment.First, point - segment.First);
+
+        static double Gap(Rect a, Rect b) => new Vector(Math.Max(0, Math.Max(a.Left - b.Right, b.Left - a.Right)),
+            Math.Max(0, Math.Max(a.Top - b.Bottom, b.Top - a.Bottom))).Length;
+
+        int Nearest(Point p) => Enumerable.Range(0, boxes.Length).MinBy(i => (p - new Point(
+            Math.Clamp(p.X, boxes[i].Left, boxes[i].Right), Math.Clamp(p.Y, boxes[i].Top, boxes[i].Bottom))).LengthSquared);
+
+        static double Distance(Point p, (Point First, Point Second) segment)
+        {
+            var axis = segment.Second - segment.First;
+            axis.Normalize();
+            var along = Math.Clamp((p - segment.First) * axis, 0, (segment.Second - segment.First).Length);
+            return (p - (segment.First + axis * along)).Length;
+        }
     }
 
     private static void CheckLayoutGeometry()
@@ -1205,6 +1249,24 @@ internal static class WhiteboardChecks
         Require(links.All(e => byId[e.To].X > byId[e.From].X + 40), "acyclic branches flow from callers on the left toward callees on the right");
         Require((byId["Middle1"].Y - byId["Middle2"].Y) * (byId["Leaf1"].Y - byId["Leaf2"].Y) > 0,
             "parallel branches keep the same vertical order instead of crossing");
+
+        var reversedLinks = links.Select(edge => new MapEdge(edge.To, edge.From, edge.Verb, edge.Count)).ToArray();
+        var overviewSize = new Size(211, 50);
+        var overviewGaps = new Vector(80, 59);
+        var normalOverview = WhiteboardLayout.PlaceOverview(flow, links, 3, overviewSize, overviewGaps, Size.Empty, 30);
+        Require(normalOverview.SequenceEqual(WhiteboardLayout.PlaceOverview(flow, reversedLinks, 3, overviewSize, overviewGaps, Size.Empty, 30)),
+            "project proximity is independent of arrow direction before viewport-specific routing");
+        var viewport = new Size(875, 543);
+        Require(WhiteboardLayout.PlaceOverview(flow, links, 3, overviewSize, overviewGaps, viewport, 30).SequenceEqual(
+            WhiteboardLayout.PlaceOverview(flow, reversedLinks, 3, overviewSize, overviewGaps, viewport, 30)),
+            "the fitted project layout also preserves card positions when arrows reverse");
+        var projects = Enumerable.Range(0, 7).Select(i => new MapNode($"P{i}", null, $"P{i}", MapKind.Project, "")).ToArray();
+        (int From, int To)[] mesh = [(0, 2), (0, 4), (0, 6), (1, 2), (1, 3), (2, 5), (3, 4), (3, 6), (4, 5)];
+        var references = mesh.Select(e => new MapEdge(projects[e.From].Id, projects[e.To].Id, "References")).ToArray();
+        var mixed = references.Select((e, i) => i % 2 == 0 ? e with { From = e.To, To = e.From } : e).ToArray();
+        Require(WhiteboardLayout.PlaceOverview(projects, references, 3, overviewSize, overviewGaps, viewport, 30).SequenceEqual(
+            WhiteboardLayout.PlaceOverview(projects, mixed, 3, overviewSize, overviewGaps, viewport, 30)),
+            "viewport scoring ignores arrow direction on a graph with competing routes");
 
         var fan = Enumerable.Range(0, 19).Select(i => new MapNode($"fan{i}", "project", $"fan{i}", MapKind.Type, "")).ToArray();
         var spokes = fan.Skip(1).Select(card => new MapEdge(fan[0].Id, card.Id, "Calls")).ToArray();

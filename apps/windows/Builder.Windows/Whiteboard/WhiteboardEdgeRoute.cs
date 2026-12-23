@@ -109,7 +109,7 @@ internal static class WhiteboardEdgeRoute
         return (Port(source, a + lane, direction) + direction * 2, Port(target, b + lane, -direction) - direction * 3);
     }
 
-    private static bool Intersects(Rect rect, Point start, Point end)
+    internal static bool Intersects(Rect rect, Point start, Point end)
     {
         double enter = 0, leave = 1;
         return Clip(start.X, end.X - start.X, rect.Left, rect.Right) && Clip(start.Y, end.Y - start.Y, rect.Top, rect.Bottom);

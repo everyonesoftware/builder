@@ -458,8 +458,10 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         // Keep the default positions stable when returning with a saved camera. Fit and resize
         // only move the camera; resetting the overview can choose a new arrangement.
         Rect[] boxes;
-        if (scope != WhiteboardGraph.Root || overviewViewport.IsEmpty)
+        if (scope != WhiteboardGraph.Root)
             boxes = WhiteboardLayout.Place(nodes, edges, columns, size, gaps);
+        else if (overviewViewport.IsEmpty)
+            boxes = WhiteboardLayout.PlaceOverview(nodes, edges, columns, size, gaps, Size.Empty, MapPadding);
         else
         {
             var ids = nodes.Select(node => node.Id).ToArray();
@@ -610,7 +612,9 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         var connectors = sceneEdges.GroupBy(e => (e.From, e.To)).Select(g => (g.Key.From, g.Key.To,
             Count: g.Sum(e => (long)e.Count),
             End: Graph!.Nodes[g.Key.From].Kind == MapKind.Type && Graph.Nodes[g.Key.To].Kind == MapKind.Type
-                ? g.Max(e => TypeEnd(e.Verb)) : EdgeEnd.Arrow));
+                ? g.Max(e => TypeEnd(e.Verb)) : EdgeEnd.Arrow)).ToArray();
+        var overviewRoutes = scope == WhiteboardGraph.Root
+            ? WhiteboardOverviewRoutes.Plan(boxes, connectors.Select(e => (e.From, e.To)).ToArray()) : null;
         foreach (var edge in connectors.OrderBy(e => e.From == e.To).ThenByDescending(e => e.From == selection || e.To == selection)
             .ThenByDescending(e => e.Count))
         {
@@ -621,6 +625,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             // Reserve space for the marker's full half-width plus the selected stroke, not just the stem.
             var points = self
                 ? WhiteboardEdgeRoute.Loop(boxes, edge.From, occupiedPorts.GetValueOrDefault(edge.From) ?? [])
+                : overviewRoutes is not null ? overviewRoutes[(edge.From, edge.To)]
                 : routingBudget-- > 0 ? WhiteboardEdgeRoute.Route(boxes, edge.From, edge.To, reciprocal,
                     clearance: edge.End == EdgeEnd.Arrow ? 6 : 10) : [];
             var fallback = points.Length < 2;
