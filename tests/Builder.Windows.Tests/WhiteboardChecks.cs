@@ -939,6 +939,7 @@ internal static class WhiteboardChecks
 #pragma warning restore WPF0001
                 window = new MainWindow(Path.Combine(captures, "settings"));
                 var shell = (FrameworkElement)window.Content;
+                int width = 1140, height = 714;
                 var opening = window.OpenStartupPath(repo);
                 PumpUntil(() => opening.IsCompleted, "real Builder workspace opens");
                 opening.GetAwaiter().GetResult();
@@ -951,9 +952,33 @@ internal static class WhiteboardChecks
                 var overviewTime = timer.Elapsed;
                 Require(board.Graph!.Nodes.Values.All(n => n.Kind is MapKind.Workspace or MapKind.Project), "overview does not index real Builder source");
                 Directory.CreateDirectory(captures);
+                Capture("whiteboard-overview-compact.png");
+                CheckOverviewFit(board, minimumZoom: .85);
+                var boardTab = (TabItem)tabs.SelectedItem;
+                var openingSource = window.OpenStartupPath(Path.Combine(repo, "README.md"));
+                PumpUntil(() => openingSource.IsCompleted, "source tab opens before the background overview test");
+                openingSource.GetAwaiter().GetResult();
+                var sourceTab = (TabItem)tabs.SelectedItem;
+                Require(sourceTab != boardTab, "the source is in a separate tab");
+                tabs.SelectedItem = boardTab;
+                Click("Reindex the opened folder");
+                Layout(); // Arrange the loading banner at the old viewport size.
+                tabs.SelectedItem = sourceTab;
+                (width, height) = (1440, 760);
+                Layout();
+                PumpUntil(() => board.Graph is not null, "reindex publishes with the source tab selected", 90000);
+                Layout();
+                var measuredViewport = typeof(ProjectWhiteboardView).GetField("overviewViewport", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                Require(tabs.SelectedItem == sourceTab && ((Size)measuredViewport.GetValue(board)!).IsEmpty,
+                    "a hidden overview does not spend time scoring or adopt its stale viewport");
+                tabs.SelectedItem = boardTab;
                 Capture("whiteboard-overview.png");
-                timer.Restart();
+                CheckOverviewFit(board, minimumZoom: .95);
                 Click("Builder.Core, Project");
+                Click("Zoom out");
+                var parentCamera = board.CaptureNavigationState()!.Scene;
+                var parentCards = OverviewPositions();
+                timer.Restart();
                 Click("Open Builder.Core");
                 PumpUntil(() => board.Graph!.Nodes.Values.Any(n => n.Kind == MapKind.File), "real Builder source indexing completes", 90000);
                 var graph = board.Graph!;
@@ -1002,7 +1027,12 @@ internal static class WhiteboardChecks
                 }
                 Capture("whiteboard-parent-loop.png");
                 Click("Return to the previous view");
+                (width, height) = (1270, 730);
                 Click("Return to the previous view");
+                Layout();
+                Require(board.CaptureNavigationState()!.Scene == parentCamera && OverviewPositions().SequenceEqual(parentCards),
+                    "returning after resize preserves the overview camera and card positions");
+                (width, height) = (1440, 760);
                 Click("Builder.Windows.Tests, Project");
                 Click("Open Builder.Windows.Tests");
                 PumpUntil(() => board.Graph!.Children(board.Scope).Any(n => n.Kind == MapKind.File), "real Builder.Windows.Tests source is indexed", 90000);
@@ -1031,10 +1061,13 @@ internal static class WhiteboardChecks
                     Equals(tab.Tag, query.Source.Path), "activating the partial MainWindow opens its declaring file");
                 Capture("whiteboard-mainwindow-source.png");
 
+                (string Name, double X, double Y)[] OverviewPositions() => Descendants(board).OfType<Button>()
+                    .Where(button => VisualTreeHelper.GetParent(button) is Canvas)
+                    .Select(button => (AutomationProperties.GetName(button), Canvas.GetLeft(button), Canvas.GetTop(button))).ToArray();
                 void Layout()
                 {
-                    shell.Measure(new(1440, 760));
-                    shell.Arrange(new(0, 0, 1440, 760));
+                    shell.Measure(new(width, height));
+                    shell.Arrange(new(0, 0, width, height));
                     shell.UpdateLayout();
                 }
                 void Click(string label)
@@ -1045,7 +1078,7 @@ internal static class WhiteboardChecks
                 RenderTargetBitmap Render()
                 {
                     Layout();
-                    var bitmap = new RenderTargetBitmap(1440, 760, 96, 96, PixelFormats.Pbgra32);
+                    var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
                     bitmap.Render(shell);
                     return bitmap;
                 }
@@ -1092,6 +1125,39 @@ internal static class WhiteboardChecks
     private static void ActivateCard(ProjectWhiteboardView board, MapNode node) =>
         // Both the completed double-click and keyboard Enter call this activation handler.
         typeof(ProjectWhiteboardView).GetMethod("Open", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(board, [node.Id]);
+
+    private static void CheckOverviewFit(ProjectWhiteboardView board, double minimumZoom)
+    {
+        var shapes = Descendants(board).OfType<System.Windows.Shapes.Polyline>().ToArray();
+        var world = (Canvas)VisualTreeHelper.GetParent(shapes[0]);
+        var viewport = (Canvas)VisualTreeHelper.GetParent(world);
+        var camera = board.CaptureNavigationState()!.Scene;
+        var cards = world.Children.OfType<Button>().ToArray();
+        var positions = cards.Select(card => new Point(Canvas.GetLeft(card), Canvas.GetTop(card))).ToArray();
+        var visible = new Rect(0, 0, viewport.ActualWidth, viewport.ActualHeight);
+        var strokes = shapes.Where((_, index) => index % 2 == 0).Select(line => line.Points.Zip(line.Points.Skip(1)).ToArray()).ToArray();
+        var crossings = 0;
+        for (var i = 0; i < strokes.Length; i++)
+        for (var j = i + 1; j < strokes.Length; j++)
+            if (strokes[i].Any(a => strokes[j].Any(b =>
+                Side(a, b.First) * Side(a, b.Second) < -1e-6 && Side(b, a.First) * Side(b, a.Second) < -1e-6))) crossings++;
+        Require(cards.Length == 9 && shapes.Length == 26, "overview renders all nine Builder project cards and thirteen connectors with arrowheads");
+        Require(cards.All(card => visible.Contains(card.TransformToAncestor(viewport).TransformBounds(new Rect(card.RenderSize)))) &&
+            world.Children.OfType<System.Windows.Shapes.Polyline>().SelectMany(line => line.Points)
+                .All(point => visible.Contains(world.TranslatePoint(point, viewport))), "Fit leaves the cards and connectors visible");
+        Console.WriteLine($"Builder overview: {viewport.ActualWidth:F0}×{viewport.ActualHeight:F0} DIP, fit {camera.Zoom:P1}, {crossings} crossing pairs");
+        Require(camera.Zoom >= minimumZoom && crossings <= 1,
+            $"Builder overview fits at {minimumZoom:P0} or higher with at most one crossing pair");
+        ClickBoardAction(board, "Zoom out");
+        Require(board.CaptureNavigationState()!.Scene.Zoom < camera.Zoom, "manual zoom changes the camera");
+        ClickBoardAction(board, "Fit map to viewport");
+        Require(board.CaptureNavigationState()!.Scene == camera && cards.SequenceEqual(world.Children.OfType<Button>()) &&
+            positions.SequenceEqual(cards.Select(card => new Point(Canvas.GetLeft(card), Canvas.GetTop(card)))),
+            "Fit restores the original framing without rearranging the overview");
+
+        static double Side((Point First, Point Second) segment, Point point) =>
+            Vector.CrossProduct(segment.Second - segment.First, point - segment.First);
+    }
 
     private static void CheckLayoutGeometry()
     {
@@ -1140,6 +1206,14 @@ internal static class WhiteboardChecks
             padded.Inflate(23, 23);
             Require(double.IsFinite(boxes[i].X) && double.IsFinite(boxes[j].Y) && !padded.IntersectsWith(boxes[j]), "dense graph keeps a clear gap around all cards");
         }
+
+        var denseOverview = (from i in Enumerable.Range(0, 5) from j in Enumerable.Range(8, 4)
+            select new MapEdge(cards[i].Id, cards[j].Id, "References")).ToArray();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var compact = WhiteboardLayout.PlaceOverview(cards, denseOverview, 4, new(211, 79), new(80, 59), new(875, 543), 30);
+        Console.WriteLine($"Dense overview candidate search: {cards.Length} cards, {denseOverview.Length} edges, {timer.Elapsed.TotalMilliseconds:F0} ms");
+        Require(compact.SequenceEqual(WhiteboardLayout.PlaceOverview(cards, denseOverview, 4, new(211, 79), new(80, 59), new(875, 543), 30)),
+            "dense overview candidate search is deterministic");
 
         var obstacles = new Dictionary<string, Rect> { ["caller"] = new(30, 30, 211, 79), ["callee"] = new(620, 30, 211, 79), ["blocker"] = new(325, 30, 211, 79) };
         var forward = WhiteboardEdgeRoute.Route(obstacles, "caller", "callee", true);

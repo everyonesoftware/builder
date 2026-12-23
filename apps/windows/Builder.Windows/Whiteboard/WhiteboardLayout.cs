@@ -49,6 +49,110 @@ internal static class WhiteboardLayout
     private static bool Collides(Rect a, Rect b, double gap) => a.Left < b.Right + gap && a.Right > b.Left - gap &&
         a.Top < b.Bottom + gap && a.Bottom > b.Top - gap;
 
+    internal static bool CanOptimizeOverview(int count, MapEdge[] edges) => count is >= 2 and <= 12 &&
+        edges.Select(e => (e.From, e.To)).Distinct().Take(21).Count() <= 20;
+
+    internal static Rect[] PlaceOverview(MapNode[] cards, MapEdge[] edges, int columns, Size size, Vector gaps, Size viewport, double padding)
+    {
+        var baseline = Place(cards, edges, columns, size, gaps);
+        // Keep the expensive routing comparison off large maps and the resize hot path.
+        if (viewport.IsEmpty || !CanOptimizeOverview(cards.Length, edges)) return baseline;
+        var connections = edges.Select(e => (e.From, e.To)).Distinct().ToArray();
+        var directions = connections.ToHashSet();
+        var candidates = new List<Rect[]> { baseline };
+        if (connections.Length == 0)
+        {
+            for (var width = 1; width <= cards.Length; width++)
+                candidates.Add(Place(cards, edges, width, size, new(36, 36)));
+        }
+        else
+        {
+            var reversed = edges.Select(e => new MapEdge(e.To, e.From, e.Verb, e.Count)).ToArray();
+            foreach (var gap in new[] { new Vector(42, 40), new Vector(30, 54), new Vector(54, 30) })
+            foreach (var down in new[] { false, true })
+            foreach (var fromSinks in new[] { false, true })
+            {
+                var boxes = Place(cards, fromSinks ? reversed : edges, columns,
+                    down ? new(size.Height, size.Width) : size, down ? new(gap.Y, gap.X) : gap);
+                var right = boxes.Max(b => b.Right);
+                for (var i = 0; i < boxes.Length; i++)
+                {
+                    var box = boxes[i];
+                    var x = fromSinks ? right - box.Right : box.X;
+                    boxes[i] = new(down ? new(box.Y, x) : new(x, box.Y), size);
+                }
+                candidates.Add(boxes);
+            }
+        }
+
+        // Card bounds are an upper bound on fit: routing can only expand the footprint.
+        var bestCardFit = candidates.Max(boxes => Fit(boxes.Aggregate(Rect.Union)));
+        var promising = candidates.Skip(1).Select(boxes => (Boxes: boxes, Fit: Fit(boxes.Aggregate(Rect.Union))))
+            .Where(candidate => candidate.Fit >= bestCardFit * .95).OrderByDescending(candidate => candidate.Fit);
+        var ranked = promising.Take(connections.Length <= 14 ? 8 : 3).Select(candidate => Score(candidate.Boxes)).ToList();
+        var original = Score(baseline);
+        ranked.Add(original);
+        // Barycenter ordering can miss crossings on edges that skip a rank. Try swapping
+        // adjacent cards in the same band of the strongest seeds and rescore the routed lines.
+        if (connections.Length is > 0 and <= 14)
+        {
+            var swapsLeft = 18;
+            foreach (var seed in ranked.OrderByDescending(candidate => candidate.Fit).Take(3).ToArray())
+            for (var i = 0; i < cards.Length && swapsLeft > 0; i++)
+            for (var j = i + 1; j < cards.Length && swapsLeft > 0; j++)
+            {
+                var a = seed.Boxes[i];
+                var b = seed.Boxes[j];
+                var dx = Math.Abs(a.X - b.X);
+                var dy = Math.Abs(a.Y - b.Y);
+                if (!(dx < size.Width * .35 && dy < size.Height * 2 || dy < size.Height * .5 && dx < size.Width * 1.6)) continue;
+                if (directions.Contains((cards[i].Id, cards[j].Id)) || directions.Contains((cards[j].Id, cards[i].Id))) continue;
+                var swapped = (Rect[])seed.Boxes.Clone();
+                (swapped[i], swapped[j]) = (b, a);
+                ranked.Add(Score(swapped));
+                swapsLeft--;
+            }
+        }
+        // Prefer cleaner wiring among layouts with nearly the same fit, never trading away
+        // the zoom the original layout already offered.
+        var minimumFit = Math.Max(original.Fit, ranked.Max(candidate => candidate.Fit) * .95);
+        return ranked.Where(candidate => candidate.Fit >= minimumFit).OrderBy(candidate => candidate.Fallbacks)
+            .ThenBy(candidate => candidate.Crossings).ThenByDescending(candidate => candidate.Fit)
+            .ThenBy(candidate => candidate.Length).First().Boxes;
+
+        (Rect[] Boxes, double Fit, int Fallbacks, int Crossings, double Length) Score(Rect[] boxes)
+        {
+            var indexed = cards.Select((card, i) => (card.Id, Box: boxes[i])).ToDictionary(pair => pair.Id, pair => pair.Box, StringComparer.Ordinal);
+            var bounds = boxes.Aggregate(Rect.Union);
+            var routes = new List<(Point First, Point Second)[]>();
+            var fallbacks = 0;
+            var crossings = 0;
+            var length = 0d;
+            foreach (var (from, to) in connections)
+            {
+                var reciprocal = directions.Contains((to, from));
+                var points = WhiteboardEdgeRoute.Route(indexed, from, to, reciprocal, clearance: 6);
+                if (points.Length < 2)
+                {
+                    fallbacks++;
+                    points = WhiteboardEdgeRoute.Direct(indexed[from], indexed[to], reciprocal);
+                }
+                foreach (var point in points) bounds.Union(point);
+                var segments = points.Zip(points.Skip(1)).ToArray();
+                crossings += routes.Count(other => other.Any(a => segments.Any(b =>
+                    Side(a, b.First) * Side(a, b.Second) < -1e-6 && Side(b, a.First) * Side(b, a.Second) < -1e-6)));
+                length += segments.Sum(segment => (segment.First - segment.Second).Length);
+                routes.Add(segments);
+            }
+            return (boxes, Fit(bounds), fallbacks, crossings, length);
+        }
+
+        double Fit(Rect bounds) => Math.Min(viewport.Width / (bounds.Width + padding * 2), viewport.Height / (bounds.Height + padding * 2));
+
+        static double Side((Point First, Point Second) segment, Point point) =>
+            Vector.CrossProduct(segment.Second - segment.First, point - segment.First);
+    }
+
     internal static Rect[] Place(MapNode[] cards, MapEdge[] edges, int columns, Size size, Vector gaps, bool flow = true)
     {
         if (cards.Length > 24 && edges.Length != 0) return PlaceGroups(cards, edges, size, gaps, flow);

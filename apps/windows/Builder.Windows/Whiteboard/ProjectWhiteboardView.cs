@@ -14,7 +14,7 @@ namespace Builder.Windows;
 internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 {
     private const double CardWidth = 211, CardHeight = 79, GapX = 80, GapY = 59, MapPadding = 30, DropGap = 16;
-    private readonly Canvas canvas = new() { Focusable = true, ClipToBounds = true };
+    private readonly OverviewCanvas canvas = new() { Focusable = true, ClipToBounds = true };
     private readonly Canvas world = new();
     private readonly ScaleTransform scale = new();
     private readonly TranslateTransform translation = new();
@@ -36,6 +36,9 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private string? folder, selection;
     private MsBuildLocalFile.Identity? identity;
     private string scope = WhiteboardGraph.Root;
+    private Size overviewViewport = Size.Empty;
+    private (string[] Ids, MapEdge[] Edges, Rect[] Boxes)? overviewLayout;
+    private bool awaitingOverviewArrange;
     private double fitScale = 1;
     private int scanRevision;
     private Point? dragStart;
@@ -49,7 +52,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private bool secondCardClick;
     private Dictionary<string, MapNode[]> children = new(StringComparer.Ordinal);
     private MapEdge[] sceneEdges = [];
-    private Rect loopBounds = Rect.Empty;
+    private Rect connectorBounds = Rect.Empty;
     private readonly Dictionary<string, Point> loopCenters = new(StringComparer.Ordinal);
 
     internal WhiteboardGraph? Graph { get; private set; }
@@ -92,6 +95,11 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         resetLayout = ActionButton("↶", "Reset card positions in this view", () =>
         {
             savedLayouts.Remove(scope);
+            if (scope == WhiteboardGraph.Root)
+            {
+                overviewViewport = Size.Empty;
+                overviewLayout = null;
+            }
             Render();
         });
         refresh = ActionButton("↻", "Reindex the opened folder", BeginScan);
@@ -114,6 +122,14 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         canvas.Children.Add(world);
         world.RenderTransform = new TransformGroup { Children = [scale, translation] };
         canvas.SizeChanged += (_, _) => Fit();
+        canvas.LayoutUpdated += (_, _) =>
+        {
+            if (!awaitingOverviewArrange || !canvas.Arranged || scope != WhiteboardGraph.Root ||
+                canvas.ActualWidth <= 0 || canvas.ActualHeight <= 0) return;
+            // LayoutUpdated is dispatcher-wide. Wait for this canvas to actually be arranged.
+            overviewViewport = new(canvas.ActualWidth, canvas.ActualHeight);
+            Render();
+        };
         canvas.PreviewMouseWheel += Wheel;
         canvas.MouseLeftButtonDown += BeginPan;
         canvas.MouseMove += Pan;
@@ -139,6 +155,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         scanRevision++;
         Dispose();
         savedLayouts.Clear(); // Indexed symbol IDs can change when the source is rescanned.
+        overviewViewport = Size.Empty;
+        overviewLayout = null;
         Graph = null;
         scope = WhiteboardGraph.Root;
         trail = trail.Clear();
@@ -363,6 +381,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
     private void Render()
     {
+        awaitingOverviewArrange = false;
         EndCardDrag(redraw: false);
         FinishSettling(redraw: false);
         completedCardClick = null;
@@ -402,7 +421,30 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         LayoutCards(visible);
         DrawEdges();
         UpdateSelection();
+        if (scope == WhiteboardGraph.Root && overviewViewport.IsEmpty && WhiteboardLayout.CanOptimizeOverview(visible.Length, sceneEdges))
+        {
+            awaitingOverviewArrange = true;
+            canvas.RequireArrange();
+        }
         Fit();
+    }
+
+    private sealed class OverviewCanvas : Canvas
+    {
+        internal bool Arranged { get; private set; }
+
+        internal void RequireArrange()
+        {
+            Arranged = false;
+            InvalidateArrange();
+        }
+
+        protected override Size ArrangeOverride(Size arrangeSize)
+        {
+            var size = base.ArrangeOverride(arrangeSize);
+            Arranged = true;
+            return size;
+        }
     }
 
     private void PositionCards(MapNode[] nodes, MapEdge[] edges)
@@ -411,7 +453,24 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         if (nodes.Length == 0) return;
         var saved = savedLayouts.GetValueOrDefault(scope);
         var columns = nodes.Length > 24 ? (int)Math.Ceiling(Math.Sqrt(nodes.Length * .7)) : Math.Min(nodes.Length, nodes.Length > 8 ? 4 : nodes.Length > 3 ? 3 : 2);
-        var boxes = WhiteboardLayout.Place(nodes, edges, columns, new(CardWidth, CardHeight), new(GapX, GapY));
+        var size = new Size(CardWidth, CardHeight);
+        var gaps = new Vector(GapX, GapY);
+        // Keep the default positions stable when returning with a saved camera. Fit and resize
+        // only move the camera; resetting the overview can choose a new arrangement.
+        Rect[] boxes;
+        if (scope != WhiteboardGraph.Root || overviewViewport.IsEmpty)
+            boxes = WhiteboardLayout.Place(nodes, edges, columns, size, gaps);
+        else
+        {
+            var ids = nodes.Select(node => node.Id).ToArray();
+            if (overviewLayout is { } cached && ids.SequenceEqual(cached.Ids) && edges.SequenceEqual(cached.Edges))
+                boxes = cached.Boxes;
+            else
+            {
+                boxes = WhiteboardLayout.PlaceOverview(nodes, edges, columns, size, gaps, overviewViewport, MapPadding);
+                overviewLayout = (ids, edges, boxes);
+            }
+        }
         for (var i = 0; i < nodes.Length; i++)
         {
             var rect = boxes[i];
@@ -517,7 +576,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         var directions = sceneEdges.Select(edge => (edge.From, edge.To)).ToHashSet();
         var occupiedPorts = new Dictionary<string, List<Point>>(StringComparer.Ordinal);
         var routingBudget = 96;
-        loopBounds = Rect.Empty;
+        connectorBounds = Rect.Empty;
         loopCenters.Clear();
         // One line per direction. Additional relationships still appear separately in Details.
         var connectors = sceneEdges.GroupBy(e => (e.From, e.To)).Select(g => (g.Key.From, g.Key.To,
@@ -539,10 +598,10 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             var fallback = points.Length < 2;
             if (self && fallback) continue;
             if (fallback) points = WhiteboardEdgeRoute.Direct(source, target, reciprocal);
+            foreach (var point in points) connectorBounds.Union(point);
             if (self)
             {
                 loopCenters[edge.From] = source.TopLeft + new Vector(source.Width / 2, source.Height / 2);
-                foreach (var point in points) loopBounds.Union(point);
             }
             else
             {
@@ -847,7 +906,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     {
         if (Graph is null || movingCard || canvas.ActualWidth <= 0 || canvas.ActualHeight <= 0) return;
         var bounds = SceneBounds();
-        fitScale = Math.Min(Math.Min(canvas.ActualWidth / bounds.Width, canvas.ActualHeight / bounds.Height), 1.15);
+        var maxFit = scope == WhiteboardGraph.Root && cards.Count > 1 ? 3.8 : 1.15;
+        fitScale = Math.Min(Math.Min(canvas.ActualWidth / bounds.Width, canvas.ActualHeight / bounds.Height), maxFit);
         SetZoom(fitScale, (canvas.ActualWidth - bounds.Width * fitScale) / 2 - bounds.X * fitScale,
             (canvas.ActualHeight - bounds.Height * fitScale) / 2 - bounds.Y * fitScale);
     }
@@ -959,7 +1019,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
     private Rect SceneBounds()
     {
-        var bounds = loopBounds;
+        var bounds = connectorBounds;
         foreach (var (_, box) in cards.Values) bounds.Union(box);
         if (bounds.IsEmpty) return new(0, 0, 1, 1);
         bounds.Inflate(MapPadding, MapPadding);
