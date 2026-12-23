@@ -42,6 +42,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private double fitScale = 1;
     private int scanRevision;
     private Point? dragStart;
+    private bool panning;
     private Vector dragOrigin;
     private (string Id, Point Pointer, Point Position)? cardDrag;
     private bool movingCard;
@@ -118,7 +119,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             Viewbox = new(0, 0, 20, 20), ViewboxUnits = BrushMappingMode.Absolute,
         };
         canvas.Background = dots;
-        AutomationProperties.SetName(canvas, "Project map. Drag the background to pan, drag a card to move it, scroll to zoom, Tab to move between cards, Enter to open.");
+        AutomationProperties.SetName(canvas, "Project map. Click the background to clear selection, drag it to pan, drag a card to move it, scroll to zoom, Tab to move between cards, Enter to open.");
         canvas.Children.Add(world);
         world.RenderTransform = new TransformGroup { Children = [scale, translation] };
         canvas.SizeChanged += (_, _) => Fit();
@@ -135,7 +136,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         canvas.MouseMove += Pan;
         canvas.PreviewMouseMove += MoveCardWithPointer;
         canvas.PreviewMouseLeftButtonUp += CompleteCardPress;
-        canvas.MouseLeftButtonUp += (_, _) => EndPan();
+        canvas.MouseLeftButtonUp += CompleteBackgroundPress;
         canvas.LostMouseCapture += (_, e) => { if (ReferenceEquals(e.OriginalSource, canvas)) { EndCardDrag(); EndPan(); } };
         PreviewKeyDown += KeyboardInput;
         Render();
@@ -762,7 +763,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }
     }
 
-    private void Select(string id)
+    private void Select(string? id)
     {
         var changed = selection != id;
         if (changed) CancelSource();
@@ -1033,6 +1034,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         completedCardClick = null;
         dragStart = e.GetPosition(canvas);
         dragOrigin = new(translation.X, translation.Y);
+        panning = false;
         canvas.Focus();
         canvas.CaptureMouse();
         e.Handled = true;
@@ -1041,9 +1043,23 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     {
         if (dragStart is not { } start) return;
         var delta = e.GetPosition(canvas) - start;
+        if (!panning && !ExceedsDragThreshold(delta)) return;
+        panning = true;
         translation.X = dragOrigin.X + delta.X;
         translation.Y = dragOrigin.Y + delta.Y;
     }
+
+    private void CompleteBackgroundPress(object sender, MouseButtonEventArgs e)
+    {
+        var release = e.GetPosition(canvas);
+        var clicked = dragStart is { } start && !panning && !ExceedsDragThreshold(release - start) && CanDropAt(release);
+        EndPan();
+        if (clicked && selection is not null) Select(null);
+    }
+
+    private static bool ExceedsDragThreshold(Vector delta) =>
+        Math.Abs(delta.X) >= SystemParameters.MinimumHorizontalDragDistance || Math.Abs(delta.Y) >= SystemParameters.MinimumVerticalDragDistance;
+
     private void EndPan()
     {
         dragStart = null;
@@ -1068,7 +1084,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         var delta = e.GetPosition(canvas) - drag.Pointer;
         if (!movingCard)
         {
-            if (Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            if (!ExceedsDragThreshold(delta)) return;
             movingCard = canvas.CaptureMouse();
             if (!movingCard) { cardDrag = null; return; }
             FinishSettling();

@@ -209,6 +209,20 @@ internal static class WhiteboardChecks
                     }
                     lockedSource.Dispose();
                     Click("App, Project");
+                    var background = Descendants(board).OfType<Canvas>().Single(c => c.ClipToBounds);
+                    var overviewCamera = Camera();
+                    Require(board.CaptureNavigationState()?.Scene.Selected == appOverview.Id &&
+                        Find("Empty, Project").Opacity < 1, "selecting a project highlights it and dims unrelated cards");
+                    background.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                    { RoutedEvent = UIElement.MouseLeftButtonDownEvent });
+                    background.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                    { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+                    Require(board.CaptureNavigationState()?.Scene.Selected is null &&
+                        AutomationProperties.GetItemStatus(Find("App, Project")) == "" && Find("Empty, Project").Opacity == 1,
+                        "clicking the Whiteboard background clears selection and restores unrelated cards");
+                    Require(board.Scope == WhiteboardGraph.Root && Camera() == overviewCamera,
+                        "clicking the background leaves the scope and camera unchanged");
+                    Click("App, Project");
                     Click("Zoom in");
                     var parentCamera = Camera();
                     Click("Open App");
