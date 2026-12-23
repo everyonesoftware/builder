@@ -29,7 +29,9 @@ internal static class WhiteboardChecks
             <Import Project="not-present.targets"/><Target Name="ShouldNotRun" BeforeTargets="Build"><Error Text="Do not evaluate or build this project"/></Target></Project>
             """);
         Write("Lib/Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"/>");
-        Write("Empty/Empty.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"/>");
+        Write("Empty/Empty.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>");
+        Write("Not.Tests/Not.Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><IsTestProject>false</IsTestProject></PropertyGroup></Project>");
+        Write("Tools.Tests/Tools.Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"/>");
         Write("TopLevel/TopLevel.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>");
         Write("TopLevel/Program.cs", "Work.Run(); public partial class Program { public static void Check() => Work.Run(); } static class Work { public static void Run() {} }");
         Write("TopLevelLocal/TopLevelLocal.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>");
@@ -190,6 +192,21 @@ internal static class WhiteboardChecks
                         overview.Edges.SequenceEqual([new MapEdge(appOverview.Id, libOverview.Id, "References")]),
                         "the first Whiteboard view publishes only projects and declared references without reading source");
                     Require(Find("Lib, Project").IsEnabled, "the project cards are usable while source is locked");
+                    var regularIcon = CheckProjectCard("App", "C# project");
+                    var testIcon = CheckProjectCard("Empty", "C# test project");
+                    Require(!ReferenceEquals(regularIcon, testIcon), "regular and test project icons have distinct artwork");
+                    Require(ReferenceEquals(testIcon, CheckProjectCard("Tools.Tests", "C# test project")) &&
+                        ReferenceEquals(regularIcon, CheckProjectCard("Not.Tests", "C# project")),
+                        "a .Tests suffix is a fallback only when the manifest does not explicitly opt out");
+
+                    ImageSource CheckProjectCard(string name, string type)
+                    {
+                        var card = Find(name + ", Project");
+                        Require(card.Content is Panel content && content.Children.OfType<TextBlock>().Select(t => t.Text).SequenceEqual([name]),
+                            "overview project cards show only the project name as text");
+                        Require(AutomationProperties.GetHelpText(card).Contains(type, StringComparison.Ordinal), "the project type is announced without an on-card label");
+                        return ((Panel)card.Content).Children.OfType<Image>().Single().Source;
+                    }
                     lockedSource.Dispose();
                     Click("App, Project");
                     Click("Zoom in");

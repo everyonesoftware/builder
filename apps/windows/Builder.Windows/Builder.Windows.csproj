@@ -46,6 +46,10 @@
     <Resource Include="Assets/Builder.ico" />
     <Resource Include="Extensions/Markdown/markdown-mark.svg" />
   </ItemGroup>
+  <ItemGroup>
+    <None Update="Whiteboard/ProjectIcons.LICENSE.txt" TargetPath="ThirdPartyLicenses/ProjectIcons.LICENSE.txt"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
   <PropertyGroup>
     <WindowsCommonIconTargets>$(NuGetPackageRoot)/everyonesoftware.windowscommon/$(WindowsCommonVersion)/buildTransitive/EveryoneSoftware.WindowsCommon.targets</WindowsCommonIconTargets>
   </PropertyGroup>

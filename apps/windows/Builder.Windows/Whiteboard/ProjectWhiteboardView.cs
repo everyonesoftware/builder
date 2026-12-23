@@ -13,7 +13,7 @@ namespace Builder.Windows;
 
 internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 {
-    private const double CardWidth = 211, CardHeight = 79, GapX = 80, GapY = 59, MapPadding = 30, DropGap = 16;
+    private const double CardWidth = 211, CardHeight = 79, ProjectCardHeight = 50, GapX = 80, GapY = 59, MapPadding = 30, DropGap = 16;
     private readonly OverviewCanvas canvas = new() { Focusable = true, ClipToBounds = true };
     private readonly Canvas world = new();
     private readonly ScaleTransform scale = new();
@@ -453,7 +453,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         if (nodes.Length == 0) return;
         var saved = savedLayouts.GetValueOrDefault(scope);
         var columns = nodes.Length > 24 ? (int)Math.Ceiling(Math.Sqrt(nodes.Length * .7)) : Math.Min(nodes.Length, nodes.Length > 8 ? 4 : nodes.Length > 3 ? 3 : 2);
-        var size = new Size(CardWidth, CardHeight);
+        var size = new Size(CardWidth, scope == WhiteboardGraph.Root ? ProjectCardHeight : CardHeight);
         var gaps = new Vector(GapX, GapY);
         // Keep the default positions stable when returning with a saved camera. Fit and resize
         // only move the camera; resetting the overview can choose a new arrangement.
@@ -486,22 +486,15 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         {
             var node = visible[i];
             var rect = placements[node.Id];
-            var label = new StackPanel();
-            var kind = new TextBlock { Text = Kind(node).ToUpperInvariant(), FontSize = 9.5, TextTrimming = TextTrimming.CharacterEllipsis };
-            kind.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
-            label.Children.Add(kind);
-            pinLabels[node.Id] = kind;
-            if (IsPinned(node.Id)) kind.Text += " · PINNED";
-            label.Children.Add(new TextBlock { Text = node.Name, FontWeight = FontWeights.SemiBold, FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new(0, 3, 0, 3) });
-            label.Children.Add(new TextBlock { Text = node.Detail, FontSize = 10.5, TextTrimming = TextTrimming.CharacterEllipsis });
             var card = new Button
             {
-                Content = label, Width = rect.Width, Height = rect.Height, Padding = new(11, 5, 10, 5),
+                Content = CardContent(node), Width = rect.Width, Height = rect.Height, Padding = new(11, 5, 10, 5),
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,
                 ToolTip = $"{node.Name} — {Kind(node)}\n{node.Detail}",
             };
             card.SetResourceReference(BackgroundProperty, "SolidBackgroundFillColorSecondaryBrush");
             AutomationProperties.SetName(card, $"{node.Name}, {Kind(node)}");
+            if (node.Kind == MapKind.Project) SetProjectCardDetails(card, node);
             var menu = new ContextMenu();
             menu.Opened += (_, _) => PopulateCardMenu(menu, card, node);
             card.ContextMenu = menu;
@@ -519,6 +512,41 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             cards.Add(node.Id, (card, rect));
             world.Children.Add(card);
         }
+    }
+
+    private Panel CardContent(MapNode node)
+    {
+        var name = new TextBlock { Text = node.Name, FontWeight = FontWeights.SemiBold, FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis };
+        if (node.Kind == MapKind.Project)
+        {
+            var row = new DockPanel();
+            var icon = new Image { Source = WhiteboardProjectIcons.For(node), Width = 16, Height = 16, Margin = new(0, 4, 4, 4), IsHitTestVisible = false };
+            DockPanel.SetDock(icon, Dock.Left);
+            row.Children.Add(icon);
+            name.FontSize = 12.5;
+            name.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(name);
+            return row;
+        }
+
+        var label = new StackPanel();
+        var kind = new TextBlock { Text = Kind(node).ToUpperInvariant(), FontSize = 9.5, TextTrimming = TextTrimming.CharacterEllipsis };
+        kind.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+        label.Children.Add(kind);
+        pinLabels[node.Id] = kind;
+        if (IsPinned(node.Id)) kind.Text += " · PINNED";
+        name.Margin = new(0, 3, 0, 3);
+        label.Children.Add(name);
+        label.Children.Add(new TextBlock { Text = node.Detail, FontSize = 10.5, TextTrimming = TextTrimming.CharacterEllipsis });
+        return label;
+    }
+
+    private void SetProjectCardDetails(Button card, MapNode node)
+    {
+        var type = node.IsTestProject ? "C# test project" : "C# project";
+        if (IsPinned(node.Id)) type += " · Pinned";
+        card.ToolTip = $"{node.Name} — {type}\n{node.Detail}";
+        AutomationProperties.SetHelpText(card, type);
     }
 
     private MapEdge[] ProjectEdges(WhiteboardGraph graph, MapNode[] visible)
@@ -1067,7 +1095,9 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             Place(other, rect, IsPinned(other));
         }
         Place(id, drop, pinned: true);
-        pinLabels[id].Text = Kind(graph.Nodes[id]).ToUpperInvariant() + " · PINNED";
+        var node = graph.Nodes[id];
+        if (node.Kind == MapKind.Project) SetProjectCardDetails(card.Card, node);
+        else pinLabels[id].Text = Kind(node).ToUpperInvariant() + " · PINNED";
         resetLayout.IsEnabled = true;
         if (settlingOffsets.Count != 0 && SystemParameters.ClientAreaAnimation) AnimateSettle((id, point));
         else { settlingOffsets.Clear(); RedrawMovedBoard(); }

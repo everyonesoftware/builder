@@ -31,6 +31,8 @@ internal static class WhiteboardIndex
         internal string Name { get; } = System.IO.Path.GetFileNameWithoutExtension(path);
         internal XElement Xml { get; } = xml;
         internal string? Property(string name) => WhiteboardIndex.Property(Xml, name) ?? WhiteboardIndex.Property(defaults, name);
+        internal bool IsTestProject => bool.TryParse(Property("IsTestProject"), out var declared) ? declared
+            : Name.EndsWith(".Tests", StringComparison.OrdinalIgnoreCase);
         internal bool Executable => Property("OutputType")?.ToUpperInvariant() switch
         {
             "EXE" or "WINEXE" => true,
@@ -196,7 +198,8 @@ internal static class WhiteboardIndex
         private void AddProject(Project project)
         {
             var target = project.Property("TargetFramework") ?? project.Property("TargetFrameworks") ?? "C# project";
-            Add(new(project.Id, WhiteboardGraph.Root, project.Name, MapKind.Project, target + " · " + Path.GetRelativePath(root, project.Path), new(project.Path)));
+            Add(new(project.Id, WhiteboardGraph.Root, project.Name, MapKind.Project, target + " · " + Path.GetRelativePath(root, project.Path), new(project.Path))
+                { IsTestProject = project.IsTestProject });
         }
 
         private void AddReferences(Project project, IReadOnlyDictionary<string, Project> projects)
