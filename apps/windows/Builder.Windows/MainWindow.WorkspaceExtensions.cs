@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using Builder.Extensions.PowerShell;
 using Builder.Windows.Extensions;
 using FilePath = System.IO.Path;
 

@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using Builder.Extensions.Lsp;
+using static Builder.Extensions.Lsp.LspJson;
 using static Builder.Windows.Extensions.GoLspPayload;
 
 namespace Builder.Windows.Extensions;
@@ -29,7 +31,7 @@ internal sealed class GoLanguageServer : IDisposable
     private readonly CancellationTokenSource lifetime = new();
     private int wireVersion;
     private Task<Session>? startup;
-    private GoLspRpc? transport;
+    private WindowsLspTransport? transport;
     private IDisposable? workspacePins;
 
     internal GoLanguageServer(string go, string gopls, string workspace, bool approvedSessionOnly = false,
@@ -171,7 +173,7 @@ internal sealed class GoLanguageServer : IDisposable
             await documentOrder.WaitAsync(lifetime.Token).ConfigureAwait(false);
             try
             {
-                GoLspRpc? rpc;
+                WindowsLspTransport? rpc;
                 Snapshot? snapshot;
                 lock (sync)
                 {
@@ -208,7 +210,7 @@ internal sealed class GoLanguageServer : IDisposable
 
     private async Task<Session> StartAsync()
     {
-        GoLspRpc rpc;
+        WindowsLspTransport rpc;
         // Process.Start and environment inspection are performed off the UI thread.
         lock (sync)
         {
@@ -373,6 +375,6 @@ internal sealed class GoLanguageServer : IDisposable
     private static string RequireAbsolute(string path) => Path.IsPathFullyQualified(path)
         ? Path.GetFullPath(path) : throw new ArgumentException("A fully qualified path is required.", nameof(path));
 
-    private sealed record Session(GoLspRpc Rpc, string[] Legend);
-    private sealed record Snapshot(string Path, string DisplayPath, string Uri, string Source, int Version, int WireVersion, GoLspPositions Positions);
+    private sealed record Session(WindowsLspTransport Rpc, string[] Legend);
+    private sealed record Snapshot(string Path, string DisplayPath, string Uri, string Source, int Version, int WireVersion, LfLspPositions Positions);
 }

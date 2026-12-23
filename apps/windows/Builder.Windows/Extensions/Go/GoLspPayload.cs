@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Builder.Extensions.Lsp;
+using static Builder.Extensions.Lsp.LspJson;
 
 namespace Builder.Windows.Extensions;
 
@@ -19,22 +21,7 @@ internal static class GoLspPayload
         "slice", "string", "struct", "shadowing",
     ];
 
-    internal static bool TryProperty(JsonElement element, string name, out JsonElement value)
-    {
-        value = default;
-        return element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out value);
-    }
-
-    internal static bool TryInt(JsonElement element, string name, out int value)
-    {
-        value = 0;
-        return TryProperty(element, name, out var node) && node.ValueKind == JsonValueKind.Number && node.TryGetInt32(out value);
-    }
-
-    internal static string? String(JsonElement element, string name) =>
-        TryProperty(element, name, out var node) && node.ValueKind == JsonValueKind.String ? node.GetString() : null;
-
-    internal static HighlightSpan[] Highlights(JsonElement result, GoLspPositions map, string[] legend, CancellationToken cancellation)
+    internal static HighlightSpan[] Highlights(JsonElement result, LfLspPositions map, string[] legend, CancellationToken cancellation)
     {
         if (!TryProperty(result, "data", out var data) || data.ValueKind != JsonValueKind.Array ||
             data.GetArrayLength() % 5 != 0) return [];
@@ -74,7 +61,7 @@ internal static class GoLspPayload
         }
     }
 
-    internal static SourceDiagnostic[] Diagnostics(JsonElement entries, GoLspPositions map)
+    internal static SourceDiagnostic[] Diagnostics(JsonElement entries, LfLspPositions map)
     {
         if (entries.ValueKind != JsonValueKind.Array) return [];
         var diagnostics = new List<SourceDiagnostic>();
@@ -116,7 +103,7 @@ internal static class GoLspPayload
         return [.. merged];
     }
 
-    internal static DocumentationSpan? Hover(JsonElement result, GoLspPositions map, string source, int offset)
+    internal static DocumentationSpan? Hover(JsonElement result, LfLspPositions map, string source, int offset)
     {
         if (!TryProperty(result, "contents", out var contents) || String(contents, "kind") != "plaintext" ||
             String(contents, "value") is not { } raw || Clean(raw, 8192) is not { Length: > 0 } text) return null;

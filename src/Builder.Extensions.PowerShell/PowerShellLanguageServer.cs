@@ -1,16 +1,14 @@
-using System.Diagnostics;
-using System.IO;
 using System.Text.Json;
 using Builder.Extensions.Api;
 using Builder.Extensions.Lsp;
-using static Builder.Windows.Extensions.GoLspPayload;
+using static Builder.Extensions.Lsp.LspJson;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.PowerShell;
 
 // The host owns approval, process lifetime and navigation. The adapter consumes only
 // the supplied editor snapshots; neither analysis nor a point query saves the file.
-internal sealed class PowerShellLanguageServer(PowerShellTools tools, string settings, string root,
-    MsBuildLocalFile.Identity identity, bool workspace, object launchLock, Func<IDisposable> lockPolicy, Func<bool> authorized)
+internal sealed class PowerShellLanguageServer(string root, bool workspace, Func<CancellationToken, IPowerShellLaunch> prepare,
+    object launchLock, Func<IDisposable> lockPolicy, Func<bool> authorized)
     : IAsyncSourceAnalysisExtension
 {
     internal const int MaxSourceLength = 512 * 1024;
@@ -19,7 +17,7 @@ internal sealed class PowerShellLanguageServer(PowerShellTools tools, string set
     private readonly SemaphoreSlim documentOrder = new(1);
     private readonly Dictionary<string, Overlay> overlays = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource stopped = new();
-    private GoLspRpc? rpc;
+    private ILspClientTransport? rpc;
     private SourceHighlightKind[] legend = [];
     private bool semanticTokens, definitions;
     private int version;
@@ -31,7 +29,7 @@ internal sealed class PowerShellLanguageServer(PowerShellTools tools, string set
 
     internal void Stop()
     {
-        GoLspRpc? transport;
+        ILspClientTransport? transport;
         lock (launchLock)
         {
             if (IsStopped) return;
@@ -64,7 +62,7 @@ internal sealed class PowerShellLanguageServer(PowerShellTools tools, string set
         WithDocumentAsync<int?>(document, async (transport, text, uri, _overlay, token) =>
         {
             if (!definitions) return null;
-            var positions = new GoLspPositions(text); // server input has no lone CR; both use UTF-16 columns
+            var positions = new LfLspPositions(text); // server input has no lone CR; both use UTF-16 columns
             if (!positions.TryPosition(offset, out var position)) return null;
             var result = await RequestAsync(transport, "textDocument/definition", new { textDocument = new { uri }, position }, token).ConfigureAwait(false);
             if (result.ValueKind == JsonValueKind.Array)
@@ -78,7 +76,7 @@ internal sealed class PowerShellLanguageServer(PowerShellTools tools, string set
         }, cancellation);
 
     private async Task<T?> WithDocumentAsync<T>(IExtensionDocument document,
-        Func<GoLspRpc, string, string, Overlay, CancellationToken, Task<T>> operation, CancellationToken cancellation)
+        Func<ILspClientTransport, string, string, Overlay, CancellationToken, Task<T>> operation, CancellationToken cancellation)
     {
         if (document.Text.Length > MaxSourceLength) return default;
         var uri = new Uri(document.FilePath).AbsoluteUri;
@@ -117,7 +115,7 @@ internal sealed class PowerShellLanguageServer(PowerShellTools tools, string set
         finally { documentOrder.Release(); }
     }
 
-    private async Task<Overlay> SynchronizeAsync(GoLspRpc transport, string uri, string path, Overlay? previous,
+    private async Task<Overlay> SynchronizeAsync(ILspClientTransport transport, string uri, string path, Overlay? previous,
         string text, CancellationToken token)
     {
         if (previous?.Text == text) return previous;
@@ -161,67 +159,34 @@ internal sealed class PowerShellLanguageServer(PowerShellTools tools, string set
         finally { documentOrder.Release(); }
     }
 
-    private static async Task<JsonElement> ReceiveDiagnosticsAsync(GoLspRpc transport, DiagnosticRequest request, CancellationToken token)
+    private static async Task<JsonElement> ReceiveDiagnosticsAsync(ILspClientTransport transport, DiagnosticRequest request, CancellationToken token)
     {
         if (await Task.WhenAny(request.Published.Task, transport.Completion).WaitAsync(token).ConfigureAwait(false) != request.Published.Task)
             throw new IOException("PowerShell Editor Services stopped.");
         return await request.Published.Task.ConfigureAwait(false);
     }
 
-    private async Task<GoLspRpc> StartAsync(CancellationToken token)
+    private async Task<ILspClientTransport> StartAsync(CancellationToken token)
     {
         var transport = await Task.Run(() =>
         {
             token.ThrowIfCancellationRequested();
-            var sessionRoot = Path.Combine(settings, "powershell-sessions");
-            Directory.CreateDirectory(sessionRoot);
-            if (MsBuildLocalFile.DirectoryIdentity(sessionRoot) is not { } sessionIdentity)
-                throw new IOException("The PowerShell session location is redirected.");
-            var scratch = Path.Combine(sessionRoot, Guid.NewGuid().ToString("N"));
-            var rootPins = MsBuildLocalFile.PinDirectoryPath(root, identity);
-            IDisposable? sessionPins = null;
-            PowerShellToolchain.VerifiedPayload? payload = null;
+            var launch = prepare(token);
             try
             {
-                // Hash on the worker, outside the policy lock; retain verified handles
-                // through the child lifetime so repair cannot replace its dependencies.
-                payload = PowerShellToolchain.VerifyInstalled(settings, token);
-                if (payload?.Tools != tools) throw new IOException("The installed PowerShell payload could not be verified.");
-                sessionPins = MsBuildLocalFile.PinDirectoryPath(sessionRoot, sessionIdentity);
-                Directory.CreateDirectory(scratch);
-                var workingDirectory = workspace ? root : scratch;
-                var start = new ProcessStartInfo(tools.Runtime)
-                {
-                    WorkingDirectory = workingDirectory, UseShellExecute = false, CreateNoWindow = true,
-                    RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-                };
-                foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-File", tools.Bootstrap,
-                    "-HostName", "Builder", "-HostProfileId", "Builder", "-HostVersion", "1.0.0", "-BundledModulesPath", tools.BundledModules,
-                    "-LogLevel", "None", "-SessionDetailsPath", Path.Combine(scratch, "session.json"), "-LanguageServiceOnly", "-Stdio" })
-                    start.ArgumentList.Add(argument);
-                start.Environment["PSModulePath"] = Path.Combine(Path.GetDirectoryName(tools.Runtime)!, "Modules");
-                start.Environment["POWERSHELL_TELEMETRY_OPTOUT"] = "1";
-                start.Environment["POWERSHELL_UPDATECHECK"] = "Off";
                 lock (launchLock)
                 {
                     token.ThrowIfCancellationRequested();
                     using var policy = lockPolicy();
                     if (IsStopped || !authorized())
                         throw new IOException("PowerShell Editor Services is no longer authorized or installed.");
-                    var launched = new GoLspRpc(start, OnNotification, ClientRequest);
+                    var launched = launch.Start(OnNotification, ClientRequest);
                     Volatile.Write(ref rpc, launched);
-                    _ = FinishAsync(launched, rootPins, sessionPins, payload, scratch);
+                    _ = FinishAsync(launched, launch);
                     return launched;
                 }
             }
-            catch
-            {
-                rootPins.Dispose();
-                sessionPins?.Dispose();
-                payload?.Dispose();
-                DeleteScratch(scratch);
-                throw;
-            }
+            catch { launch.Dispose(); throw; }
         }, token).ConfigureAwait(false);
         try
         {
@@ -249,15 +214,12 @@ internal sealed class PowerShellLanguageServer(PowerShellTools tools, string set
         catch { Stop(); throw; }
     }
 
-    private async Task FinishAsync(GoLspRpc transport, IDisposable rootPins, IDisposable sessionPins, IDisposable payload, string scratch)
+    private async Task FinishAsync(ILspClientTransport transport, IPowerShellLaunch launch)
     {
         try { await transport.Completion.ConfigureAwait(false); }
         finally
         {
-            rootPins.Dispose();
-            sessionPins.Dispose();
-            payload.Dispose();
-            DeleteScratch(scratch);
+            launch.Dispose();
             ended.TrySetResult();
         }
     }
@@ -279,14 +241,8 @@ internal sealed class PowerShellLanguageServer(PowerShellTools tools, string set
         _ => (false, null), // no commands, prompts, debugger, or server-initiated edits
     };
 
-    private static async Task<JsonElement> RequestAsync(GoLspRpc transport, string method, object parameters, CancellationToken token) =>
+    private static async Task<JsonElement> RequestAsync(ILspClientTransport transport, string method, object parameters, CancellationToken token) =>
         await (await transport.BeginRequestAsync(method, parameters, token).ConfigureAwait(false)).ConfigureAwait(false);
-
-    private static void DeleteScratch(string path)
-    {
-        try { Directory.Delete(path, recursive: true); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-    }
 
     private static string? DocumentPath(string? value) => Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.IsFile && !uri.IsUnc
         ? char.ToUpperInvariant(uri.LocalPath[0]) + uri.LocalPath[1..] : null;

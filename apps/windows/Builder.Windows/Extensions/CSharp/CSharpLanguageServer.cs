@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using Builder.Extensions.Lsp;
+using static Builder.Extensions.Lsp.LspJson;
 using static Builder.Windows.Extensions.GoLspPayload;
 
 namespace Builder.Windows.Extensions;
@@ -25,7 +27,7 @@ internal sealed class CSharpLanguageServer : IDisposable
     private readonly TaskCompletionSource configurationRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource? projectLoaded;
     private Task<Session>? startup;
-    private GoLspRpc? transport;
+    private WindowsLspTransport? transport;
     private IDisposable? rootPins;
     private int wireVersion;
 
@@ -245,7 +247,7 @@ internal sealed class CSharpLanguageServer : IDisposable
             await documentOrder.WaitAsync(lifetime.Token).ConfigureAwait(false);
             try
             {
-                GoLspRpc? rpc;
+                WindowsLspTransport? rpc;
                 Snapshot snapshot;
                 lock (sync)
                 {
@@ -276,7 +278,7 @@ internal sealed class CSharpLanguageServer : IDisposable
 
     private async Task<Session> StartAsync()
     {
-        GoLspRpc rpc;
+        WindowsLspTransport rpc;
         var start = StartInfo();
         lock (launchLock)
         lock (sync)
@@ -397,7 +399,7 @@ internal sealed class CSharpLanguageServer : IDisposable
         return budget;
     }
 
-    private static async Task WaitForAsync(GoLspRpc rpc, Task signal, CancellationToken cancellation)
+    private static async Task WaitForAsync(WindowsLspTransport rpc, Task signal, CancellationToken cancellation)
     {
         await Task.WhenAny(signal, rpc.Completion).WaitAsync(cancellation).ConfigureAwait(false);
         if (!signal.IsCompletedSuccessfully || rpc.IsStopped) throw new IOException("The C# language server connection closed.");
@@ -455,7 +457,7 @@ internal sealed class CSharpLanguageServer : IDisposable
     private static string RequireLocal(string path) => MsBuildLocalFile.IsLocalPath(path)
         ? NormalizeDrive(Path.GetFullPath(path)) : throw new ArgumentException("A fully qualified local path is required.", nameof(path));
 
-    private static GoLspPositions Positions(string source)
+    private static LfLspPositions Positions(string source)
     {
         // Roslyn uses SourceText lines (CR/LF/CRLF, NEL, LS and PS); preserve all raw UTF-16 offsets.
         char[]? normalized = null;
@@ -487,6 +489,6 @@ internal sealed class CSharpLanguageServer : IDisposable
         }
     }
 
-    private sealed record Session(GoLspRpc Rpc, string[] Legend);
-    private sealed record Snapshot(string Path, string Uri, string Source, int Version, int WireVersion, GoLspPositions Positions);
+    private sealed record Session(WindowsLspTransport Rpc, string[] Legend);
+    private sealed record Snapshot(string Path, string Uri, string Source, int Version, int WireVersion, LfLspPositions Positions);
 }

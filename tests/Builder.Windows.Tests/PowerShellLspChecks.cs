@@ -2,9 +2,11 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Builder.Extensions.Api;
+using Builder.Extensions.PowerShell;
 using Builder.Windows;
 using Builder.Windows.Extensions;
 
@@ -15,6 +17,15 @@ internal static class PowerShellLspChecks
 
     internal static async Task VerifyRejectedDownloadsAsync(string root)
     {
+        var adapter = typeof(PowerShellLanguageServer).Assembly;
+        if (adapter.GetName().Name != "Builder.Extensions.PowerShell" ||
+            adapter.GetCustomAttributes(typeof(TargetFrameworkAttribute), false).SingleOrDefault() is not
+                TargetFrameworkAttribute { FrameworkName: ".NETCoreApp,Version=v10.0" } ||
+            adapter.GetReferencedAssemblies().Any(reference => reference.Name is
+                "Builder" or "Builder.Core" or "PresentationCore" or "PresentationFramework" or "WindowsBase" ||
+                (reference.Name?.StartsWith("Builder.Extensions.", StringComparison.Ordinal) == true &&
+                    reference.Name is not ("Builder.Extensions.Api" or "Builder.Extensions.Lsp"))))
+            throw new InvalidOperationException("The PowerShell adapter must live in a portable extension assembly without editor or sibling extension dependencies.");
         if (!PowerShellToolchain.IsSupported) return;
         VerifySetupNormalizesPayloadOwner();
         var corrupt = Path.Combine(root, "pses-corrupt");
@@ -173,7 +184,7 @@ internal static class PowerShellLspChecks
         var tools = PowerShellToolchain.Discover(settings)!;
         var root = Path.GetDirectoryName(path)!;
         var beforeLaunch = false;
-        var server = new PowerShellLanguageServer(tools, settings, root, MsBuildLocalFile.DirectoryIdentity(root)!.Value,
+        var server = PowerShellWorker.Create(tools, settings, root, MsBuildLocalFile.DirectoryIdentity(root)!.Value,
             true, new object(), () =>
             {
                 // This runs after the production verifier and before creating the real process.

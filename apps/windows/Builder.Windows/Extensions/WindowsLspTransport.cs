@@ -3,11 +3,11 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using Builder.Extensions.Lsp;
-using static Builder.Windows.Extensions.GoLspPayload;
+using static Builder.Extensions.Lsp.LspJson;
 
 namespace Builder.Windows.Extensions;
 
-internal sealed class GoLspRpc
+internal sealed class WindowsLspTransport : ILspClientTransport
 {
     private readonly ExtensionProcess process;
     private readonly LspConnection wire;
@@ -17,7 +17,7 @@ internal sealed class GoLspRpc
     private readonly Func<string, JsonElement, (bool Supported, object? Result)> clientRequest;
     private int lastId;
 
-    internal GoLspRpc(ProcessStartInfo start, Action<string, JsonElement> notification,
+    internal WindowsLspTransport(ProcessStartInfo start, Action<string, JsonElement> notification,
         Func<string, JsonElement, (bool Supported, object? Result)> clientRequest)
     {
         process = new(start);
@@ -27,22 +27,22 @@ internal sealed class GoLspRpc
         Completion = Task.Run(PumpAsync);
     }
 
-    internal int ProcessId => process.Id;
-    internal bool IsStopped => stopped.IsCancellationRequested;
-    internal Task Completion { get; }
+    public int ProcessId => process.Id;
+    public bool IsStopped => stopped.IsCancellationRequested;
+    public Task Completion { get; }
 
-    internal void Stop()
+    public void Stop()
     {
         process.Stop();
         stopped.Cancel();
     }
 
-    internal Task NotifyAsync(string method, object parameters) =>
+    public Task NotifyAsync(string method, object parameters) =>
         SendAsync(new { jsonrpc = "2.0", method, @params = parameters });
 
     // Finish the write before the caller releases its document-order gate, but let
     // other requests/overlays proceed while waiting for this request's reply.
-    internal async Task<Task<JsonElement>> BeginRequestAsync(string method, object parameters, CancellationToken cancellation)
+    public async Task<Task<JsonElement>> BeginRequestAsync(string method, object parameters, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
         var id = Interlocked.Increment(ref lastId);

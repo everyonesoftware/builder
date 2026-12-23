@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Builder.Core;
+using Builder.Extensions.PowerShell;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;

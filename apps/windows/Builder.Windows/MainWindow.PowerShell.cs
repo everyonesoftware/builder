@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Builder.Extensions.PowerShell;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
@@ -135,7 +136,7 @@ public partial class MainWindow
         if (powerShellServers.TryGetValue(scope, out var current)) return current;
         // Standalone consent is captured by session creation and is revoked by Stop()
         // under the same launch lock. Durable settings and workspace grant are reread at launch.
-        var server = new PowerShellLanguageServer(tools, powerShellSettings, scope.Root, scope.Identity, scope.Standalone is null,
+        var server = PowerShellWorker.Create(tools, powerShellSettings, scope.Root, scope.Identity, scope.Standalone is null,
             goLaunchPolicyLock, LockExtensionModeStore, () => DurablePowerShellAllowed(scope));
         powerShellServers.Add(scope, server);
         powerShellPolicyMonitor.Start();

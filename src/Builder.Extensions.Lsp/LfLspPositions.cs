@@ -1,16 +1,16 @@
 using System.Text.Json;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.Lsp;
 
-internal readonly record struct GoLspPosition(int Line, int Character);
+public readonly record struct LfLspPosition(int Line, int Character);
 
-// gopls counts physical LF lines (not go/token //line directives). Columns are UTF-16.
-internal sealed class GoLspPositions
+// Maps physical LF lines and UTF-16 columns for clients that normalize lone CR before sending.
+public sealed class LfLspPositions
 {
     private readonly string source;
     private readonly int[] starts;
 
-    internal GoLspPositions(string source)
+    public LfLspPositions(string source)
     {
         this.source = source;
         var lines = new List<int> { 0 };
@@ -19,7 +19,7 @@ internal sealed class GoLspPositions
         starts = [.. lines];
     }
 
-    internal bool TryOffset(int line, int character, out int offset)
+    public bool TryOffset(int line, int character, out int offset)
     {
         offset = 0;
         if ((uint)line >= (uint)starts.Length || character < 0 || character > LineEnd(line) - starts[line])
@@ -28,7 +28,7 @@ internal sealed class GoLspPositions
         return IsBoundary(offset);
     }
 
-    internal bool TryPosition(int offset, out GoLspPosition position)
+    public bool TryPosition(int offset, out LfLspPosition position)
     {
         position = default;
         if ((uint)offset > (uint)source.Length || !IsBoundary(offset)) return false;
@@ -38,11 +38,11 @@ internal sealed class GoLspPositions
         return true;
     }
 
-    internal bool TryRange(JsonElement range, out int start, out int length)
+    public bool TryRange(JsonElement range, out int start, out int length)
     {
         start = length = 0;
-        if (!GoLspPayload.TryProperty(range, "start", out var from) || !TryOffset(from, out start) ||
-            !GoLspPayload.TryProperty(range, "end", out var to) || !TryOffset(to, out var end) || end < start)
+        if (!LspJson.TryProperty(range, "start", out var from) || !TryOffset(from, out start) ||
+            !LspJson.TryProperty(range, "end", out var to) || !TryOffset(to, out var end) || end < start)
             return false;
         length = end - start;
         return true;
@@ -51,8 +51,8 @@ internal sealed class GoLspPositions
     private bool TryOffset(JsonElement position, out int offset)
     {
         offset = 0;
-        return GoLspPayload.TryInt(position, "line", out var line) &&
-            GoLspPayload.TryInt(position, "character", out var character) && TryOffset(line, character, out offset);
+        return LspJson.TryInt(position, "line", out var line) &&
+            LspJson.TryInt(position, "character", out var character) && TryOffset(line, character, out offset);
     }
 
     private int LineEnd(int line)
