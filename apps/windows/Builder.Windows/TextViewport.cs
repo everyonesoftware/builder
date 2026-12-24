@@ -556,12 +556,18 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
     public void PageDown() => SetVerticalOffset(VerticalOffset + ViewportHeight);
     public void PageLeft() => SetHorizontalOffset(HorizontalOffset - ViewportWidth);
     public void PageRight() => SetHorizontalOffset(HorizontalOffset + ViewportWidth);
-    public void MouseWheelUp() => SetVerticalOffset(WheelOffset(VerticalOffset, ViewportHeight, -1));
-    public void MouseWheelDown() => SetVerticalOffset(WheelOffset(VerticalOffset, ViewportHeight, 1));
-    public void MouseWheelLeft() => SetHorizontalOffset(WheelOffset(HorizontalOffset, ViewportWidth, -1));
-    public void MouseWheelRight() => SetHorizontalOffset(WheelOffset(HorizontalOffset, ViewportWidth, 1));
-    private static double WheelOffset(double current, double page, int direction) =>
-        current + direction * (SystemParameters.WheelScrollLines < 0 ? page : RowHeight * SystemParameters.WheelScrollLines);
+    public void MouseWheelUp() => ScrollWheel(Mouse.MouseWheelDeltaForOneLine, horizontal: false);
+    public void MouseWheelDown() => ScrollWheel(-Mouse.MouseWheelDeltaForOneLine, horizontal: false);
+    public void MouseWheelLeft() => ScrollWheel(Mouse.MouseWheelDeltaForOneLine, horizontal: true);
+    public void MouseWheelRight() => ScrollWheel(-Mouse.MouseWheelDeltaForOneLine, horizontal: true);
+
+    internal void ScrollWheel(int delta, bool horizontal)
+    {
+        var lines = SystemParameters.WheelScrollLines;
+        var distance = lines < 0 ? (horizontal ? ViewportWidth : ViewportHeight) : RowHeight * lines;
+        var offset = horizontal ? HorizontalOffset : VerticalOffset;
+        SetOffset(offset - distance * delta / Mouse.MouseWheelDeltaForOneLine, horizontal);
+    }
     public Rect MakeVisible(Visual visual, Rect rectangle) => rectangle;
 
     protected override AutomationPeer OnCreateAutomationPeer() => new ViewportPeer(this);

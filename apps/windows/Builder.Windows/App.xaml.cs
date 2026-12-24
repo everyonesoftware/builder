@@ -11,10 +11,18 @@ public partial class App : Application
 
     private static void OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (Keyboard.Modifiers != ModifierKeys.Shift || e.Delta == 0) return;
+        var viewer = (ScrollViewer)sender;
+        var horizontal = Keyboard.Modifiers == ModifierKeys.Shift;
+        if (viewer.Content is TextViewport viewport && viewport.ScrollOwner == viewer)
+        {
+            // WPF's IScrollInfo wheel callbacks carry direction but not delta.
+            viewport.ScrollWheel(e.Delta, horizontal);
+            e.Handled = true;
+            return;
+        }
+        if (!horizontal || e.Delta == 0) return;
 
         e.Handled = true;
-        var viewer = (ScrollViewer)sender;
         var right = e.Delta < 0;
         var lines = SystemParameters.WheelScrollLines;
         if (lines < 0)

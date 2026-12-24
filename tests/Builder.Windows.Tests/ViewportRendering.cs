@@ -1,7 +1,9 @@
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Builder.Core;
@@ -9,6 +11,92 @@ using Builder.Windows;
 
 internal static class ViewportRendering
 {
+    public static void CheckWheel(string root)
+    {
+        var path = Path.Combine(root, "precise-wheel.txt");
+        File.WriteAllText(path, string.Join('\n', Enumerable.Repeat(new string('x', 150), 200)));
+        var document = TextDocument.Open(path);
+        ExceptionDispatchInfo? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                RuntimeHelpers.RunClassConstructor(typeof(App).TypeHandle);
+                var view = new FileDocumentView();
+                view.ShowResult(document, null);
+                view.Measure(new Size(400, 300));
+                view.Arrange(new Rect(0, 0, 400, 300));
+                view.UpdateLayout();
+                var viewport = view.Viewport;
+                if (viewport.ScrollOwner != view.SourceScroll || viewport.ViewportHeight <= 0)
+                    throw new InvalidOperationException("The wheel fixture must use the laid-out document scroller.");
+
+                const int notch = 120;
+                const int smallDelta = 15;
+                var distance = SystemParameters.WheelScrollLines < 0
+                    ? viewport.ViewportHeight
+                    : 22 * SystemParameters.WheelScrollLines;
+                var maxY = viewport.ExtentHeight - viewport.ViewportHeight;
+                var startingOffset = Math.Min(viewport.ViewportHeight, maxY);
+                viewport.SetVerticalOffset(startingOffset);
+                Wheel(-notch);
+                Offset(Math.Min(maxY, startingOffset + distance), "a full wheel notch");
+                viewport.SetVerticalOffset(startingOffset);
+                for (var i = 1; i <= notch / smallDelta; i++)
+                {
+                    Wheel(-smallDelta);
+                    Offset(Math.Min(maxY, startingOffset + i * distance * smallDelta / notch), $"precision wheel event {i}");
+                }
+                var afterReverse = Math.Max(0, Math.Min(maxY, startingOffset + distance) - distance * smallDelta / notch);
+                Wheel(smallDelta);
+                Offset(afterReverse, "a reverse precision wheel event");
+                Wheel(0);
+                Offset(afterReverse, "a zero wheel event");
+                viewport.SetVerticalOffset(0);
+                Wheel(smallDelta);
+                Wheel(-smallDelta);
+                Offset(Math.Min(maxY, distance * smallDelta / notch), "reversing immediately at the top edge");
+
+                viewport.SetVerticalOffset(0);
+                var maxX = viewport.ExtentWidth - viewport.ViewportWidth;
+                var horizontalDistance = SystemParameters.WheelScrollLines < 0 ? viewport.ViewportWidth : distance;
+                viewport.ScrollWheel(-smallDelta, horizontal: true);
+                Offset(0, "a horizontal precision step", Math.Min(maxX, horizontalDistance * smallDelta / notch));
+                viewport.SetHorizontalOffset(0);
+                viewport.ScrollWheel(-notch, horizontal: true);
+                Offset(0, "a horizontal full notch", Math.Min(maxX, horizontalDistance));
+                Console.WriteLine($"PASS document precision wheel: {smallDelta} delta → {distance * smallDelta / notch:F2} DIPs; one notch → {distance:F2} DIPs");
+
+                void Wheel(int delta)
+                {
+                    var args = new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, delta) { RoutedEvent = Mouse.PreviewMouseWheelEvent };
+                    viewport.RaiseEvent(args);
+                    if (args.Handled) return;
+                    args.RoutedEvent = Mouse.MouseWheelEvent;
+                    viewport.RaiseEvent(args);
+                }
+
+                void Offset(double expected, string action, double expectedX = 0)
+                {
+                    view.UpdateLayout();
+                    if (Math.Abs(viewport.VerticalOffset - expected) > 0.01 ||
+                        Math.Abs(view.SourceScroll.VerticalOffset - expected) > 0.01 ||
+                        Math.Abs(viewport.HorizontalOffset - expectedX) > 0.01 ||
+                        Math.Abs(view.SourceScroll.HorizontalOffset - expectedX) > 0.01)
+                        throw new InvalidOperationException($"Document scrolling after {action}: expected ({expectedX:F2}, {expected:F2}), got " +
+                            $"({viewport.HorizontalOffset:F2}, {viewport.VerticalOffset:F2}); scrollbar offsets " +
+                            $"({view.SourceScroll.HorizontalOffset:F2}, {view.SourceScroll.VerticalOffset:F2}).");
+                }
+            }
+            catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        failure?.Throw();
+        File.Delete(path);
+    }
+
     public static void Check(string root)
     {
         var path = Path.Combine(root, "long.txt");

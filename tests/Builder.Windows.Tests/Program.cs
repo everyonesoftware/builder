@@ -76,6 +76,11 @@ try
         ViewportEditing.Check(root);
         return;
     }
+    if (args[0] == "--document-wheel")
+    {
+        ViewportRendering.CheckWheel(root);
+        return;
+    }
     var installedSmoke = args.Length == 2;
     if (!installedSmoke)
     {
@@ -84,6 +89,7 @@ try
         GoToolchainChecks.RunAsync().GetAwaiter().GetResult();
         RoslynToolchainChecks.RunAsync().GetAwaiter().GetResult();
         ViewportRendering.Check(root);
+        ViewportRendering.CheckWheel(root);
         ViewportEditing.Check(root);
         DocumentViews.Check(root);
         if (args[0] == "--render-only") return;
