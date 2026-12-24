@@ -1,11 +1,14 @@
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Builder.Core;
 using Builder.Windows;
 
@@ -67,6 +70,52 @@ internal static class ViewportRendering
                 Offset(0, "a horizontal full notch", Math.Min(maxX, horizontalDistance));
                 Console.WriteLine($"PASS document precision wheel: {smallDelta} delta → {distance * smallDelta / notch:F2} DIPs; one notch → {distance:F2} DIPs");
 
+                using var host = new HwndSource(new HwndSourceParameters("Builder horizontal wheel fixture", 400, 300)
+                {
+                    PositionX = -500,
+                    PositionY = -400,
+                    WindowStyle = unchecked((int)0x80000000) // Hidden WS_POPUP.
+                });
+                view.Width = 400;
+                view.Height = 300;
+                host.SizeToContent = SizeToContent.WidthAndHeight;
+                host.RootVisual = view;
+                view.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+                view.UpdateLayout();
+                var inside = viewport.PointToScreen(new Point(40, 40));
+                var breadcrumb = view.DocumentBreadcrumb.PointToScreen(new Point(20, 4));
+                if (inside.X >= 0 || inside.Y >= 0 || maxX <= 0)
+                    throw new InvalidOperationException("The native wheel fixture must have horizontal overflow and negative screen coordinates.");
+                var step = horizontalDistance * smallDelta / notch;
+                viewport.SetHorizontalOffset(0);
+                viewport.SetVerticalOffset(startingOffset);
+                NativeHorizontalWheel(inside, smallDelta);
+                Offset(startingOffset, "a native sideways gesture to the right", Math.Min(maxX, step));
+                NativeHorizontalWheel(breadcrumb, -smallDelta);
+                Offset(startingOffset, "a sideways gesture over the breadcrumb", Math.Min(maxX, step));
+                NativeHorizontalWheel(inside, -smallDelta);
+                Offset(startingOffset, "a native sideways gesture to the left");
+                viewport.SetHorizontalOffset(maxX);
+                NativeHorizontalWheel(inside, smallDelta);
+                Offset(startingOffset, "a native sideways gesture at the right edge", maxX);
+                NativeHorizontalWheel(inside, -smallDelta);
+                Offset(startingOffset, "reversing at the right edge", Math.Max(0, maxX - step));
+                host.RootVisual = null;
+                NativeHorizontalWheel(inside, smallDelta);
+                Offset(startingOffset, "a sideways gesture after detaching the editor", Math.Max(0, maxX - step));
+                host.RootVisual = view;
+                view.UpdateLayout();
+                NativeHorizontalWheel(viewport.PointToScreen(new Point(40, 40)), smallDelta);
+                Offset(startingOffset, "a sideways gesture after reattaching the editor", maxX);
+                Console.WriteLine("PASS native horizontal wheel routes only to the document viewport, preserving vertical position");
+
+                void NativeHorizontalWheel(Point screen, int delta)
+                {
+                    const int horizontalWheelMessage = 0x020E;
+                    var point = (ushort)(int)screen.X | ((int)(ushort)(int)screen.Y << 16);
+                    SendMessage(host.Handle, horizontalWheelMessage, delta << 16, point);
+                }
+
                 void Wheel(int delta)
                 {
                     var args = new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, delta) { RoutedEvent = Mouse.PreviewMouseWheelEvent };
@@ -96,6 +145,9 @@ internal static class ViewportRendering
         failure?.Throw();
         File.Delete(path);
     }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern nint SendMessage(nint window, int message, nint wParam, nint lParam);
 
     public static void Check(string root)
     {

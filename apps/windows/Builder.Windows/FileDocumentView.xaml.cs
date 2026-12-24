@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using Builder.Core;
 using Builder.Windows.Extensions;
 using ExtensionApi = Builder.Extensions.Api;
@@ -12,7 +13,38 @@ internal enum MarkdownViewMode { Source, Split, Preview }
 
 public partial class FileDocumentView : UserControl
 {
-    internal FileDocumentView() => InitializeComponent();
+    private const int WmMouseHWheel = 0x020E;
+    private readonly HwndSourceHook horizontalWheelHook;
+
+    internal FileDocumentView()
+    {
+        InitializeComponent();
+        horizontalWheelHook = OnHorizontalWheel;
+        PresentationSource.AddSourceChangedHandler(this, HorizontalWheelSourceChanged);
+    }
+
+    private void HorizontalWheelSourceChanged(object sender, SourceChangedEventArgs e)
+    {
+        if (e.OldSource is HwndSource { IsDisposed: false } oldSource) oldSource.RemoveHook(horizontalWheelHook);
+        if (e.NewSource is HwndSource newSource) newSource.AddHook(horizontalWheelHook);
+    }
+
+    private nint OnHorizontalWheel(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        if (message != WmMouseHWheel || Document is null || !Viewport.IsVisible || !Viewport.IsEnabled ||
+            Viewport.ScrollOwner != SourceScroll || HwndSource.FromHwnd(hwnd)?.RootVisual is not UIElement root)
+            return 0;
+
+        // Native wheel coordinates are signed screen pixels, including on monitors left of or above the primary one.
+        var point = new Point(unchecked((short)lParam), unchecked((short)(lParam >> 16)));
+        if (root.InputHitTest(root.PointFromScreen(point)) != Viewport) return 0;
+
+        // WM_MOUSEHWHEEL is positive to the right, opposite to Shift+vertical wheel.
+        var delta = unchecked((short)(wParam >> 16));
+        Viewport.ScrollWheel(-delta, horizontal: true);
+        handled = true;
+        return 0;
+    }
 
     internal void SetBreadcrumb(string path, string? relativePath)
     {
