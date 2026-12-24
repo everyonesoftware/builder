@@ -1,0 +1,11 @@
+--- a/src/VirtualTerminal.WPF/VirtualTerminal.WPF.csproj
++++ b/src/VirtualTerminal.WPF/VirtualTerminal.WPF.csproj
+@@ -40,7 +40,7 @@
+   </ItemGroup>
+ 
+   <ItemGroup>
+-    <ProjectReference Include="..\..\src\VirtualTerminal\VirtualTerminal.csproj" />
++    <PackageReference Include="VirtualTerminal" Version="[1.14.0]" />
+   </ItemGroup>
+ 
+ </Project>

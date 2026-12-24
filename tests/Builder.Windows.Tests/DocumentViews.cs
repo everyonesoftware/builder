@@ -52,6 +52,7 @@ internal static partial class DocumentViews
                         else if (languageOnly == "--document-breadcrumbs") CheckDocumentBreadcrumbs(window, root);
                         else if (languageOnly == "--markdown-icon") CheckMarkdownIcon(window);
                         else if (languageOnly == "--terminal-selection") TerminalSelectionTests.Run();
+                        else if (languageOnly == "--terminal-automation") TerminalSelectionTests.RunAutomation();
                         else if (languageOnly == "--extension-artwork") CheckExtensionArtwork(window, root);
                         else if (languageOnly == "--roslyn-live") CheckCSharpProjectCommands(window, root, roslynExecutable);
                         else if (languageOnly is "--extension-modes" or "--extension-modes-native")
@@ -123,6 +124,7 @@ internal static partial class DocumentViews
                     finally { artwork.Close(); }
                     TerminalSessionTests.Run(root);
                     TerminalSelectionTests.Run();
+                    TerminalSelectionTests.RunAutomation();
                     var breadcrumbs = new MainWindow(Path.Combine(root, "breadcrumb-settings"));
                     try { CheckDocumentBreadcrumbs(breadcrumbs, root); }
                     finally { breadcrumbs.Close(); }

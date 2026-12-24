@@ -1,4 +1,6 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -8,6 +10,27 @@ using VirtualTerminal.Session;
 
 internal static class TerminalSelectionTests
 {
+    internal static void RunAutomation()
+    {
+        using var session = new FixtureSession();
+        using var terminal = new TerminalControl { Width = 480, Height = 120, Session = session };
+        terminal.Measure(new Size(480, 120));
+        terminal.Arrange(new Rect(0, 0, 480, 120));
+        session.Receive("Existing terminal output");
+
+        // WPF can create a peer before connecting it to the automation tree.
+        var peer = UIElementAutomationPeer.CreatePeerForElement(terminal);
+        if (peer?.GetPattern(PatternInterface.Text) is not ITextProvider text ||
+            !text.DocumentRange.GetText(-1).Contains("Existing terminal output", StringComparison.Ordinal))
+            throw new InvalidOperationException("The new terminal peer must expose output already in the buffer.");
+
+        session.Receive("\r\nNew terminal output");
+        terminal.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        if (!text.DocumentRange.GetText(-1).Contains("New terminal output", StringComparison.Ordinal))
+            throw new InvalidOperationException("The terminal peer must expose fresh output even while disconnected.");
+        Console.WriteLine("PASS WPF terminal automation: preexisting and subsequent output before provider attachment");
+    }
+
     internal static void Run()
     {
         var screen = Color.FromRgb(24, 24, 24);

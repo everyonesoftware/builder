@@ -1,0 +1,30 @@
+--- a/src/VirtualTerminal.WPF/Automation/TerminalControlAutomationPeer.cs
++++ b/src/VirtualTerminal.WPF/Automation/TerminalControlAutomationPeer.cs
+@@ -12,12 +12,13 @@
+ /// </summary>
+ internal sealed class TerminalControlAutomationPeer : FrameworkElementAutomationPeer, ITextProvider
+ {
+-    private string _text = string.Empty;
++    private string _text;
+ 
+     public TerminalControlAutomationPeer(TerminalControl owner)
+         : base(owner)
+     {
+-        UpdateText();
++        // WPF has not connected this peer to the automation tree yet.
++        _text = owner.GetAccessibleText();
+     }
+ 
+     private TerminalControl TerminalControl => (TerminalControl)Owner;
+@@ -101,10 +102,7 @@
+         _text = newText;
+ 
+         RaisePropertyChangedEvent(ValuePatternIdentifiers.ValueProperty, oldText, newText);
+-        AutomationInteropProvider.RaiseAutomationEvent(
+-            TextPattern.TextChangedEvent,
+-            ProviderFromPeer(this),
+-            new AutomationEventArgs(TextPattern.TextChangedEvent));
++        RaiseAutomationEvent(AutomationEvents.TextPatternOnTextChanged);
+     }
+ 
+     /// <summary>
