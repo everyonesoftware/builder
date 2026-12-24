@@ -306,6 +306,8 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
+        plainClickStart = null;
+        completedPlainClick = false;
         documentationHover?.Leave();
         ClearWarningHover();
     }

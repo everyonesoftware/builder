@@ -44,23 +44,29 @@ public sealed partial class TextViewport
         return (uint)index < (uint)rows.Count ? rows[index] : null;
     }
 
-    internal int? CaretAt(Point point)
+    internal int? CaretAt(Point point) => CaretAt(point, out _);
+
+    private int? CaretAt(Point point, out int? character)
     {
+        character = null;
         if (document is null || point.Y < 0 || point.Y >= ViewportHeight) return null;
         PrepareRows();
         var visual = (int)((point.Y + VerticalOffset) / RowHeight);
         if (visual >= document.LineCount + inlays.Length) return document.Text.Length;
         var index = visual - firstRow;
         if ((uint)index >= (uint)rows.Count || rows[index] is not { SourceLine: >= 0 } row) return null;
-        return CaretInRow(row, point.X < gutter ? 0 : point.X - SourceOrigin);
+        return CaretInRow(row, point.X < gutter ? -Inset : point.X - SourceOrigin, out character);
     }
 
-    private int CaretInRow(PaintRow row, double x)
+    private int CaretInRow(PaintRow row, double x, out int? character)
     {
+        character = null;
         var start = document!.GetLineStart(row.SourceLine);
-        if (x <= 0) return start;
-        if (DisplayHit(row, x) is not { } display) return start + document.GetLine(row.SourceLine).Length;
+        if (x < 0) return start;
+        if (DisplayHit(row, x) is not { } display) return x == 0 ? start : start + document.GetLine(row.SourceLine).Length;
         var left = NormalizeCaret(start + SourceColumn(row, display));
+        character = left;
+        if (x == 0) return start;
         var right = Neighbor(left, forward: true);
         var bounds = DisplayBounds(row, DisplayColumn(row, left - start), DisplayColumn(row, right - start));
         return !bounds.IsEmpty && x < bounds.Left + bounds.Width / 2 ? left : right;
@@ -134,7 +140,7 @@ public sealed partial class TextViewport
         PrepareRows();
         preferredColumn ??= CaretX(VisibleSourceRow(line) ?? FormatRow(line), document.GetPosition(CaretOffset).Column);
         var row = VisibleSourceRow(destination) ?? FormatRow(destination);
-        MoveCaret(CaretInRow(row, preferredColumn.Value), extend, keepColumn: true);
+        MoveCaret(CaretInRow(row, preferredColumn.Value, out _), extend, keepColumn: true);
     }
 
     private void RevealCaret()

@@ -33,6 +33,7 @@ internal static class ViewportEditing
         File.WriteAllText(path, original);
         var document = TextDocument.Open(path);
         CheckHomeNavigation(document);
+        CheckDoubleClickSelection(document);
         var viewport = new TextViewport();
         viewport.ShowDocument(document);
         Layout();
@@ -233,6 +234,73 @@ internal static class ViewportEditing
             viewport.Arrange(new Rect(0, 0, 200, 75));
             viewport.UpdateLayout();
         }
+    }
+
+    private static void CheckDoubleClickSelection(TextDocument document)
+    {
+        const string source = "first\r\n\tcafe\u0301_42.tail\r\n";
+        document = document.WithText(source);
+        var viewport = new TextViewport();
+        viewport.ShowDocument(document);
+        viewport.Measure(new Size(250, 100));
+        viewport.Arrange(new Rect(0, 0, 250, 100));
+        viewport.UpdateLayout();
+
+        var start = document.GetLineStart(1) + 1;
+        var separator = source.IndexOf('.');
+        var y = 28d;
+        var word = HitCaret(start + 2);
+        var lastHalf = HitCaret(separator);
+        Require(viewport.SelectAtPointer(word, 1, ModifierKeys.None), "Single click must reach the laid-out source.");
+        ExpectSelection(start + 2, start + 2, "Single click must place the caret without selecting the word.");
+        viewport.CompletePointerSelection(word);
+        Require(viewport.SelectAtPointer(word, 2, ModifierKeys.None), "Double-click must reach the laid-out source.");
+        ExpectSelection(start, separator, "Double-click must select the whole identifier, including its accent, underscore and digits.");
+        DoubleClick(lastHalf);
+        ExpectSelection(start, separator, "A click on the right half of the final glyph must select the clicked word, not its neighbor.");
+        var nextWord = HitCaret(separator + 3);
+        DoubleClick(nextWord);
+        ExpectSelection(separator + 1, source.LastIndexOf('\r'), "Punctuation must separate adjacent words.");
+        DoubleClick(new Point(230, y));
+        var end = source.LastIndexOf('\r');
+        ExpectSelection(end, end, "Double-clicking past the text must not select the last word.");
+
+        viewport.SelectAtPointer(word, 1, ModifierKeys.None);
+        viewport.CompletePointerSelection(nextWord);
+        viewport.SelectAtPointer(word, 2, ModifierKeys.None);
+        ExpectSelection(start + 2, start + 2, "A second press after a drag must place the caret, even when WPF reports ClickCount 2.");
+        viewport.CompletePointerSelection(nextWord);
+        ExpectSelection(start + 2, separator + 3, "Another drag must still work immediately after the first one.");
+
+        var justBeforeWord = new Point(word.X - 1, y);
+        var beforeOffset = viewport.CaretAt(justBeforeWord);
+        Require(beforeOffset is not null && beforeOffset != start + 2,
+            "The one-pixel drag fixture must straddle a caret boundary.");
+        viewport.SelectAtPointer(justBeforeWord, 1, ModifierKeys.None);
+        viewport.CompletePointerSelection(word);
+        viewport.SelectAtPointer(justBeforeWord, 2, ModifierKeys.None);
+        ExpectSelection(beforeOffset!.Value, beforeOffset.Value, "A short drag that selected text is not a click.");
+
+        viewport.SelectAtPointer(word, 1, ModifierKeys.None);
+        viewport.CompletePointerSelection(word);
+        viewport.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.MouseLeaveEvent });
+        viewport.SelectAtPointer(word, 2, ModifierKeys.None);
+        ExpectSelection(start + 2, start + 2, "A press after leaving the viewport must not use the earlier viewport click.");
+        Console.WriteLine("PASS Windows viewport double-click word selection");
+
+        void DoubleClick(Point point)
+        {
+            viewport.SelectAtPointer(point, 1, ModifierKeys.None);
+            viewport.CompletePointerSelection(point);
+            viewport.SelectAtPointer(point, 2, ModifierKeys.None);
+        }
+
+        Point HitCaret(int offset) => Enumerable.Range(0, 250).Select(x => new Point(x, y))
+            .First(point => viewport.CaretAt(point) == offset);
+
+        void ExpectSelection(int anchor, int caret, string message) =>
+            Require(viewport.CaptureNavigationPosition() is { } position && position.Anchor == anchor &&
+                position.Caret == caret, message);
     }
 
     private static void CheckHomeNavigation(TextDocument document)

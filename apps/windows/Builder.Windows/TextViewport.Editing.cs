@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -31,6 +32,8 @@ public sealed partial class TextViewport
     private int[] graphemes = [];
     private bool revealAfterMeasure;
     private DispatcherTimer? selectionDragTimer;
+    private Point? plainClickStart;
+    private bool completedPlainClick;
 
     internal Func<int, int, string, bool>? ReplaceText { get; set; }
     internal Func<IndentationContext, string?>? SuggestIndentation { get; set; }
@@ -61,6 +64,8 @@ public sealed partial class TextViewport
     private void ResetEditing()
     {
         EndSelectionDrag();
+        plainClickStart = null;
+        completedPlainClick = false;
         undo.Clear();
         redo.Clear();
         historyCharacters = 0;
@@ -323,26 +328,69 @@ public sealed partial class TextViewport
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonDown(e);
-        if (e.Handled || document is null || !IsEnabled || CaretAt(e.GetPosition(this)) is not { } offset) return;
+        if (!e.Handled) e.Handled = SelectAtPointer(e.GetPosition(this), e.ClickCount, Keyboard.Modifiers);
+    }
+
+    internal bool SelectAtPointer(Point point, int clickCount, ModifierKeys modifiers)
+    {
+        // WPF counts presses, including a press that became a drag.
+        var doubleClick = clickCount == 2 && completedPlainClick && modifiers == ModifierKeys.None;
+        completedPlainClick = false;
+        plainClickStart = null;
+        if (document is null || !IsEnabled || CaretAt(point, out var hit) is not { } offset) return false;
         ClearHovers();
         Focus();
-        MoveCaret(offset, Keyboard.Modifiers.HasFlag(ModifierKeys.Shift), reveal: false);
+        if (doubleClick && hit is { } character && WordAt(character) is { } word)
+        {
+            // A regular drag's mouse-up would shrink this selection back to the clicked caret.
+            preferredColumn = null;
+            SetSelection(word, reveal: false);
+            return true;
+        }
+        MoveCaret(offset, modifiers.HasFlag(ModifierKeys.Shift), reveal: false);
+        if (clickCount == 1 && modifiers == ModifierKeys.None) plainClickStart = point;
         CaptureMouse();
-        e.Handled = true;
+        return true;
+    }
+
+    private Selection? WordAt(int hit)
+    {
+        if (!IsWordCharacter(hit)) return null;
+        var (line, column) = document!.GetPosition(hit);
+        var lineStart = document.GetLineStart(line);
+        var elements = Graphemes(line);
+        var first = Array.BinarySearch(elements, column);
+        var end = first + 1;
+        while (first > 0 && IsWordCharacter(lineStart + elements[first - 1])) first--;
+        while (end < elements.Length && IsWordCharacter(lineStart + elements[end])) end++;
+        return new(lineStart + elements[first], lineStart +
+            (end < elements.Length ? elements[end] : document.GetLine(line).Length));
+
+        bool IsWordCharacter(int offset) => Rune.TryGetRuneAt(document!.Text, offset, out var rune) &&
+            (Rune.IsLetterOrDigit(rune) || Rune.GetUnicodeCategory(rune) == UnicodeCategory.ConnectorPunctuation);
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonUp(e);
         if (!IsMouseCaptured) return;
-        UpdateSelectionDrag(e.GetPosition(this));
-        EndSelectionDrag();
+        CompletePointerSelection(e.GetPosition(this));
         e.Handled = true;
+    }
+
+    internal void CompletePointerSelection(Point point)
+    {
+        UpdateSelectionDrag(point);
+        var completedClick = plainClickStart is not null;
+        plainClickStart = null;
+        EndSelectionDrag();
+        completedPlainClick = completedClick;
     }
 
     protected override void OnLostMouseCapture(MouseEventArgs e)
     {
         base.OnLostMouseCapture(e);
+        plainClickStart = null;
         selectionDragTimer?.Stop();
     }
 
@@ -354,14 +402,21 @@ public sealed partial class TextViewport
 
     private void UpdateSelectionDrag(Point point)
     {
+        if (plainClickStart is { } start && (Math.Abs(point.X - start.X) >= SystemParameters.MinimumHorizontalDragDistance ||
+            Math.Abs(point.Y - start.Y) >= SystemParameters.MinimumVerticalDragDistance)) plainClickStart = null;
         if (ViewportHeight <= 0 || ViewportWidth <= gutter) return;
         if (point.Y < 0) LineUp();
         else if (point.Y >= ViewportHeight) LineDown();
         if (point.X < gutter) LineLeft();
         else if (point.X >= ViewportWidth) LineRight();
         var bounded = new Point(Math.Clamp(point.X, gutter, ViewportWidth - 0.01), Math.Clamp(point.Y, 0, ViewportHeight - 0.01));
-        if (CaretAt(bounded) is { } offset) MoveCaret(offset, extend: true, reveal: false);
+        if (CaretAt(bounded) is { } offset)
+        {
+            if (offset != selection.Anchor) plainClickStart = null;
+            MoveCaret(offset, extend: true, reveal: false);
+        }
         if (bounded == point) { selectionDragTimer?.Stop(); return; }
+        plainClickStart = null;
         if (selectionDragTimer is null)
         {
             selectionDragTimer = new() { Interval = TimeSpan.FromMilliseconds(45) };
