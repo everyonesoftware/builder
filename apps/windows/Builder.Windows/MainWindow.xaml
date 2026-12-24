@@ -119,8 +119,23 @@
                 </local:ExplorerLabel>
             </StackPanel>
         </HierarchicalDataTemplate>
+        <ContextMenu x:Key="DocumentTabMenu" x:Shared="False" Opened="RememberContextTab" AutomationProperties.Name="Tab actions">
+            <MenuItem Header="Close" Click="CloseTabFromMenu"/>
+            <MenuItem Header="Close all" Click="CloseAllTabsFromMenu"/>
+        </ContextMenu>
+        <ContextMenu x:Key="ExplorerActionsMenu" x:Shared="False" Opened="PopulateExplorerActions"
+                     AutomationProperties.Name="Explorer actions"/>
+        <Style x:Key="ExplorerActionButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Width" Value="26"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="Padding" Value="4"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+        </Style>
         <DataTemplate x:Key="DocumentTabHeader">
-            <DockPanel Background="Transparent" ToolTip="{Binding Tag, RelativeSource={RelativeSource AncestorType=TabItem}}">
+            <DockPanel Background="Transparent" ToolTip="{Binding Tag, RelativeSource={RelativeSource AncestorType=TabItem}}"
+                       Tag="{Binding RelativeSource={RelativeSource AncestorType=TabItem}}" ContextMenu="{StaticResource DocumentTabMenu}">
                 <Button DockPanel.Dock="Right" Content="×" FontSize="16" Width="24" Height="24" MinWidth="0"
                         Padding="0" Margin="6,0,0,0" Background="Transparent" BorderThickness="0"
                         AutomationProperties.Name="{Binding StringFormat='Close {0}'}"
@@ -136,7 +151,8 @@
             </DataTemplate.Triggers>
         </DataTemplate>
         <DataTemplate x:Key="TerminalTabHeader">
-            <DockPanel Background="Transparent" ToolTip="{Binding}">
+            <DockPanel Background="Transparent" ToolTip="{Binding}"
+                       Tag="{Binding RelativeSource={RelativeSource AncestorType=TabItem}}" ContextMenu="{StaticResource DocumentTabMenu}">
                 <Button DockPanel.Dock="Right" Content="×" FontSize="16" Width="24" Height="24" MinWidth="0"
                         Padding="0" Margin="6,0,0,0" Background="Transparent" BorderThickness="0"
                         AutomationProperties.Name="{Binding StringFormat='Close {0}'}"
@@ -146,7 +162,8 @@
             </DockPanel>
         </DataTemplate>
         <DataTemplate x:Key="SearchTabHeader">
-            <DockPanel Background="Transparent" ToolTip="{Binding}">
+            <DockPanel Background="Transparent" ToolTip="{Binding}"
+                       Tag="{Binding RelativeSource={RelativeSource AncestorType=TabItem}}" ContextMenu="{StaticResource DocumentTabMenu}">
                 <Button DockPanel.Dock="Right" Content="×" FontSize="16" Width="24" Height="24" MinWidth="0"
                         Padding="0" Margin="6,0,0,0" Background="Transparent" BorderThickness="0"
                         AutomationProperties.Name="{Binding StringFormat='Close {0}'}"
@@ -329,8 +346,29 @@
                 <ColumnDefinition Width="*" MinWidth="240"/>
             </Grid.ColumnDefinitions>
             <DockPanel Margin="10,4,0,8">
-                <TextBlock DockPanel.Dock="Top" x:Name="FolderLabel" Visibility="Collapsed"
-                           FontWeight="SemiBold" Margin="5,6,6,7" TextTrimming="CharacterEllipsis"/>
+                <DockPanel DockPanel.Dock="Top" x:Name="ExplorerHeader" Visibility="Collapsed" Margin="5,2,5,3"
+                           Background="Transparent" ContextMenu="{StaticResource ExplorerActionsMenu}">
+                    <StackPanel DockPanel.Dock="Right" x:Name="ExplorerActionButtons" Orientation="Horizontal">
+                        <Button x:Name="CreateExplorerFile" Style="{StaticResource ExplorerActionButton}" Click="CreateExplorerFileClick"
+                                AutomationProperties.Name="Create new file" ToolTip="Create new file">
+                            <Path Data="M 13,7 V 4 L 10,1 H 4 V 7 M 10,1 V 4 H 13 M 7,14 H 13 V 7 M 1,10 H 7 M 4,7 V 13"
+                                  Stroke="{DynamicResource TextFillColorPrimaryBrush}" StrokeThickness="1.25"/>
+                        </Button>
+                        <Button x:Name="CreateExplorerFolder" Style="{StaticResource ExplorerActionButton}" Click="CreateExplorerFolderClick"
+                                AutomationProperties.Name="Create new folder" ToolTip="Create new folder">
+                            <Path Data="M 1,7 V 3 H 6 L 8,5 H 14 V 13 H 8 M 1,10 H 7 M 4,7 V 13"
+                                  Stroke="{DynamicResource TextFillColorPrimaryBrush}" StrokeThickness="1.25"/>
+                        </Button>
+                        <Button x:Name="ExplorerActions" Style="{StaticResource ExplorerActionButton}" Click="OpenExplorerActions"
+                                AutomationProperties.Name="Explorer actions" ToolTip="Explorer actions"
+                                ContextMenu="{StaticResource ExplorerActionsMenu}">
+                            <Path Data="M 1,7 A 1,1 0 1 0 3,7 A 1,1 0 1 0 1,7 M 6,7 A 1,1 0 1 0 8,7 A 1,1 0 1 0 6,7 M 11,7 A 1,1 0 1 0 13,7 A 1,1 0 1 0 11,7"
+                                  Fill="{DynamicResource TextFillColorPrimaryBrush}"/>
+                        </Button>
+                    </StackPanel>
+                    <TextBlock x:Name="FolderLabel" Visibility="Collapsed" FontWeight="SemiBold" VerticalAlignment="Center"
+                               Margin="0,0,2,0" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
                 <Border DockPanel.Dock="Top" x:Name="WorkspaceFolderNotice" Visibility="Collapsed"
                         Margin="5,4,6,6" Padding="8" CornerRadius="5" BorderThickness="1"
                         Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
@@ -367,12 +405,14 @@
                         CommandTarget="{Binding RelativeSource={RelativeSource AncestorType=Window}}"/>
                 <TreeView x:Name="Explorer" AutomationProperties.AutomationId="Explorer" AutomationProperties.Name="Folder contents"
                           BorderThickness="0" ItemsSource="{Binding}" SelectedItemChanged="ExplorerSelectionChanged"
+                          ContextMenu="{StaticResource ExplorerActionsMenu}" ContextMenuOpening="ExplorerContextMenuOpening"
                           VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                           VirtualizingPanel.ScrollUnit="Pixel" ScrollViewer.CanContentScroll="True"
                           ScrollViewer.HorizontalScrollBarVisibility="Auto">
                     <TreeView.ItemContainerStyle>
                         <Style TargetType="TreeViewItem">
                             <Setter Property="AutomationProperties.Name" Value="{Binding Label}"/>
+                            <Setter Property="ContextMenu" Value="{StaticResource ExplorerActionsMenu}"/>
                             <Setter Property="IsExpanded" Value="{Binding Expanded, Mode=TwoWay}"/>
                             <EventSetter Event="Expanded" Handler="ExplorerExpanded"/>
                         </Style>
@@ -394,7 +434,8 @@
                        HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20"
                        TextWrapping="Wrap" TextAlignment="Center"/>
             <TabControl x:Name="DocumentTabs" Grid.Column="2" Margin="0,4,8,8" Visibility="Collapsed"
-                        AutomationProperties.Name="Documents" AutomationProperties.AutomationId="DocumentTabs">
+                        AutomationProperties.Name="Documents" AutomationProperties.AutomationId="DocumentTabs"
+                        PreviewKeyDown="DocumentTabMenuKeyDown">
                 <TabControl.Template>
                     <ControlTemplate TargetType="TabControl">
                         <DockPanel KeyboardNavigation.TabNavigation="Local">

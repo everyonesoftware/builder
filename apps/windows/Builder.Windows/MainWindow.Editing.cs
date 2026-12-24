@@ -15,6 +15,7 @@ public partial class MainWindow
 {
     private readonly Dictionary<TabItem, CancellationTokenSource> pendingEditAnalysis = [];
     private readonly HashSet<TabItem> closingDocumentTabs = [];
+    internal Func<string, MessageBoxResult>? ConfirmUnsavedForTests { get; set; }
     private bool resolvingWindowClose;
     private bool confirmedWindowClose;
 
@@ -44,7 +45,7 @@ public partial class MainWindow
 
     private bool ApplyEdit(string path, TabItem tab, FileDocumentView view, int start, int length, string text)
     {
-        if (view.Document is not { } document || start < 0 || length < 0 || start > document.Text.Length - length)
+        if (closingDocumentTabs.Contains(tab) || view.Document is not { } document || start < 0 || length < 0 || start > document.Text.Length - length)
             return false;
         if (document.Text.AsSpan(start, length).SequenceEqual(text)) return true;
         TextDocument updated;
@@ -150,7 +151,7 @@ public partial class MainWindow
         if (view.PendingSave is { } pending) await pending;
         if (!view.IsDirty) return true;
         var name = Path.GetFileName(tab.Tag as string);
-        var answer = MessageBox.Show(this, $"Save changes to {name}?\n\nChoose No to discard these edits.",
+        var answer = ConfirmUnsavedForTests?.Invoke(name!) ?? MessageBox.Show(this, $"Save changes to {name}?\n\nChoose No to discard these edits.",
             "Unsaved Changes", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
         if (answer == MessageBoxResult.No) return true;
         if (answer != MessageBoxResult.Yes) return false;

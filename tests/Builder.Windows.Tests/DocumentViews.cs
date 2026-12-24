@@ -33,14 +33,15 @@ internal static partial class DocumentViews
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
                 if (languageOnly is null or "--roslyn-live") CSharpSetupDialogChecks.Run();
-                if (languageOnly is "--document-breadcrumbs" or "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native" or "--roslyn-live") LoadFluentTheme();
+                if (languageOnly is "--workspace-actions" or "--document-breadcrumbs" or "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native" or "--roslyn-live") LoadFluentTheme();
                 var settings = Path.Combine(root, languageOnly == "--roslyn-live" ? "installed-roslyn" : "settings");
                 var window = new MainWindow(settings);
                 try
                 {
                     if (languageOnly is not null)
                     {
-                        if (languageOnly == "--go") CheckGo(window, root, settings, nativeDialog: true);
+                        if (languageOnly == "--workspace-actions") CheckWorkspaceActions(window, root);
+                        else if (languageOnly == "--go") CheckGo(window, root, settings, nativeDialog: true);
                         else if (languageOnly == "--workspace-extensions")
                         {
                             CheckLiveWorkspaceExtensions(root);
@@ -96,6 +97,9 @@ internal static partial class DocumentViews
                 window = new MainWindow(settings);
                 try
                 {
+                    var workspaceActions = new MainWindow(Path.Combine(root, "action-settings"));
+                    try { CheckWorkspaceActions(workspaceActions, root); }
+                    finally { workspaceActions.Close(); }
                     CheckExtensionModes(root);
                     CheckWorkspaceRecovery(root);
                     CheckExtensionModeScope(root);

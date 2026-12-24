@@ -11,7 +11,7 @@ internal enum WorkspaceChanges { Extensions = 1, Whiteboard = 2, CSharpProject =
 internal sealed class ExplorerFolder : IDisposable
 {
     private sealed record Branch(string Path, ObservableCollection<ExplorerNode> Children);
-    private sealed record Snapshot(Branch Branch, FolderEntry[]? Entries, Exception? Error);
+    private sealed record Snapshot(Branch Branch, FolderEntry[]? Entries, Exception? Error, WorkspaceFileActions.Identity? RootIdentity = null);
 
     private static readonly TimeSpan BatchDelay = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(2);
@@ -59,7 +59,11 @@ internal sealed class ExplorerFolder : IDisposable
     internal long InventoryRevision => Interlocked.Read(ref inventoryRevision);
     internal bool CanCacheSearchFiles => WatchersReady;
 
-    public Task<Exception?> OpenAsync() => RefreshAsync([root]);
+    internal void RefreshAfterAction(string path, bool directory) => QueueRefresh(0, path, changes: Classify(path, structural: true, directory));
+
+    internal WorkspaceFileActions.Identity? OpenedRootIdentity { get; private set; }
+
+    public Task<Exception?> OpenAsync() => RefreshAsync([root], opening: true);
 
     public void Expand(ExplorerNode node)
     {
@@ -241,7 +245,7 @@ internal sealed class ExplorerFolder : IDisposable
         }
     }
 
-    private async Task<Exception?> RefreshAsync(Branch[] targets)
+    private async Task<Exception?> RefreshAsync(Branch[] targets, bool opening = false)
     {
         var token = lifetime.Token;
         reading = true;
@@ -253,7 +257,7 @@ internal sealed class ExplorerFolder : IDisposable
             if (watcher is null) await StartWatchAsync(root.Path, null, directories: false, token);
             if (directoryWatcher is null) await StartWatchAsync(root.Path, null, directories: true, token);
             if (targets.Length == 0) return null;
-            var snapshots = await Task.Run(() => Array.ConvertAll(targets, branch => Read(branch, token)), token);
+            var snapshots = await Task.Run(() => Array.ConvertAll(targets, branch => Read(branch, token, opening)), token);
             token.ThrowIfCancellationRequested();
             Exception? rootError = null;
             applyChanges(() =>
@@ -264,6 +268,7 @@ internal sealed class ExplorerFolder : IDisposable
                     if (!branches.TryGetValue(branch.Path, out var current) || !ReferenceEquals(current, branch)) continue;
                     if (snapshot.Entries is { } entries)
                     {
+                        if (opening) OpenedRootIdentity = snapshot.RootIdentity;
                         failed.Remove(branch);
                         Reconcile(branch.Children, entries);
                     }
@@ -304,9 +309,15 @@ internal sealed class ExplorerFolder : IDisposable
         else watcher = watch;
     }
 
-    private static Snapshot Read(Branch branch, CancellationToken token)
+    private static Snapshot Read(Branch branch, CancellationToken token, bool opening)
     {
-        try { return new(branch, FolderTree.ReadChildren(branch.Path, token), null); }
+        try
+        {
+            if (!opening) return new(branch, FolderTree.ReadChildren(branch.Path, token), null);
+            // The listing and mutation identity must describe the same directory, not two lookups of its name.
+            var (entries, identity) = WorkspaceFileActions.ReadRoot(branch.Path, token);
+            return new(branch, entries, null, identity);
+        }
         catch (Exception error) when (IsFolderError(error)) { return new(branch, null, error); }
     }
 

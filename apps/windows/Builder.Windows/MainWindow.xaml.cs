@@ -162,12 +162,7 @@ public partial class MainWindow : Window
 
     private async void CloseDocumentTab(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: TabItem tab } || resolvingWindowClose || !closingDocumentTabs.Add(tab)) return;
-        try
-        {
-            if (await ConfirmCloseDocumentAsync(tab)) RemoveDocumentTab(tab, restoreFocus: true);
-        }
-        finally { closingDocumentTabs.Remove(tab); }
+        if (sender is Button { Tag: TabItem tab }) await CloseDocumentTabsAsync([tab]);
     }
 
     private void RemoveDocumentTab(TabItem tab, bool restoreFocus)
@@ -262,6 +257,7 @@ public partial class MainWindow : Window
         ResetWorkspaceExtensionDiscovery();
         workspaceFolder?.Dispose();
         selectedContainer = null;
+        revealExplorerPath = null;
         workspacePath = path;
         foreach (var (filePath, tab) in fileTabs)
             SetDocumentBreadcrumb((FileDocumentView)tab.Content, filePath);
@@ -270,6 +266,9 @@ public partial class MainWindow : Window
         FolderLabel.Text = string.IsNullOrEmpty(name) ? path : name;
         FolderLabel.ToolTip = path;
         FolderLabel.Visibility = Visibility.Visible;
+        ExplorerHeader.Visibility = Visibility.Visible;
+        explorerRootIdentity = folder.OpenedRootIdentity;
+        ExplorerActionButtons.IsEnabled = explorerRootIdentity is not null;
         workspaceFolder = folder;
         UpdateExplorer(() => Explorer.DataContext = folder.Children);
         if (remembered) ClearWorkspaceFolderNotice();
@@ -289,6 +288,7 @@ public partial class MainWindow : Window
 
     private async void ExplorerSelectionChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
+        if (!updatingExplorer) revealExplorerPath = null;
         if (!updatingExplorer && e.NewValue is ExplorerNode { Entry: { IsFolder: false } entry })
             await OpenFileAsync(entry.Path);
     }
@@ -308,6 +308,7 @@ public partial class MainWindow : Window
                 fallback.SetCurrentValue(TreeViewItem.IsSelectedProperty, false);
         }
         finally { updatingExplorer = false; }
+        ScheduleExplorerReveal();
     }
 
     private static string NormalizeFilePath(string path)
