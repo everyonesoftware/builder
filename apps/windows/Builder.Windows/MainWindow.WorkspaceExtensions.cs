@@ -32,6 +32,7 @@ public partial class MainWindow
     private readonly Dictionary<string, Dictionary<WorkspaceLanguage, bool>> workspaceExtensionStates = new(StringComparer.Ordinal);
     private WorkspaceLanguageInfo[] workspaceLanguages = [];
     private Dictionary<WorkspaceLanguage, LanguageMatches> workspaceExtensionMatches = [];
+    private readonly Dictionary<WorkspaceLanguage, string> workspaceExtensionPreviews = [];
     private CancellationTokenSource? workspaceExtensionDiscovery;
     private readonly Dictionary<WorkspaceLanguage, (Border Row, CheckBox Toggle, TextBlock Match)> workspaceExtensionRows = [];
     private string workspaceExtensionApprovalDirectory = "";
@@ -42,6 +43,7 @@ public partial class MainWindow
     private bool workspaceHasGo;
     private readonly DispatcherTimer workspaceExtensionRefresh = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
     private long workspaceExtensionRevision = -1;
+    private long activeWorkspaceExtensionRevision = -1;
     private long workspaceGoPresenceRevision = -1;
     private ExtensionScanStatus workspaceExtensionScanStatus;
     private bool workspaceGoAbsenceVerified;
@@ -49,6 +51,7 @@ public partial class MainWindow
     private bool syncingWorkspaceSwitches;
     private string? workspaceExtensionWriteError;
     internal Func<CancellationToken, Task>? BeforeWorkspaceExtensionScan { get; set; }
+    internal Action<string, CancellationToken>? AfterFirstWorkspaceExtensionMatch { get; set; }
     internal int WorkspaceExtensionScanLimit { get; set; } = 100_000;
     private bool WorkspaceExtensionFlyoutOpen => WorkspaceExtensionPopup.Visibility == Visibility.Visible;
 
@@ -110,12 +113,14 @@ public partial class MainWindow
         workspaceExtensionRefresh.Stop();
         workspaceGoIdle.Stop();
         workspaceExtensionRevision = -1;
+        activeWorkspaceExtensionRevision = -1;
         workspaceGoPresenceRevision = -1;
         workspaceGoAbsenceVerified = false;
         StopRequest(ref workspaceExtensionDiscovery);
         workspaceGoApprovalMonitor.Stop();
         CloseWorkspaceExtensionPopup();
         workspaceExtensionMatches = [];
+        workspaceExtensionPreviews.Clear();
         workspaceHasGo = false;
         SetWorkspaceExtensionScanning(false);
         WorkspaceExtensionBar.Visibility = Visibility.Collapsed;
@@ -245,7 +250,9 @@ public partial class MainWindow
 
     private void QueueWorkspaceExtensionRefresh(ExplorerFolder folder)
     {
-        if (folder != appliedWorkspaceExtensionFolder || workspaceExtensionRevision == folder.InventoryRevision) return;
+        var revision = folder.InventoryRevision;
+        if (folder != appliedWorkspaceExtensionFolder || revision == workspaceExtensionRevision || revision == activeWorkspaceExtensionRevision) return;
+        ClearWorkspaceExtensionPreviews();
         workspaceGoIdle.Stop();
         workspaceExtensionRefresh.Stop();
         workspaceExtensionRefresh.Start();
@@ -254,34 +261,55 @@ public partial class MainWindow
     private async Task DiscoverWorkspaceExtensionsAsync(string root, ExplorerFolder folder)
     {
         var revision = folder.InventoryRevision;
-        if (revision == workspaceExtensionRevision) return;
+        if (revision == workspaceExtensionRevision || revision == activeWorkspaceExtensionRevision) return;
         var token = ReplaceRequest(ref workspaceExtensionDiscovery);
+        activeWorkspaceExtensionRevision = revision;
+        ClearWorkspaceExtensionPreviews();
         var identity = appliedWorkspaceExtensionIdentity;
         var initial = scanningWorkspaceExtensions;
         var limit = WorkspaceExtensionScanLimit;
         Dictionary<WorkspaceLanguage, LanguageMatches> matches;
         ExtensionScanStatus status;
         string? goFile;
+        var published = false;
         try
         {
             if (BeforeWorkspaceExtensionScan is { } beforeScan) await beforeScan(token);
-            (matches, status, goFile) = await Task.Run(() => ScanWorkspaceExtensionNames(root, token, limit, initial ? path =>
+            (matches, status, goFile) = await Task.Run(() => ScanWorkspaceExtensionNames(root, token, limit, (language, path, suffix) =>
             {
                 _ = Dispatcher.InvokeAsync(() =>
                 {
-                    if (scanningWorkspaceExtensions && IsRegularExtensionFile(path) &&
+                    if (published || !IsCurrentScan()) return;
+                    var preview = !workspaceExtensionMatches.ContainsKey(language) && (initial || !WorkspaceExtensionApproved(language));
+                    var warmupGo = initial && language == WorkspaceLanguage.Go;
+                    if (!preview && !warmupGo) return;
+                    if (identity is { } id && MsBuildLocalFile.DirectoryIdentity(root) != id || !IsCurrentScan()) return;
+                    if (preview)
+                    {
+                        workspaceExtensionPreviews.Add(language, suffix);
+                        if (ModeFor(language) == ExtensionMode.FolderApproval)
+                        {
+                            RenderWorkspaceExtensions();
+                            AnnounceWorkspaceExtensionUpdate(WorkspaceExtensionCount);
+                        }
+                    }
+                    if (warmupGo && scanningWorkspaceExtensions && IsRegularExtensionFile(path) &&
                         IsLocalExtensionDirectory(FilePath.GetDirectoryName(path)!) && IsCurrentScan())
                         FoundWorkspaceGo(new GoWarmupEvidence(folder, path, revision));
                 });
-            } : null), token);
+            }), token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
         if (!IsCurrentScan()) return;
         if (identity is { } id && MsBuildLocalFile.DirectoryIdentity(root) != id)
             (matches, status, goFile) = ([], ExtensionScanStatus.Incomplete, null);
-        var changed = scanningWorkspaceExtensions || matches.Count != workspaceExtensionMatches.Count || matches.Any(pair =>
+        var changed = scanningWorkspaceExtensions || workspaceExtensionPreviews.Count != 0 ||
+            matches.Count != workspaceExtensionMatches.Count || matches.Any(pair =>
             !workspaceExtensionMatches.TryGetValue(pair.Key, out var old) || old.Count != pair.Value.Count || !old.Suffixes.SetEquals(pair.Value.Suffixes));
         if (!IsCurrentScan()) return;
+        published = true;
+        activeWorkspaceExtensionRevision = -1;
+        workspaceExtensionPreviews.Clear();
         workspaceExtensionMatches = matches;
         workspaceExtensionRevision = revision;
         workspaceExtensionScanStatus = status;
@@ -300,6 +328,13 @@ public partial class MainWindow
 
         bool IsCurrentScan() => !token.IsCancellationRequested && workspaceFolder == folder &&
             revision == folder.InventoryRevision;
+    }
+
+    private void ClearWorkspaceExtensionPreviews()
+    {
+        if (workspaceExtensionPreviews.Count == 0) return;
+        workspaceExtensionPreviews.Clear();
+        RenderWorkspaceExtensions();
     }
 
     private void EnsureWorkspaceGoPresence()
@@ -322,7 +357,7 @@ public partial class MainWindow
         // absence from a read failure or a superseded workspace revision.
         try
         {
-            var presence = await Task.Run(() => ScanWorkspaceExtensionNames(root, token, maxEntries: null, foundGo: null), token);
+            var presence = await Task.Run(() => ScanWorkspaceExtensionNames(root, token, maxEntries: null, foundMatch: null), token);
             if (token.IsCancellationRequested || workspaceFolder != folder || MsBuildLocalFile.DirectoryIdentity(root) != identity ||
                 revision != folder.InventoryRevision) return;
             workspaceHasGo = presence.GoFile is not null;
@@ -347,7 +382,7 @@ public partial class MainWindow
     }
 
     private (Dictionary<WorkspaceLanguage, LanguageMatches> Matches, ExtensionScanStatus Status, string? GoFile) ScanWorkspaceExtensionNames(
-        string root, CancellationToken token, int? maxEntries, Action<string>? foundGo)
+        string root, CancellationToken token, int? maxEntries, Action<WorkspaceLanguage, string, string>? foundMatch)
     {
         var matches = new Dictionary<WorkspaceLanguage, LanguageMatches>();
         if (!IsLocalExtensionDirectory(root)) return (matches, ExtensionScanStatus.Incomplete, null);
@@ -381,7 +416,7 @@ public partial class MainWindow
                             if (!IsGo(entry)) continue;
                             return (matches, ExtensionScanStatus.Complete, entry);
                         }
-                        var suffix = FilePath.GetExtension(entry);
+                        var suffix = FilePath.GetExtension(entry).ToLowerInvariant();
                         if (suffix.Length == 0) continue;
                         foreach (var language in workspaceLanguages)
                         {
@@ -389,14 +424,13 @@ public partial class MainWindow
                             if (!matches.TryGetValue(language.Language, out var match))
                             {
                                 matches.Add(language.Language, match = new() { FirstPath = entry });
-                                if (language.Language == WorkspaceLanguage.Go)
-                                {
-                                    goFile = entry;
-                                    foundGo?.Invoke(entry);
-                                }
+                                if (language.Language == WorkspaceLanguage.Go) goFile = entry;
+                                // Report only the first hit per language. Final counts stay on the worker until the scan finishes.
+                                foundMatch?.Invoke(language.Language, entry, suffix);
+                                AfterFirstWorkspaceExtensionMatch?.Invoke(entry, token);
                             }
                             match.Count++;
-                            match.Suffixes.Add(suffix.ToLowerInvariant());
+                            match.Suffixes.Add(suffix);
                         }
                     }
                     catch (Exception error) when (IsFileError(error)) { complete = false; }
@@ -423,8 +457,9 @@ public partial class MainWindow
 
     private WorkspaceLanguageInfo[] VisibleWorkspaceExtensions() => workspaceLanguages
         .Where(language => ModeFor(language.Language) != ExtensionMode.AlwaysEnabled &&
-            (WorkspaceExtensionApproved(language.Language) ||
-             ExtensionEnabled(language.Language) && workspaceExtensionMatches.ContainsKey(language.Language))).ToArray();
+            (!scanningWorkspaceExtensions && WorkspaceExtensionApproved(language.Language) ||
+             ExtensionEnabled(language.Language) && (workspaceExtensionMatches.ContainsKey(language.Language) ||
+                 workspaceExtensionPreviews.ContainsKey(language.Language)))).ToArray();
 
     private bool WorkspaceExtensionApproved(WorkspaceLanguage language) => appliedWorkspaceExtensionRoot is { } root &&
         workspaceExtensionStates[root].GetValueOrDefault(language);
@@ -445,10 +480,12 @@ public partial class MainWindow
     private void RenderWorkspaceExtensions()
     {
         var hasFolder = appliedWorkspaceExtensionRoot is not null && workspaceFolder == appliedWorkspaceExtensionFolder;
-        var extensions = hasFolder && !scanningWorkspaceExtensions ? VisibleWorkspaceExtensions() : [];
+        var extensions = hasFolder ? VisibleWorkspaceExtensions() : [];
+        var stillDiscovering = scanningWorkspaceExtensions || extensions.Any(entry => workspaceExtensionPreviews.ContainsKey(entry.Language));
         WorkspaceExtensionBar.Visibility = hasFolder ? Visibility.Visible : Visibility.Collapsed;
         WorkspaceExtensionMasterControls.Visibility = extensions.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        WorkspaceExtensionStatus.Text = scanningWorkspaceExtensions ? "Scanning for extensions…" :
+        WorkspaceExtensionMaster.IsEnabled = !stillDiscovering;
+        WorkspaceExtensionStatus.Text = stillDiscovering ? "Scanning for extensions…" :
             extensions.Length == 0 ? "No matching extensions for this folder." : "";
         WorkspaceExtensionStatus.Visibility = WorkspaceExtensionStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -471,8 +508,10 @@ public partial class MainWindow
                 row.Row.Visibility = extensions.Contains(extension) ? Visibility.Visible : Visibility.Collapsed;
                 row.Row.BorderThickness = extensions.Length > 0 && extension != extensions[0] ? new Thickness(0, 1, 0, 0) : new Thickness(0);
                 row.Toggle.IsChecked = WorkspaceExtensionApproved(extension.Language);
+                row.Toggle.IsEnabled = !scanningWorkspaceExtensions && !workspaceExtensionPreviews.ContainsKey(extension.Language);
                 row.Match.Text = workspaceExtensionMatches.TryGetValue(extension.Language, out var match)
                     ? $"{match.Count} {string.Join(", ", match.Suffixes)} {(match.Count == 1 ? "file" : "files")}"
+                    : workspaceExtensionPreviews.TryGetValue(extension.Language, out var suffix) ? $"Found a {suffix} file"
                     : "Approval saved for this folder";
             }
             WorkspaceExtensionCount.Text = $"{enabled} of {extensions.Length}";
@@ -484,7 +523,8 @@ public partial class MainWindow
 
         RenderWorkspaceExtensionError();
         if (WorkspaceExtensionFlyoutOpen && Keyboard.FocusedElement is FrameworkElement focused &&
-            (ReferenceEquals(focused, WorkspaceExtensionMaster) || workspaceExtensionRows.Values.Any(row => ReferenceEquals(row.Toggle, focused))) && !focused.IsVisible)
+            (ReferenceEquals(focused, WorkspaceExtensionMaster) || workspaceExtensionRows.Values.Any(row => ReferenceEquals(row.Toggle, focused))) &&
+            (!focused.IsVisible || !focused.IsEnabled))
             WorkspaceExtensionClose.Focus();
     }
 
@@ -531,8 +571,11 @@ public partial class MainWindow
         return (row, toggle, match);
     }
 
-    private void ToggleAllWorkspaceExtensions(object sender, RoutedEventArgs e) =>
-        ApplyWorkspaceExtensions(VisibleWorkspaceExtensions(), WorkspaceExtensionMaster.IsChecked == true);
+    private void ToggleAllWorkspaceExtensions(object sender, RoutedEventArgs e)
+    {
+        if (WorkspaceExtensionMaster.IsEnabled)
+            ApplyWorkspaceExtensions(VisibleWorkspaceExtensions(), WorkspaceExtensionMaster.IsChecked == true);
+    }
 
     private void ApplyWorkspaceExtensions(WorkspaceLanguageInfo[] extensions, bool enabled)
     {
@@ -689,7 +732,8 @@ public partial class MainWindow
         WorkspaceExtensionPopup.Visibility = Visibility.Visible;
         PositionWorkspaceExtensionPopup();
         AnnounceWorkspaceExtensionUpdate(WorkspaceExtensionStatus);
-        QueueWorkspaceExtensionFocus(WorkspaceExtensionMasterControls.Visibility == Visibility.Visible ? WorkspaceExtensionMaster : WorkspaceExtensionClose);
+        QueueWorkspaceExtensionFocus(WorkspaceExtensionMasterControls.Visibility == Visibility.Visible && WorkspaceExtensionMaster.IsEnabled
+            ? WorkspaceExtensionMaster : WorkspaceExtensionClose);
     }
 
     private void DismissWorkspaceExtensionPopup(object sender, RoutedEventArgs e) => CloseWorkspaceExtensionPopup(returnFocus: true);

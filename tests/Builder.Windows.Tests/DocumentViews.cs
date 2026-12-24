@@ -611,29 +611,44 @@ internal static partial class DocumentViews
             if (toggle.IsChecked != true || File.ReadAllText(grant) != folder.FullName || discoveries != 1)
                 throw new InvalidOperationException("Removing the last match must not revoke approval or retry Go setup.");
 
-            var startRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            window.BeforeWorkspaceExtensionScan = token =>
+            var json = Path.Combine(nested.FullName, "settings.json");
+            window.AfterFirstWorkspaceExtensionMatch = (path, token) =>
             {
-                startRefresh.TrySetResult();
-                return releaseRefresh.Task.WaitAsync(token);
+                if (path == json) releaseRefresh.Task.WaitAsync(token).GetAwaiter().GetResult();
             };
-            File.WriteAllText(source, "package main\n");
-            WaitFor(window, () => startRefresh.Task.IsCompleted);
-            if (((Border)window.FindName("WorkspaceExtensionScanBadge")).Visibility != Visibility.Collapsed ||
-                !VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "Approval saved for this folder"))
-                throw new InvalidOperationException("A refresh must leave the previous flyout visible until a new snapshot is ready.");
-            window.BeforeWorkspaceExtensionScan = null;
-            var other = Directory.CreateDirectory(Path.Combine(root, "live-extensions-other"));
-            open = window.OpenStartupPath(other.FullName);
-            WaitFor(window, () => open.IsCompleted);
-            open.GetAwaiter().GetResult();
-            releaseRefresh.TrySetResult();
+            try
+            {
+                File.WriteAllText(json, "{}");
+                WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "Found a .json file"));
+                // The watch can deliver a batch for the same revision after its scan has already started.
+                const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+                var activeFolder = typeof(MainWindow).GetField("appliedWorkspaceExtensionFolder", privateInstance)!.GetValue(window);
+                typeof(MainWindow).GetMethod("QueueWorkspaceExtensionRefresh", privateInstance)!.Invoke(window, [activeFolder]);
+                if (!VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "Found a .json file"))
+                    throw new InvalidOperationException("A late notification for the active scan revision must not remove its matches.");
+                if (WorkspaceExtensionSwitch(window, "Json").IsEnabled || !toggle.IsEnabled || toggle.IsChecked != true ||
+                    !VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "Approval saved for this folder"))
+                    throw new InvalidOperationException("A refresh must show new matches without displacing settled approvals or making provisional rows actionable.");
+                var master = (CheckBox)window.FindName("WorkspaceExtensionMaster");
+                master.ApplyTemplate();
+                if (master.Template.FindName("FocusRing", master) is not Border { Opacity: < 1 })
+                    throw new InvalidOperationException("The temporarily disabled mixed master must look disabled.");
+                var other = Directory.CreateDirectory(Path.Combine(root, "live-extensions-other"));
+                open = window.OpenStartupPath(other.FullName);
+                WaitFor(window, () => open.IsCompleted);
+                open.GetAwaiter().GetResult();
+            }
+            finally
+            {
+                window.AfterFirstWorkspaceExtensionMatch = null;
+                releaseRefresh.TrySetResult();
+            }
             WaitForWorkspaceExtensionScan(window);
             OpenWorkspaceExtensionFlyout(window);
             if (VisibleWorkspaceExtensionRows(window).Any() || discoveries != 1)
                 throw new InvalidOperationException("A refresh for the old folder must not update the new folder or start Go.");
-            Console.WriteLine("PASS live nested extension counts follow renames and deletion without changing folder approval");
+            Console.WriteLine("PASS live nested extension counts follow renames and deletion, and provisional matches stay in their folder");
         }
         finally { window.Close(); }
     }
@@ -756,7 +771,15 @@ internal static partial class DocumentViews
             throw new InvalidOperationException("The unified flyout must replace the workspace extension layout setting.");
         var captures = Environment.GetEnvironmentVariable("BUILDER_WORKSPACE_EXTENSION_CAPTURES");
         var scanGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeAfterFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeAfterSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var streamedMatches = 0;
         window.BeforeWorkspaceExtensionScan = token => scanGate.Task.WaitAsync(token);
+        window.AfterFirstWorkspaceExtensionMatch = (path, token) =>
+        {
+            if (path == json || path == goFile)
+                (Interlocked.Increment(ref streamedMatches) == 1 ? resumeAfterFirst : resumeAfterSecond).Task.WaitAsync(token).GetAwaiter().GetResult();
+        };
         var badge = (Border)window.FindName("WorkspaceExtensionScanBadge");
         var status = (TextBlock)window.FindName("WorkspaceExtensionStatus");
         var master = (CheckBox)window.FindName("WorkspaceExtensionMaster");
@@ -779,15 +802,36 @@ internal static partial class DocumentViews
             if (arc.RenderTransform.HasAnimatedProperties != SystemParameters.ClientAreaAnimation)
                 throw new InvalidOperationException("Scan badge must obey the Windows animation setting.");
             Capture("scanning");
+            scanGate.SetResult();
+            WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Any());
+            var earlyRow = VisibleWorkspaceExtensionRows(window).Single();
+            var expectedEarlyText = AutomationProperties.GetAutomationId(RowSwitch(earlyRow)) switch
+            {
+                "WorkspaceExtensionJsonSwitch" => "Found a .json file",
+                "WorkspaceExtensionGoSwitch" => "Found a .go file",
+                _ => throw new InvalidOperationException("Only enabled matches should appear during the scan."),
+            };
+            if (badge.Visibility != Visibility.Visible || status.Visibility != Visibility.Visible ||
+                RowMatchText(earlyRow) != expectedEarlyText || RowSwitch(earlyRow).IsEnabled || master.IsEnabled || count.Text != "0 of 1")
+                throw new InvalidOperationException("The first match must appear while the scan is held, without offering approval for provisional results.");
+            Capture("scanning-with-match");
+            resumeAfterFirst.SetResult();
+            WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Count() == 2);
+            if (badge.Visibility != Visibility.Visible || count.Text != "0 of 2" ||
+                !VisibleWorkspaceExtensionRows(window).Contains(earlyRow))
+                throw new InvalidOperationException("The next match must appear before completion without replacing the existing row.");
         }
         finally
         {
             window.BeforeWorkspaceExtensionScan = null;
+            window.AfterFirstWorkspaceExtensionMatch = null;
             scanGate.TrySetResult();
+            resumeAfterFirst.TrySetResult();
+            resumeAfterSecond.TrySetResult();
         }
         WaitForWorkspaceExtensionScan(window);
         if (((Border)window.FindName("WorkspaceExtensionPopup")).Visibility != Visibility.Visible ||
-            status.Visibility != Visibility.Collapsed || VisibleWorkspaceExtensionRows(window).Count() != 2)
+            status.Visibility != Visibility.Collapsed || VisibleWorkspaceExtensionRows(window).Count() != 2 || !master.IsEnabled)
             throw new InvalidOperationException("The open flyout must replace scanning status with only the two available matches.");
         foreach (var row in WorkspaceExtensionRows(window))
         {
@@ -799,9 +843,10 @@ internal static partial class DocumentViews
                 _ => null,
             };
             if (row.Visibility != (expectedMatch is null ? Visibility.Collapsed : Visibility.Visible) ||
-                (expectedMatch is not null && RowMatchText(row) != expectedMatch))
+                (expectedMatch is not null && (RowMatchText(row) != expectedMatch || !RowSwitch(row).IsEnabled)))
                 throw new InvalidOperationException($"Unexpected visibility or match text for {id} after discovery.");
         }
+        Console.WriteLine("PASS the open flyout shows each match before scan completion and replaces previews with final counts");
         try
         {
             standalone.RunApprovedSessionAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
