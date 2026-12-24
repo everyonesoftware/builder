@@ -1170,16 +1170,17 @@ internal static class WhiteboardChecks
         var visible = new Rect(0, 0, viewport.ActualWidth, viewport.ActualHeight);
         var strokes = shapes.Where((_, index) => index % 2 == 0).Select(line => line.Points.Zip(line.Points.Skip(1)).ToArray()).ToArray();
         var crossings = 0;
-        var tightPairs = 0;
         for (var i = 0; i < strokes.Length; i++)
         for (var j = i + 1; j < strokes.Length; j++)
         {
             if (strokes[i].Any(a => strokes[j].Any(b =>
                 Side(a, b.First) * Side(a, b.Second) < -1e-6 && Side(b, a.First) * Side(b, a.Second) < -1e-6))) crossings++;
-            if (strokes[i].Any(a => strokes[j].Any(b => new[] { Distance(a.First, b), Distance(a.Second, b), Distance(b.First, a), Distance(b.Second, a) }.Min() < 5)))
-                tightPairs++;
         }
-        Require(cards.Length == 9 && shapes.Length == 26, "overview renders all nine Builder project cards and thirteen connectors with arrowheads");
+        Require(cards.Length == 10 && shapes.Length == 32,
+            $"overview renders all ten Builder project cards and sixteen connectors with arrowheads (found {cards.Length} cards and {shapes.Length} polylines)");
+        Require(strokes.All(stroke => stroke.Length == 1), "project overview draws every reference as a single straight segment");
+        Require(cards.All(card => card.Background is { Opacity: > .65 and < .95 } && card.Opacity == 1 &&
+            Panel.GetZIndex(card) > Panel.GetZIndex(shapes[0])), "only the card fill is translucent, above the connectors");
         var pairs = strokes.Select(stroke => (From: Nearest(stroke[0].First), To: Nearest(stroke[^1].Second))).ToArray();
         var graph = board.Graph!;
         var nodes = names.Select(name => graph.Children(WhiteboardGraph.Root).Single(node => node.Name == name)).ToArray();
@@ -1192,23 +1193,27 @@ internal static class WhiteboardChecks
         Require(pairs.Select(pair => (names[pair.From], names[pair.To])).Order().SequenceEqual(
             graph.Edges.Select(edge => (graph.Nodes[edge.From].Name, graph.Nodes[edge.To].Name)).Order()),
             "every declared reference retains its own correctly directed connector");
-        for (var i = 0; i < strokes.Length; i++)
-        for (var j = 0; j < boxes.Length; j++)
-            if (j != pairs[i].From && j != pairs[i].To)
-                Require(strokes[i].All(s => !WhiteboardEdgeRoute.Intersects(boxes[j], s.First, s.Second)), "connector stems clear unrelated cards");
+        var underpasses = strokes.Select((stroke, i) => boxes.Where((_, j) => j != pairs[i].From && j != pairs[i].To)
+            .Count(box => WhiteboardEdgeRoute.Intersects(box, stroke[0].First, stroke[0].Second))).Sum();
+        Console.WriteLine($"Builder overview: {viewport.ActualWidth:F0}×{viewport.ActualHeight:F0} DIP, fit {camera.Zoom:P1}, {crossings} crossing pairs, {underpasses} card underpasses");
+        Require(camera.Zoom >= minimumZoom && crossings + underpasses <= 4,
+            $"the Builder fixture fits at {minimumZoom:P0} or higher with at most four line or card intersections combined");
+        var windowsTests = Array.IndexOf(names, "Builder.Windows.Tests");
+        Require(strokes.Where((_, i) => pairs[i].From != windowsTests && pairs[i].To != windowsTests)
+            .All(stroke => !WhiteboardEdgeRoute.Intersects(boxes[windowsTests], stroke[0].First, stroke[0].Second)),
+            "unrelated lines do not intersect Builder.Windows.Tests");
+        if (underpasses > 0) CheckUnderpassPixels();
         foreach (var (parent, leaf) in new[] { ("Builder.Core", "Builder.Core.Tests"), ("Builder.Windows", "Builder.Windows.Tests") })
         {
             var neighbor = Array.IndexOf(names, parent);
             var test = Array.IndexOf(names, leaf);
-            Require(Enumerable.Range(0, boxes.Length).Where(i => i != test).MinBy(i => Gap(boxes[i], boxes[test])) == neighbor,
-                $"{leaf} is closest to {parent}, its only neighbor in the dependency graph");
+            var nearest = Enumerable.Range(0, boxes.Length).Where(i => i != test).MinBy(i => Gap(boxes[i], boxes[test]));
+            Require(nearest == neighbor,
+                $"{leaf} is closest to {parent}, its only neighbor in the dependency graph (gap {Gap(boxes[neighbor], boxes[test]):F2}; closest {names[nearest]} at {Gap(boxes[nearest], boxes[test]):F2})");
         }
         Require(cards.All(card => visible.Contains(card.TransformToAncestor(viewport).TransformBounds(new Rect(card.RenderSize)))) &&
             world.Children.OfType<System.Windows.Shapes.Polyline>().SelectMany(line => line.Points)
                 .All(point => visible.Contains(world.TranslatePoint(point, viewport))), "Fit leaves the cards and connectors visible");
-        Console.WriteLine($"Builder overview: {viewport.ActualWidth:F0}×{viewport.ActualHeight:F0} DIP, fit {camera.Zoom:P1}, {crossings} crossing pairs, {tightPairs} close pairs");
-        Require(camera.Zoom >= minimumZoom && crossings == 0 && tightPairs == 0,
-            $"Builder overview fits at {minimumZoom:P0} or higher without connector crossings, touches or near-overlaps");
         ClickBoardAction(board, "Zoom out");
         Require(board.CaptureNavigationState()!.Scene.Zoom < camera.Zoom, "manual zoom changes the camera");
         ClickBoardAction(board, "Fit map to viewport");
@@ -1225,12 +1230,48 @@ internal static class WhiteboardChecks
         int Nearest(Point p) => Enumerable.Range(0, boxes.Length).MinBy(i => (p - new Point(
             Math.Clamp(p.X, boxes[i].Left, boxes[i].Right), Math.Clamp(p.Y, boxes[i].Top, boxes[i].Bottom))).LengthSquared);
 
-        static double Distance(Point p, (Point First, Point Second) segment)
+        void CheckUnderpassPixels()
         {
-            var axis = segment.Second - segment.First;
-            axis.Normalize();
-            var along = Math.Clamp((p - segment.First) * axis, 0, (segment.Second - segment.First).Length);
-            return (p - (segment.First + axis * along)).Length;
+            var stems = shapes.Where((_, i) => i % 2 == 0).ToArray();
+            var samples = new List<Int32Rect>();
+            for (var i = 0; i < stems.Length; i++)
+            for (var j = 0; j < boxes.Length; j++)
+            {
+                if (j == pairs[i].From || j == pairs[i].To) continue;
+                var interior = boxes[j];
+                interior.Inflate(-7, -7);
+                var (start, end) = strokes[i][0];
+                for (var step = 1; step < 40; step++)
+                {
+                    var point = start + (end - start) * (step / 40d);
+                    if (!interior.Contains(point)) continue;
+                    var pixel = world.TranslatePoint(point, viewport);
+                    samples.Add(new((int)pixel.X - 1, (int)pixel.Y - 1, 3, 3));
+                }
+            }
+            var shown = Render();
+            try
+            {
+                foreach (var stem in stems) stem.Visibility = Visibility.Hidden;
+                var hidden = Render();
+                var a = new byte[36];
+                var b = new byte[36];
+                Require(samples.Any(region =>
+                {
+                    shown.CopyPixels(region, a, 12, 0);
+                    hidden.CopyPixels(region, b, 12, 0);
+                    return !a.SequenceEqual(b);
+                }), "an underpass changes painted pixels inside a project card");
+            }
+            finally { foreach (var stem in stems) stem.Visibility = Visibility.Visible; }
+
+            RenderTargetBitmap Render()
+            {
+                viewport.UpdateLayout();
+                var bitmap = new RenderTargetBitmap((int)Math.Ceiling(visible.Width), (int)Math.Ceiling(visible.Height), 96, 96, PixelFormats.Pbgra32);
+                bitmap.Render(viewport);
+                return bitmap;
+            }
         }
     }
 

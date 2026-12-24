@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -495,7 +496,12 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,
                 ToolTip = $"{node.Name} — {Kind(node)}\n{node.Detail}",
             };
-            card.SetResourceReference(BackgroundProperty, "SolidBackgroundFillColorSecondaryBrush");
+            if (scope == WhiteboardGraph.Root)
+            {
+                card.SetResourceReference(TagProperty, "SolidBackgroundFillColorSecondaryBrush");
+                card.SetBinding(BackgroundProperty, new Binding(nameof(Tag)) { Source = card, Converter = OverviewCardFill.Instance });
+            }
+            else card.SetResourceReference(BackgroundProperty, "SolidBackgroundFillColorSecondaryBrush");
             AutomationProperties.SetName(card, $"{node.Name}, {Kind(node)}");
             if (node.Kind == MapKind.Project) SetProjectCardDetails(card, node);
             var menu = new ContextMenu();
@@ -515,6 +521,23 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             cards.Add(node.Id, (card, rect));
             world.Children.Add(card);
         }
+    }
+
+    private sealed class OverviewCardFill : IValueConverter
+    {
+        internal static readonly OverviewCardFill Instance = new();
+
+        public object Convert(object value, Type targetType, object parameter, System.Globalization.CultureInfo culture)
+        {
+            if (value is not Brush brush) return DependencyProperty.UnsetValue;
+            var fill = brush.CloneCurrentValue();
+            fill.Opacity *= .82;
+            fill.Freeze();
+            return fill;
+        }
+
+        public object ConvertBack(object value, Type targetType, object parameter, System.Globalization.CultureInfo culture) =>
+            throw new NotSupportedException();
     }
 
     private Panel CardContent(MapNode node)
@@ -614,8 +637,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             Count: g.Sum(e => (long)e.Count),
             End: Graph!.Nodes[g.Key.From].Kind == MapKind.Type && Graph.Nodes[g.Key.To].Kind == MapKind.Type
                 ? g.Max(e => TypeEnd(e.Verb)) : EdgeEnd.Arrow)).ToArray();
-        var overviewRoutes = scope == WhiteboardGraph.Root
-            ? WhiteboardOverviewRoutes.Plan(boxes, connectors.Select(e => (e.From, e.To)).ToArray()) : null;
+        var straight = scope == WhiteboardGraph.Root;
         foreach (var edge in connectors.OrderBy(e => e.From == e.To).ThenByDescending(e => e.From == selection || e.To == selection)
             .ThenByDescending(e => e.Count))
         {
@@ -626,7 +648,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             // Reserve space for the marker's full half-width plus the selected stroke, not just the stem.
             var points = self
                 ? WhiteboardEdgeRoute.Loop(boxes, edge.From, occupiedPorts.GetValueOrDefault(edge.From) ?? [])
-                : overviewRoutes is not null ? overviewRoutes[(edge.From, edge.To)]
+                : straight ? WhiteboardEdgeRoute.Direct(source, target, reciprocal)
                 : routingBudget-- > 0 ? WhiteboardEdgeRoute.Route(boxes, edge.From, edge.To, reciprocal,
                     clearance: edge.End == EdgeEnd.Arrow ? 6 : 10) : [];
             var fallback = points.Length < 2;
