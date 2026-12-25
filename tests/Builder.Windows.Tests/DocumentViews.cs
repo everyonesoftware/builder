@@ -34,6 +34,7 @@ internal static partial class DocumentViews
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
                 if (languageOnly is null or "--roslyn-live") CSharpSetupDialogChecks.Run();
                 if (languageOnly is "--workspace-actions" or "--document-breadcrumbs" or "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native" or "--roslyn-live") LoadFluentTheme();
+                if (languageOnly == "--workspace-search") LoadFluentTheme();
                 var settings = Path.Combine(root, languageOnly == "--roslyn-live" ? "installed-roslyn" : "settings");
                 var window = new MainWindow(settings);
                 try
@@ -41,6 +42,11 @@ internal static partial class DocumentViews
                     if (languageOnly is not null)
                     {
                         if (languageOnly == "--workspace-actions") CheckWorkspaceActions(window, root);
+                        else if (languageOnly == "--workspace-search")
+                        {
+                            CheckLargeSearch(window, root);
+                            CheckSearchTabs(window, root);
+                        }
                         else if (languageOnly == "--go") CheckGo(window, root, settings, nativeDialog: true);
                         else if (languageOnly == "--workspace-extensions")
                         {
@@ -132,6 +138,9 @@ internal static partial class DocumentViews
                     var breadcrumbs = new MainWindow(Path.Combine(root, "breadcrumb-settings"));
                     try { CheckDocumentBreadcrumbs(breadcrumbs, root); }
                     finally { breadcrumbs.Close(); }
+                    var search = new MainWindow(Path.Combine(root, "large-search-settings"));
+                    try { CheckLargeSearch(search, root); }
+                    finally { search.Close(); }
                 }
                 finally { window.Close(); }
             }
@@ -1306,6 +1315,97 @@ internal static partial class DocumentViews
         Console.WriteLine("PASS Terminal tabs: no title-bar buttons or toolbar, contextual plus, new sessions, and independent close");
     }
 
+    private static void CheckLargeSearch(MainWindow window, string root)
+    {
+        const string term = "powershell";
+        var folder = Directory.CreateDirectory(Path.Combine(root, "large-search")).FullName;
+        File.WriteAllLines(Path.Combine(folder, "000-dense.txt"), Enumerable.Repeat(term, 480));
+        for (var i = 1; i <= 300; i++) File.WriteAllText(Path.Combine(folder, $"{i:D3}-sparse.txt"), term);
+        Run(folder, 780);
+        if (Environment.GetEnvironmentVariable("BUILDER_SEARCH_REPO") is { Length: > 0 } repo) Run(repo, null);
+
+        void Run(string path, int? expected)
+        {
+            var opened = window.OpenStartupPath(path);
+            WaitFor(window, () => opened.IsCompleted);
+            opened.GetAwaiter().GetResult();
+            MainWindow.NewSearchTabCommand.Execute(null, window);
+            var tabs = (TabControl)window.FindName("DocumentTabs");
+            var sibling = (TabItem)tabs.SelectedItem;
+            MainWindow.NewSearchTabCommand.Execute(null, window);
+            var tab = (TabItem)tabs.SelectedItem;
+            var query = SearchControl<TextBox>(tab, "SearchQuery");
+            var list = SearchControl<ListBox>(tab, "SearchResults");
+            var status = SearchControl<TextBlock>(tab, "SearchStatus");
+            if (expected is not null) SearchControl<RadioButton>(tab, "ContentMatches").IsChecked = true;
+            if (list.Items.Groups is not null)
+                throw new InvalidOperationException("Large search must display headers and matches in one virtualized list, not nested WPF groups.");
+            var started = Stopwatch.GetTimestamp();
+            var previous = started;
+            var longest = TimeSpan.Zero;
+            var partial = false;
+            var first = TimeSpan.Zero;
+            var heartbeat = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(15) };
+            heartbeat.Tick += (_, _) =>
+            {
+                var now = Stopwatch.GetTimestamp();
+                var interval = Stopwatch.GetElapsedTime(previous, now);
+                if (interval > longest) longest = interval;
+                previous = now;
+                if (!partial && list.Items.Count > 0 && status.Text.EndsWith("Searching…", StringComparison.Ordinal))
+                {
+                    first = Stopwatch.GetElapsedTime(started, now);
+                    tabs.SelectedItem = sibling;
+                    partial = ReferenceEquals(tabs.SelectedItem, sibling);
+                    tabs.SelectedItem = tab;
+                }
+            };
+            heartbeat.Start();
+            query.Text = term;
+            try { WaitFor(window, () => !status.Text.EndsWith("Searching…", StringComparison.Ordinal), timeoutMs: 20_000); }
+            finally { heartbeat.Stop(); }
+            if (!partial || longest >= TimeSpan.FromMilliseconds(500) || list.Items.Count < 50 ||
+                (expected is { } count && !status.Text.StartsWith($"{count:N0} matching lines", StringComparison.Ordinal)))
+                throw new InvalidOperationException($"Search did not stream responsively: {status.Text}; input gap {longest.TotalMilliseconds:F0} ms.");
+            var last = list.Items[^1];
+            list.ScrollIntoView(last);
+            WaitFor(window, () => list.ItemContainerGenerator.ContainerFromItem(last) is ListBoxItem);
+            if (Visuals(list).OfType<ListBoxItem>().Count() >= 120)
+                throw new InvalidOperationException("Search must not realize offscreen rows when scrolling to the end.");
+            if (expected is not null)
+            {
+                var selected = list.Items[1];
+                list.SelectedItem = selected;
+                var scroller = Visuals(list).OfType<ScrollViewer>().First();
+                var disclosure = Visuals(list).OfType<Expander>().Single(item => AutomationProperties.GetName(item) == "300-sparse.txt");
+                WaitFor(window, () => scroller.VerticalOffset > 1000);
+                var offset = scroller.VerticalOffset;
+                var visibleCount = list.Items.Count;
+                // Model the focused disclosure without stealing focus from the active desktop.
+                var focusKey = (DependencyPropertyKey)typeof(UIElement).GetField("IsKeyboardFocusWithinPropertyKey",
+                    BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+                list.SetValue(focusKey, true);
+                try
+                {
+                    ((IExpandCollapseProvider)UIElementAutomationPeer.CreatePeerForElement(disclosure)!
+                        .GetPattern(PatternInterface.ExpandCollapse)).Collapse();
+                    var settled = window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
+                    WaitFor(window, () => list.Items.Count == visibleCount - 1 && settled.Task.IsCompleted);
+                    if (!ReferenceEquals(list.SelectedItem, selected) || scroller.VerticalOffset < offset / 2)
+                        throw new InvalidOperationException("Collapsing a distant file must not scroll back to the still-selected hit.");
+                }
+                finally { list.ClearValue(focusKey); }
+            }
+            var resultsStatus = status.Text;
+            var elapsed = Stopwatch.GetElapsedTime(started);
+            SearchControl<Button>(tab, "RefreshSearch").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            WaitFor(window, () => list.Items.Count > 0 && status.Text.EndsWith("Searching…", StringComparison.Ordinal));
+            query.Text = Guid.NewGuid().ToString("N");
+            WaitFor(window, () => status.Text.StartsWith("No matches", StringComparison.Ordinal) && list.Items.Count == 0, timeoutMs: 20_000);
+            Console.WriteLine($"PASS large search ({(expected is null ? "Builder checkout" : "fixture")}): {resultsStatus}; first observed results {first.TotalMilliseconds:F0} ms, completion and end scroll {elapsed.TotalMilliseconds:F0} ms, max input gap {longest.TotalMilliseconds:F0} ms; streamed tab switch and query replacement");
+        }
+    }
+
     private static void CheckSearchTabs(MainWindow window, string root)
     {
         var folder = Directory.CreateDirectory(Path.Combine(root, "search-fixture")).FullName;
@@ -1334,7 +1434,7 @@ internal static partial class DocumentViews
         copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (!diagnostics.Contains("state=running; stage=debounce", StringComparison.Ordinal))
             throw new InvalidOperationException("Diagnostics must be copyable before a slow search returns.");
-        WaitFor(window, () => results.Items.Count == 2);
+        WaitFor(window, () => results.Items.Count == 4);
         WaitFor(window, () =>
         {
             copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -1349,22 +1449,18 @@ internal static partial class DocumentViews
         Console.WriteLine("PASS Workspace Search diagnostics: in-flight and completed reports, exact counters, and redaction");
         if (!Equals(first.Header, "Search: workspace")) throw new InvalidOperationException("Search tab must show its query.");
         window.UpdateLayout();
-        var disclosure = Visuals(results).OfType<Expander>().SingleOrDefault() ??
-            throw new InvalidOperationException("Expected one disclosure for the content group and none for filename hits.");
-        static bool Shown(DependencyObject element)
-        {
-            for (DependencyObject? current = element; current is not null; current = VisualTreeHelper.GetParent(current))
-                if (current is FrameworkElement { Visibility: not Visibility.Visible } and not Window) return false;
-            return true;
-        }
-        WaitFor(window, () => Visuals(disclosure).OfType<ListBoxItem>().Any(Shown));
-        results.SelectedIndex = 1;
-        disclosure.IsExpanded = false;
-        WaitFor(window, () => results.SelectedIndex == 0 && !Visuals(disclosure).OfType<ListBoxItem>().Any(Shown) &&
-            Visuals(results).OfType<ListBoxItem>().Any(Shown));
-        if (results.Items.Count != 2) throw new InvalidOperationException("Collapsing must keep all matches counted.");
-        disclosure.IsExpanded = true;
-        WaitFor(window, () => Visuals(disclosure).OfType<ListBoxItem>().Any(Shown));
+        Expander? Group(string name) => Visuals(results).OfType<Expander>().SingleOrDefault(item => AutomationProperties.GetName(item) == name);
+        static IExpandCollapseProvider Disclosure(Expander expander) => (IExpandCollapseProvider)
+            UIElementAutomationPeer.CreatePeerForElement(expander)!.GetPattern(PatternInterface.ExpandCollapse);
+        var groupName = Path.Combine("nested", "workspace.txt");
+        WaitFor(window, () => Group(groupName) is not null);
+        results.SelectedIndex = 3;
+        Disclosure(Group(groupName)!).Collapse();
+        WaitFor(window, () => results.SelectedIndex == 1 && results.Items.Count == 3 && Group(groupName) is { IsExpanded: false });
+        if (SearchControl<TextBlock>(first, "SearchStatus").Text != "1 filename match · 1 matching line")
+            throw new InvalidOperationException("Collapsing must keep all matches counted.");
+        Disclosure(Group(groupName)!).Expand();
+        WaitFor(window, () => results.Items.Count == 4 && Group(groupName) is { IsExpanded: true });
 
         open.Execute(null, window);
         var second = (TabItem)tabs.SelectedItem;
@@ -1374,12 +1470,12 @@ internal static partial class DocumentViews
             throw new InvalidOperationException("New Search must leave the old search alone.");
         secondQuery.Text = "watch";
         SearchControl<RadioButton>(second, "ContentMatches").IsChecked = true;
-        WaitFor(window, () => secondResults.Items.Count == 1);
+        WaitFor(window, () => secondResults.Items.Count == 2);
         tabs.SelectedItem = first;
         var previousDiagnostics = diagnostics;
         copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (!Equals(previousDiagnostics, diagnostics)) throw new InvalidOperationException("Another tab overwrote finished search diagnostics.");
-        if (query.Text != "workspace" || results.Items.Count != 2 || !Equals(second.Header, "Search: watch") ||
+        if (query.Text != "workspace" || results.Items.Count != 4 || !Equals(second.Header, "Search: watch") ||
             SearchControl<RadioButton>(first, "AllMatches").IsChecked != true)
             throw new InvalidOperationException("Each search tab must retain independent results and query.");
         WaitFor(window, () => query.ActualWidth > 200 && Visuals(first).OfType<TextBlock>().Any(text => text.Text == "Search: workspace") &&
@@ -1394,20 +1490,20 @@ internal static partial class DocumentViews
             using var stream = File.Create(capture);
             png.Save(stream);
         }
-        results.SelectedIndex = 1;
+        results.SelectedIndex = 3;
         SearchControl<Button>(first, "OpenSearchResult").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         WaitFor(window, () => tabs.SelectedContent is FileDocumentView { Document: not null } view &&
             view.Viewport.CaretOffset == "first\r\n🌱 workspace".Length);
         var source = (FileDocumentView)tabs.SelectedContent;
         if (!PressMouseBack(source.Viewport) || !ReferenceEquals(tabs.SelectedItem, first) ||
-            results.SelectedIndex != 1 || tabs.Items.IndexOf(second) < 0)
+            results.SelectedIndex != 3 || tabs.Items.IndexOf(second) < 0)
             throw new InvalidOperationException("Mouse Back must return to the originating search and retain its selected hit.");
         var end = source.Document!.Text.Length;
         if (source.Viewport.ReplaceText?.Invoke(end, 0, "draft-only hit\n") != true) throw new InvalidOperationException("Could not edit search fixture.");
         try
         {
             query.Text = "draft-only";
-            WaitFor(window, () => results.Items.Count == 1);
+            WaitFor(window, () => results.Items.Count == 2);
             if (File.ReadAllText(file).Contains("draft-only", StringComparison.Ordinal))
                 throw new InvalidOperationException("Search must not save the edited buffer.");
         }
@@ -1419,7 +1515,7 @@ internal static partial class DocumentViews
             .SingleOrDefault(button => AutomationProperties.GetName(button) == "Close Search: watch")) is not null);
         secondQuery.Text = "no-such-result";
         secondClose!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        WaitFor(window, () => results.Items.Count == 2 && !tabs.Items.Contains(second));
+        WaitFor(window, () => results.Items.Count == 4 && !tabs.Items.Contains(second));
         if (!ReferenceEquals(tabs.SelectedItem, first) || !Equals(first.Header, "Search: workspace"))
             throw new InvalidOperationException("Closing a search must not reset the other tab.");
         var stale = Directory.CreateDirectory(Path.Combine(folder, "stale")).FullName;
@@ -1429,7 +1525,7 @@ internal static partial class DocumentViews
         SearchControl<RadioButton>(first, "FilenameMatches").IsChecked = true;
         query.Text = "moved.txt";
         SearchControl<Button>(first, "RefreshSearch").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        WaitFor(window, () => results.Items.Count == 1);
+        WaitFor(window, () => results.Items.Count == 2);
         Directory.Delete(stale, recursive: true);
         using var junction = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/d /c mklink /J \"{stale}\" \"{outside}\"")
             { UseShellExecute = false, CreateNoWindow = true })!;
@@ -1446,7 +1542,7 @@ internal static partial class DocumentViews
 
         SearchControl<RadioButton>(first, "ContentMatches").IsChecked = true;
         query.Text = " workspace ";
-        WaitFor(window, () => results.Items.Count == 1);
+        WaitFor(window, () => results.Items.Count == 2);
         SearchControl<Button>(first, "OpenSearchResult").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         WaitFor(window, () => tabs.SelectedContent is FileDocumentView current &&
             current.Viewport.CaretOffset == "first\r\n🌱 workspace ".Length);
@@ -1459,7 +1555,7 @@ internal static partial class DocumentViews
         SearchControl<RadioButton>(first, "FilenameMatches").IsChecked = true;
         query.Text = "ignore-rule";
         SearchControl<Button>(first, "RefreshSearch").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        WaitFor(window, () => results.Items.Count == 1);
+        WaitFor(window, () => results.Items.Count == 2);
         var watched = (ExplorerFolder)typeof(MainWindow).GetField("workspaceFolder", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
         var revision = watched.SearchRevision;
         File.WriteAllText(ignore, "ignore-rule.txt\n");
@@ -1483,7 +1579,7 @@ internal static partial class DocumentViews
             SearchControl<RadioButton>(first, "ContentMatches").IsChecked = true;
             query.Text = "unsaved-casing-hit";
             SearchControl<Button>(first, "RefreshSearch").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            WaitFor(window, () => results.Items.Count == 1);
+            WaitFor(window, () => results.Items.Count == 2);
             SearchControl<Button>(first, "OpenSearchResult").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             WaitFor(window, () => aliasView.Viewport.CaretOffset == originalLength + draft.Length);
             if (!ReferenceEquals(tabs.SelectedItem, aliasTab) || tabs.Items.OfType<TabItem>().Any(tab => Equals(tab.Tag, actualPath)))
@@ -1496,28 +1592,26 @@ internal static partial class DocumentViews
         query.Text = "group-check";
         var refresh = SearchControl<Button>(first, "RefreshSearch");
         refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Expander? many = null, few = null;
-        Expander? Group(string name) => Visuals(results).OfType<Expander>().SingleOrDefault(item => AutomationProperties.GetName(item) == name);
-        WaitFor(window, () => results.Items.Count == 4 && (many = Group("a-many.txt")) is not null && (few = Group("b-few.txt")) is not null);
-        WaitFor(window, () => Visuals(many!).OfType<ListBoxItem>().Count(Shown) == 3);
-        var firstLine = Visuals(many!).OfType<ListBoxItem>().First(Shown);
+        WaitFor(window, () => results.Items.Count == 6 && Group("a-many.txt") is not null && Group("b-few.txt") is not null &&
+            results.ItemContainerGenerator.ContainerFromIndex(1) is ListBoxItem);
+        var firstLine = (ListBoxItem)results.ItemContainerGenerator.ContainerFromIndex(1);
         using (var keySource = new HwndSource(new HwndSourceParameters("Builder search key fixture", 1, 1)))
         {
-            results.SelectedIndex = 0;
+            results.SelectedIndex = 1;
             var key = new KeyEventArgs(Keyboard.PrimaryDevice, keySource, 0, Key.Down) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
             firstLine.RaiseEvent(key);
-            if (key.Handled || results.SelectedIndex != 0)
+            if (key.Handled || results.SelectedIndex != 1)
                 throw new InvalidOperationException("Arrow keys from a focused result must reach native ListBox focus navigation.");
         }
-        results.SelectedIndex = 0;
-        many!.IsExpanded = false;
-        WaitFor(window, () => !Visuals(many).OfType<ListBoxItem>().Any(Shown) && Visuals(few!).OfType<ListBoxItem>().Any(Shown));
-        if (results.SelectedIndex != 3 || AutomationProperties.GetHelpText(many) != "Matching lines: 3")
+        results.SelectedIndex = 1;
+        Disclosure(Group("a-many.txt")!).Collapse();
+        WaitFor(window, () => results.Items.Count == 3 && Group("a-many.txt") is { IsExpanded: false } && Group("b-few.txt") is { IsExpanded: true });
+        if (results.SelectedIndex != 2 || AutomationProperties.GetHelpText(Group("a-many.txt")!) != "Matching lines: 3")
             throw new InvalidOperationException("The next file must remain reachable and the collapsed file must retain its count.");
         refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        WaitFor(window, () => results.Items.Count == 4 && Group("a-many.txt") is { IsExpanded: false } && Group("b-few.txt") is { IsExpanded: true });
-        Group("a-many.txt")!.IsExpanded = true;
-        WaitFor(window, () => Visuals(Group("a-many.txt")!).OfType<ListBoxItem>().Count(Shown) == 3);
+        WaitFor(window, () => results.Items.Count == 3 && Group("a-many.txt") is { IsExpanded: false } && Group("b-few.txt") is { IsExpanded: true });
+        Disclosure(Group("a-many.txt")!).Expand();
+        WaitFor(window, () => results.Items.Count == 6 && Group("a-many.txt") is { IsExpanded: true });
         Console.WriteLine("PASS Search content groups: independent expansion, visible selection, preserved count, and refresh retention");
         Console.WriteLine("PASS Workspace Search tabs: independent query/filter/results, UTF-16 and whitespace navigation, unsaved casing aliases, independent close, stale-path rejection, and ignore refresh");
     }

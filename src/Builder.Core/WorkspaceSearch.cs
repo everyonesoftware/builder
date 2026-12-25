@@ -111,6 +111,7 @@ public static class WorkspaceSearch
         var caseCandidates = buffers.ToLookup(entry => entry.Key, entry => entry.Value, StringComparer.OrdinalIgnoreCase);
         var validationBudget = 512 * 1024;
         var count = 0;
+        var firstFilename = true;
         var firstContent = true;
         var lastReport = Stopwatch.GetTimestamp();
         if (mode is SearchMode.All or SearchMode.Filenames)
@@ -135,6 +136,11 @@ public static class WorkspaceSearch
                         }
                     }
                     if (!Offer(file, null, column, name)) return new(skipped, true);
+                    if (firstFilename)
+                    {
+                        firstFilename = false;
+                        Flush();
+                    }
                 }
                 Flush();
             }

@@ -59,6 +59,25 @@ internal static class WorkspaceSearchTests
             File.Delete(later);
         }, default);
         Check(reports == 1 && summary.Skipped == 1, "A sparse first content hit must arrive before reading later files");
+
+        var firstName = fixture.Write("a-needle.txt", "first");
+        var laterName = fixture.Write("z-needle.txt", "later");
+        catalog = WorkspaceSearch.FindFiles(fixture.Root, [], default);
+        var firstNameWasShown = false;
+        summary = WorkspaceSearch.Search(catalog, NoBuffers, "needle", SearchMode.Filenames, batch =>
+        {
+            Check(batch.Single().Path == firstName, "The first filename hit arrives without waiting for the next candidate");
+            firstNameWasShown = true;
+        }, default, (path, token) =>
+        {
+            if (path == laterName)
+            {
+                Check(firstNameWasShown, "Do not validate the next filename before showing the first match");
+                throw new IOException("Unreadable fixture");
+            }
+            return TextDocument.Open(path, token);
+        });
+        Check(firstNameWasShown && summary.Skipped == 1, "A delayed filename candidate cannot hold back the first result");
     }
 
     public static void Snippets()

@@ -75,7 +75,7 @@ public partial class MainWindow
             if (tab.Content is WorkspaceSearchView search) search.SetScope(workspacePath, refresh: true);
     }
 
-    private async Task<SearchSummary> SearchWorkspaceAsync(string query, SearchMode mode, Action<IReadOnlyList<SearchHit>> report,
+    private async Task<SearchSummary> SearchWorkspaceAsync(string query, SearchMode mode, Func<IReadOnlyList<SearchHit>, int, int> publish,
         SearchDiagnostics trace, CancellationToken cancellation)
     {
         var folder = workspaceFolder;
@@ -109,14 +109,19 @@ public partial class MainWindow
                 trace.ScanStarted(files);
                 return WorkspaceSearch.Search(files, buffers, query, mode, batch =>
                 {
-                    // Wait for one UI batch before producing the next rather than flooding the dispatcher.
+                    // Backpressure: at most one batch per worker can be awaiting presentation.
                     var queuedAt = Stopwatch.GetTimestamp();
-                    Dispatcher.InvokeAsync(() =>
+                    for (var index = 0; index < batch.Count;)
                     {
-                        cancellation.ThrowIfCancellationRequested();
-                        report(batch);
-                        trace.BatchShown(batch, queuedAt);
-                    }, DispatcherPriority.Background, cancellation).Task.GetAwaiter().GetResult();
+                        var start = index;
+                        index = Dispatcher.InvokeAsync(() =>
+                        {
+                            cancellation.ThrowIfCancellationRequested();
+                            var next = publish(batch, start);
+                            trace.SliceShown(batch, start, next, queuedAt);
+                            return next;
+                        }, DispatcherPriority.Background, cancellation).Task.GetAwaiter().GetResult();
+                    }
                 }, cancellation, (path, token) =>
                 {
                     var started = Stopwatch.GetTimestamp();

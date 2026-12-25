@@ -1,11 +1,14 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
-using System.Windows.Data;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -15,11 +18,11 @@ namespace Builder.Windows;
 
 public partial class WorkspaceSearchView : UserControl
 {
-    private readonly ObservableCollection<ResultRow> matches = [];
+    private static readonly TimeSpan PublishBudget = TimeSpan.FromMilliseconds(4);
+    private readonly VisibleRows matches = new();
     private readonly Dictionary<string, ResultGroup> contentGroups = new(StringComparer.Ordinal);
-    private readonly ResultGroup filenameGroup = new("Filenames", isFilenames: true);
     private string groupedQuery = "";
-    private readonly Func<string, SearchMode, Action<IReadOnlyList<SearchHit>>, SearchDiagnostics, CancellationToken, Task<SearchSummary>> search;
+    private readonly Func<string, SearchMode, Func<IReadOnlyList<SearchHit>, int, int>, SearchDiagnostics, CancellationToken, Task<SearchSummary>> search;
     private SearchDiagnostics? diagnostics;
     internal Action<string> WriteDiagnosticsClipboard { get; set; } = text => Clipboard.SetText(text);
     private CancellationTokenSource? running;
@@ -34,13 +37,11 @@ public partial class WorkspaceSearchView : UserControl
     internal event Action? RefreshRequested;
     internal event Func<SearchHit, string, Task>? ResultRequested;
 
-    internal WorkspaceSearchView(Func<string, SearchMode, Action<IReadOnlyList<SearchHit>>, SearchDiagnostics, CancellationToken, Task<SearchSummary>> search)
+    internal WorkspaceSearchView(Func<string, SearchMode, Func<IReadOnlyList<SearchHit>, int, int>, SearchDiagnostics, CancellationToken, Task<SearchSummary>> search)
     {
         this.search = search;
         InitializeComponent();
-        var groups = new ListCollectionView(matches);
-        groups.GroupDescriptions.Add(new PropertyGroupDescription(nameof(ResultRow.Group)));
-        SearchResults.ItemsSource = groups;
+        SearchResults.ItemsSource = matches;
         ClearSearch.IsEnabled = false;
         Loaded += (_, _) => Dispatcher.InvokeAsync(RestoreScroll, DispatcherPriority.Loaded);
     }
@@ -91,6 +92,10 @@ public partial class WorkspaceSearchView : UserControl
             groupedQuery = query;
             contentGroups.Clear();
         }
+        else
+        {
+            foreach (var group in contentGroups.Values) group.Rows.Clear();
+        }
         if (query.Length == 0)
         {
             diagnostics = null;
@@ -110,20 +115,38 @@ public partial class WorkspaceSearchView : UserControl
         try
         {
             await Task.Delay(145, token);
-            var summary = await search(query, mode, batch =>
+            var summary = await search(query, mode, (batch, index) =>
             {
-                if (running != request || token.IsCancellationRequested) return;
-                foreach (var hit in batch)
+                if (running != request || token.IsCancellationRequested) return batch.Count;
+                var started = Stopwatch.GetTimestamp();
+                ResultGroup? changedGroup = null;
+                do
                 {
-                    if (hit.Line is null) filenames++; else lines++;
-                    matches.Add(new(hit, query, openDocumentsOnly, GroupFor(hit)));
-                }
+                    var hit = batch[index++];
+                    if (hit.Line is null)
+                    {
+                        if (filenames++ == 0) matches.Add(new ResultGroup("Filenames", isFilenames: true));
+                        matches.Add(new ResultRow(hit, query, openDocumentsOnly, null));
+                        continue;
+                    }
+                    lines++;
+                    var group = GroupFor(hit);
+                    if (changedGroup is not null && changedGroup != group) changedGroup.NotifyCount();
+                    changedGroup = group;
+                    var first = group.Rows.Count == 0;
+                    var row = new ResultRow(hit, query, openDocumentsOnly, group);
+                    group.Rows.Add(row);
+                    if (first) matches.Add(group);
+                    if (group.IsExpanded) matches.Add(row);
+                } while (index < batch.Count && Stopwatch.GetElapsedTime(started) < PublishBudget);
+                changedGroup?.NotifyCount();
                 if (SearchResults.SelectedIndex < 0) SelectVisibleResult(0, 1, scroll: false);
                 SetStatus(Counts(mode) + " · Searching…", announce: false);
+                return index;
             }, trace, token);
             trace.Finish("completed", summary);
             if (running != request || token.IsCancellationRequested) return;
-            var status = matches.Count == 0 ? (summary.Skipped > 0 ? "No matches in files that could be searched." : "No matches.")
+            var status = filenames + lines == 0 ? (summary.Skipped > 0 ? "No matches in files that could be searched." : "No matches.")
                 : Counts(mode);
             if (summary.Skipped > 0) status += $" · {summary.Skipped:N0} unreadable or unsupported items";
             if (summary.Truncated) status += " · Result limit reached. Narrow your search.";
@@ -169,18 +192,49 @@ public partial class WorkspaceSearchView : UserControl
 
     private ResultGroup GroupFor(SearchHit hit)
     {
-        if (hit.Line is null) return filenameGroup;
         if (!contentGroups.TryGetValue(hit.Path, out var group))
-            contentGroups.Add(hit.Path, group = new(openDocumentsOnly ? hit.Path : hit.RelativePath));
+            contentGroups.Add(hit.Path, group = new(openDocumentsOnly ? hit.Path : hit.RelativePath, expansionChanged: UpdateGroupVisibility));
         return group;
     }
 
-    private void GroupToggled(object sender, RoutedEventArgs e)
+    private void UpdateGroupVisibility(ResultGroup group)
     {
-        if (sender is not Expander { DataContext: CollectionViewGroup { Name: ResultGroup group } } expander || !ReferenceEquals(e.Source, expander)) return;
-        group.IsExpanded = expander.IsExpanded;
-        if (!group.IsExpanded && SearchResults.SelectedItem is ResultRow selected && ReferenceEquals(selected.Group, group))
-            SelectVisibleResult(SearchResults.SelectedIndex + 1, 1, scroll: false, fallBack: true);
+        var index = matches.IndexOf(group);
+        if (index < 0 || group.IsFilenames) return;
+        var scroll = FindResultScroll();
+        var offset = scroll?.VerticalOffset ?? scrollOffset;
+        var selected = SearchResults.SelectedItem;
+        var focusInList = SearchResults.IsKeyboardFocusWithin;
+        var focused = Keyboard.FocusedElement as DependencyObject;
+        var focusedRow = focused is not null && ItemsControl.ContainerFromElement(SearchResults, focused) is ListBoxItem container
+            ? container.Content : null;
+        var hiddenSelection = !group.IsExpanded && selected is ResultRow row && row.Group == group;
+        matches.SetGroupVisibility(index + 1, group);
+        if (!hiddenSelection) SearchResults.SelectedItem = selected;
+        else
+        {
+            SelectVisibleResult(index + 1, 1, scroll: false, fallBack: true);
+            if (SearchResults.SelectedIndex < 0) SearchResults.SelectedItem = group;
+        }
+        scroll?.ScrollToVerticalOffset(offset);
+        if (focusInList)
+        {
+            // The selected hit may be offscreen in a different file. Restore the disclosure's
+            // focus independently, unless its collapse removed the selected hit.
+            var target = hiddenSelection ? SearchResults.SelectedItem : focusedRow;
+            if (target is null || !matches.Contains(target)) target = group;
+            if (hiddenSelection) SearchResults.ScrollIntoView(target);
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                if (IsVisible && (SearchResults.IsKeyboardFocusWithin || Keyboard.FocusedElement is null ||
+                    ReferenceEquals(Keyboard.FocusedElement, focused)) &&
+                    SearchResults.ItemContainerGenerator.ContainerFromItem(target) is ListBoxItem item)
+                {
+                    if (target is ResultGroup && FindVisual<ToggleButton>(item) is { } disclosure) disclosure.Focus();
+                    else item.Focus();
+                }
+            }, DispatcherPriority.Loaded);
+        }
     }
 
     private void SelectVisibleResult(int start, int direction, bool scroll, bool fallBack = false)
@@ -188,7 +242,7 @@ public partial class WorkspaceSearchView : UserControl
         int Find(int index, int step)
         {
             for (; index >= 0 && index < SearchResults.Items.Count; index += step)
-                if (SearchResults.Items[index] is ResultRow { Group.IsExpanded: true }) return index;
+                if (SearchResults.Items[index] is ResultRow) return index;
             return -1;
         }
         var index = Find(start, direction);
@@ -200,17 +254,12 @@ public partial class WorkspaceSearchView : UserControl
 
     private void ResultSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (SearchResults.SelectedItem is ResultRow { Group.IsExpanded: false })
-        {
-            SelectVisibleResult(SearchResults.SelectedIndex + 1, 1, scroll: false, fallBack: true);
-            return;
-        }
         OpenSearchResult.IsEnabled = SearchResults.SelectedItem is ResultRow;
     }
 
     private async Task OpenResultAsync(ResultRow? row)
     {
-        if (row is { Group.IsExpanded: true } && ResultRequested is { } open) await open(row.Hit, SearchQuery.Text);
+        if (row is not null && row.Group?.IsExpanded != false && ResultRequested is { } open) await open(row.Hit, SearchQuery.Text);
     }
 
     private async void OpenWithButton(object sender, RoutedEventArgs e) => await OpenResultAsync(SearchResults.SelectedItem as ResultRow);
@@ -234,6 +283,11 @@ public partial class WorkspaceSearchView : UserControl
             e.Handled = true;
             RefreshFromDisk();
         }
+        else if (e.Key is Key.Enter or Key.Space && e.OriginalSource is ListBoxItem { Content: ResultGroup { IsFilenames: false } group })
+        {
+            e.Handled = true;
+            group.IsExpanded = !group.IsExpanded;
+        }
         else if (e.Key == Key.Enter && (SearchQuery.IsKeyboardFocusWithin || e.OriginalSource is ListBoxItem || e.OriginalSource == SearchResults))
         {
             e.Handled = true;
@@ -256,26 +310,64 @@ public partial class WorkspaceSearchView : UserControl
 
     private void RestoreScroll() => FindResultScroll()?.ScrollToVerticalOffset(scrollOffset);
 
-    private ScrollViewer? FindResultScroll() => FindScroll(SearchResults);
+    private ScrollViewer? FindResultScroll() => FindVisual<ScrollViewer>(SearchResults);
 
-    private static ScrollViewer? FindScroll(DependencyObject element)
+    private static T? FindVisual<T>(DependencyObject element) where T : DependencyObject
     {
-        if (element is ScrollViewer scroll) return scroll;
+        if (element is T match) return match;
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++)
-            if (FindScroll(VisualTreeHelper.GetChild(element, i)) is { } child) return child;
+            if (FindVisual<T>(VisualTreeHelper.GetChild(element, i)) is { } child) return child;
         return null;
     }
 
-    private sealed class ResultGroup(string label, bool isFilenames = false)
+    private sealed class VisibleRows : ObservableCollection<object>
     {
+        // WPF's default list view does not accept multi-item Add/Remove notifications.
+        // Disclosure changes use one reset; streaming only appends and never resets the view.
+        public void SetGroupVisibility(int start, ResultGroup group)
+        {
+            for (var i = 0; i < group.Rows.Count; i++)
+                if (group.IsExpanded) Items.Insert(start + i, group.Rows[i]);
+                else Items.RemoveAt(start);
+            OnPropertyChanged(new(nameof(Count)));
+            OnPropertyChanged(new("Item[]"));
+            OnCollectionChanged(new(NotifyCollectionChangedAction.Reset));
+        }
+    }
+
+    private sealed class ResultGroup(string label, bool isFilenames = false, Action<ResultGroup>? expansionChanged = null) : INotifyPropertyChanged
+    {
+        private bool expanded = true;
         public string Label { get; } = label;
+        public string AccessibleName => Label;
+        public string CountText => $"Matching lines: {Rows.Count:N0}";
+        public int Count => Rows.Count;
+        public bool IsHeader => true;
         public bool IsFilenames { get; } = isFilenames;
-        public bool IsExpanded { get; set; } = true;
+        public bool IsExpanded
+        {
+            get => expanded;
+            set
+            {
+                if (expanded == value) return;
+                expanded = value;
+                expansionChanged?.Invoke(this);
+                PropertyChanged?.Invoke(this, new(nameof(IsExpanded)));
+            }
+        }
+        public List<ResultRow> Rows { get; } = [];
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        public void NotifyCount()
+        {
+            PropertyChanged?.Invoke(this, new(nameof(Count)));
+            PropertyChanged?.Invoke(this, new(nameof(CountText)));
+        }
     }
 
     private sealed class ResultRow
     {
-        public ResultRow(SearchHit hit, string query, bool openDocumentsOnly, ResultGroup group)
+        public ResultRow(SearchHit hit, string query, bool openDocumentsOnly, ResultGroup? group)
         {
             Hit = hit;
             Group = group;
@@ -299,7 +391,9 @@ public partial class WorkspaceSearchView : UserControl
 
         public SearchHit Hit { get; }
         private string DisplayPath { get; }
-        public ResultGroup Group { get; }
+        public ResultGroup? Group { get; }
+        public bool IsHeader => false;
+        public bool IsFilenames => false;
         public string Prefix => Hit.Line is { } line ? (line + 1).ToString() : "▤";
         public string FontName => Hit.Line is null ? "Segoe UI" : "Consolas";
         public string AccessibleName => Hit.Line is { } line ? $"{DisplayPath}, line {line + 1}: {Hit.Text}" : DisplayPath;

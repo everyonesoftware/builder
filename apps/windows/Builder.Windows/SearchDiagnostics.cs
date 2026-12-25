@@ -53,17 +53,20 @@ internal sealed class SearchDiagnostics(SearchMode mode, int queryLength)
         }
     }
 
-    internal void BatchShown(IReadOnlyList<SearchHit> hits, long queuedAt)
+    internal void SliceShown(IReadOnlyList<SearchHit> hits, int start, int end, long queuedAt)
     {
         lock (gate)
         {
             var now = Stopwatch.GetTimestamp();
-            var delay = now - queuedAt;
-            uiTicks += delay;
-            maxUiTicks = Math.Max(maxUiTicks, delay);
-            batches++;
-            foreach (var hit in hits)
-                if (hit.Line is null) { names++; firstName ??= now - started; }
+            if (end == hits.Count)
+            {
+                var delay = now - queuedAt;
+                uiTicks += delay;
+                maxUiTicks = Math.Max(maxUiTicks, delay);
+                batches++;
+            }
+            for (var i = start; i < end; i++)
+                if (hits[i].Line is null) { names++; firstName ??= now - started; }
                 else { lines++; firstText ??= now - started; }
         }
     }

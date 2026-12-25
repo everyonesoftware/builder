@@ -47,6 +47,11 @@ try
 {
     if (args[0] is "--project-whiteboard" or "--render-only") WhiteboardChecks.Run(root);
     if (args[0] == "--project-whiteboard") return;
+    if (args[0] == "--workspace-search")
+    {
+        DocumentViews.Check(root, args[0]);
+        return;
+    }
     if (args[0] == "--json")
     {
         ExtensionChecks.CheckJsonWorker(root);
