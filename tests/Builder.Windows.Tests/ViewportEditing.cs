@@ -200,8 +200,8 @@ internal static class ViewportEditing
         viewport.ShowDocument(document);
         var lastLine = document.GetLineStart(2);
         viewport.ShowHighlights([new(0, 5, 0), new(7, 3, 1), new(lastLine, 6, 2)]);
-        var highlighted = Render();
         viewport.PlaceCaret(8); // Inside the middle span, before an expanded tab and supplementary characters.
+        var highlighted = Render(); // Keep the caret-word layer off the two rows compared below.
         Press(Key.Delete);
         var edited = Render();
         Require(edited.AsSpan(0, rowBytes).SequenceEqual(highlighted.AsSpan(0, rowBytes)) &&

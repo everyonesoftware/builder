@@ -123,6 +123,7 @@ public sealed partial class TextViewport
     private void SetSelection(Selection value, bool reveal = true)
     {
         selection = value;
+        UpdateWordOccurrences();
         if (reveal) RevealCaret();
         RefreshEditingLayers();
     }
@@ -355,20 +356,21 @@ public sealed partial class TextViewport
 
     private Selection? WordAt(int hit)
     {
-        if (!IsWordCharacter(hit)) return null;
-        var (line, column) = document!.GetPosition(hit);
-        var lineStart = document.GetLineStart(line);
+        if (document is not { } source || !IsWordCharacter(source.Text, hit)) return null;
+        var (line, column) = source.GetPosition(hit);
+        var lineStart = source.GetLineStart(line);
         var elements = Graphemes(line);
         var first = Array.BinarySearch(elements, column);
+        if (first < 0) return null;
         var end = first + 1;
-        while (first > 0 && IsWordCharacter(lineStart + elements[first - 1])) first--;
-        while (end < elements.Length && IsWordCharacter(lineStart + elements[end])) end++;
+        while (first > 0 && IsWordCharacter(source.Text, lineStart + elements[first - 1])) first--;
+        while (end < elements.Length && IsWordCharacter(source.Text, lineStart + elements[end])) end++;
         return new(lineStart + elements[first], lineStart +
-            (end < elements.Length ? elements[end] : document.GetLine(line).Length));
-
-        bool IsWordCharacter(int offset) => Rune.TryGetRuneAt(document!.Text, offset, out var rune) &&
-            (Rune.IsLetterOrDigit(rune) || Rune.GetUnicodeCategory(rune) == UnicodeCategory.ConnectorPunctuation);
+            (end < elements.Length ? elements[end] : source.GetLine(line).Length));
     }
+
+    private static bool IsWordCharacter(string text, int offset) => offset < text.Length && Rune.TryGetRuneAt(text, offset, out var rune) &&
+        (Rune.IsLetterOrDigit(rune) || Rune.GetUnicodeCategory(rune) == UnicodeCategory.ConnectorPunctuation);
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {

@@ -77,7 +77,8 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
             if (IsVisible && IsMouseOver && warningTooltip.Content is not null) warningTooltip.IsOpen = true;
         };
         IsVisibleChanged += (_, _) => { if (!IsVisible) { EndSelectionDrag(); ClearHovers(); } };
-        Unloaded += (_, _) => { EndSelectionDrag(); ClearHovers(); };
+        Loaded += (_, _) => { UpdateWordOccurrences(); RefreshEditingLayers(); };
+        Unloaded += (_, _) => { EndSelectionDrag(); ClearHovers(); ClearWordOccurrences(); RefreshEditingLayers(); };
     }
 
     internal void ShowDocument(TextDocument? value)
@@ -85,6 +86,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
         ResetEditing();
         HorizontalOffset = VerticalOffset = contentWidth = 0;
         SetDisplayedDocument(value);
+        UpdateWordOccurrences();
         ScrollOwner?.ScrollToTop();
         ScrollOwner?.ScrollToHorizontalOffset(0);
     }
@@ -139,6 +141,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
 
     private void SetDisplayedDocument(TextDocument? value, HighlightSpan[]? retainedHighlights = null)
     {
+        ClearWordOccurrences();
         document = value;
         graphemeLine = -1;
         highlights = retainedHighlights ?? [];
@@ -229,6 +232,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
 
         top = firstRow * RowHeight - VerticalOffset + 2;
         drawing.PushClip(new RectangleGeometry(new Rect(gutter, 0, Math.Max(0, ActualWidth - gutter), ActualHeight)));
+        drawing.DrawDrawing(wordOccurrenceLayer);
         drawing.DrawDrawing(selectionLayer);
         foreach (var row in rows)
         {

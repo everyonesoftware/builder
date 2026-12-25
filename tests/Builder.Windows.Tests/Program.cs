@@ -81,6 +81,11 @@ try
         ViewportRendering.CheckWheel(root);
         return;
     }
+    if (args[0] == "--word-occurrences")
+    {
+        WordOccurrenceChecks.Run(root);
+        return;
+    }
     var installedSmoke = args.Length == 2;
     if (!installedSmoke)
     {
@@ -91,6 +96,7 @@ try
         ViewportRendering.Check(root);
         ViewportRendering.CheckWheel(root);
         ViewportEditing.Check(root);
+        WordOccurrenceChecks.Run(root);
         DocumentViews.Check(root);
         if (args[0] == "--render-only") return;
     }

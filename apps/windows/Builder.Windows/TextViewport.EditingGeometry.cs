@@ -11,6 +11,7 @@ public sealed partial class TextViewport
 
     private void RefreshEditingLayers()
     {
+        using (var drawing = wordOccurrenceLayer.Open()) DrawWordOccurrences(drawing);
         using (var drawing = selectionLayer.Open()) DrawSelection(drawing);
         using (var drawing = caretLayer.Open()) DrawCaret(drawing);
     }

@@ -30,6 +30,7 @@
             </Grid.ColumnDefinitions>
             <ScrollViewer x:Name="SourceScroll" AutomationProperties.AutomationId="DocumentScroll"
                           AutomationProperties.Name="Document scroll area" CanContentScroll="True"
+                          local:WordOccurrenceRail.Overview="{Binding WordOverview, ElementName=Viewport}"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
                 <local:TextViewport x:Name="Viewport" AutomationProperties.AutomationId="TextViewport"
                                     AutomationProperties.Name="File contents"/>
