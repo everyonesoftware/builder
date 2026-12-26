@@ -119,6 +119,8 @@ public sealed class TextDocument
 
     private static bool IsLineBreak(char character) => character is '\r' or '\n' or '\u0085' or '\u2028' or '\u2029';
 
+    public static TextDocument CreateEmpty() => new("", Utf8, 0, 0, null, CancellationToken.None, allowLongLines: false);
+
     public static TextDocument Open(string path, CancellationToken cancellation = default)
     {
         cancellation.ThrowIfCancellationRequested();
@@ -194,6 +196,13 @@ public sealed class TextDocument
 
     public void SaveReplacing(string path, TextDocument original)
         => SaveReplacing(path, original, null);
+
+    public TextDocument SaveNew(string path)
+    {
+        if (!OperatingSystem.IsWindows()) throw new IOException("Builder only supports saving on Windows.");
+        var identity = DocumentSave.WriteNew(path, Encode());
+        return new(text, encoding, bomLength, byteLength, identity, CancellationToken.None, allowLongLines: true);
+    }
 
     internal void SaveReplacing(string path, TextDocument original, Action<SaveStage, string>? observe,
         string? recoveryDirectory = null)

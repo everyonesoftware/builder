@@ -111,6 +111,31 @@ internal static class DocumentSave
         }
     }
 
+    internal static FileIdentity WriteNew(string path, byte[] draft)
+    {
+        path = LocalNtfsPath(path);
+        const uint readWriteDelete = 0xC0010000;
+        const uint nonDirectoryFile = 0x40;
+        // Create, write, and (on failure) delete through the same non-redirected handle.
+        // FILE_CREATE fails if the requested destination already exists.
+        using var target = OpenNative(path, readWriteDelete, FileShare.None, nonDirectoryFile, create: true);
+        try
+        {
+            if ((Attributes(target) & FileAttributes.Encrypted) != 0)
+                throw new IOException("Builder cannot save into an encrypted folder.");
+            var identity = Identify(target) ?? throw new IOException("Builder could not verify the identity of the new file.");
+            PutBytes(target, draft);
+            FlushAndVerify(target, draft);
+            return identity;
+        }
+        catch
+        {
+            byte deleteFile = 1;
+            _ = SetFileInformationByHandle(target, 4, ref deleteFile, 1);
+            throw;
+        }
+    }
+
     private static void PutBytes(SafeFileHandle file, byte[] bytes)
     {
         RandomAccess.Write(file, bytes, 0);
@@ -221,11 +246,12 @@ internal static class DocumentSave
         return new IOException($"{message}: {error.Message}", error);
     }
 
-    private static SafeFileHandle OpenNative(string path, uint access, FileShare share, uint options)
+    private static SafeFileHandle OpenNative(string path, uint access, FileShare share, uint options, bool create = false)
     {
         const uint objectDontReparse = 0x1000;
         const uint objectCaseInsensitive = 0x40;
         const uint fileOpen = 1;
+        const uint fileCreate = 2;
         const uint fileSynchronousIoNonalert = 0x20;
         const uint synchronize = 0x00100000;
         var nativePath = @"\??\" + path;
@@ -240,10 +266,11 @@ internal static class DocumentSave
                 var attributes = new ObjectAttributes { Length = Marshal.SizeOf<ObjectAttributes>(), Name = name,
                     Attributes = objectDontReparse | objectCaseInsensitive };
                 var status = NtCreateFile(out var handle, access | synchronize, in attributes, out _, IntPtr.Zero, 0, share,
-                    fileOpen, options | fileSynchronousIoNonalert, IntPtr.Zero, 0);
+                    create ? fileCreate : fileOpen, options | fileSynchronousIoNonalert, IntPtr.Zero, 0);
                 if (status >= 0) return handle;
                 handle.Dispose();
-                throw NativeFailure("Could not safely open the file or folder", (int)RtlNtStatusToDosError(status));
+                throw NativeFailure(create ? "Could not safely create a new file" : "Could not safely open the file or folder",
+                    (int)RtlNtStatusToDosError(status));
             }
             finally { Marshal.FreeHGlobal(name); }
         }

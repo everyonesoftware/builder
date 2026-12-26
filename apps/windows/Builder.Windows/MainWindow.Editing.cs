@@ -8,33 +8,64 @@ using System.Windows.Threading;
 using Builder.Core;
 using Builder.Extensions.PowerShell;
 using Builder.Windows.Extensions;
+using Microsoft.Win32;
 
 namespace Builder.Windows;
 
 public partial class MainWindow
 {
+    public static RoutedCommand NewFileCommand { get; } = new();
+
+    private int untitledDocumentNumber;
     private readonly Dictionary<TabItem, CancellationTokenSource> pendingEditAnalysis = [];
     private readonly HashSet<TabItem> closingDocumentTabs = [];
+    private readonly Dictionary<string, TabItem> pendingNewFiles = new(StringComparer.Ordinal);
     internal Func<string, MessageBoxResult>? ConfirmUnsavedForTests { get; set; }
+    internal Func<string, string?>? PickNewFilePathForTests { get; set; }
     private bool resolvingWindowClose;
     private bool confirmedWindowClose;
 
     private void InitializeEditing()
     {
+        NewFileItem.CommandTarget = this;
+        CommandBindings.Add(new(NewFileCommand, (_, _) => OpenUntitledDocument(), (_, e) =>
+        {
+            e.CanExecute = !resolvingWindowClose && closingDocumentTabs.Count == 0;
+            e.Handled = true;
+        }));
         SaveFileItem.CommandTarget = this;
         CommandBindings.Add(new(ApplicationCommands.Save, async (_, _) =>
         {
             if (DocumentTabs.SelectedItem is TabItem tab) await SaveDocumentAsync(tab);
         }, (_, e) =>
         {
-            e.CanExecute = DocumentTabs.SelectedContent is FileDocumentView { IsDirty: true, PendingSave: null };
+            e.CanExecute = DocumentTabs.SelectedItem is TabItem tab &&
+                tab.Content is FileDocumentView { Document: not null, PendingSave: null } view &&
+                (view.IsDirty || tab.Tag is null) && !resolvingWindowClose && !closingDocumentTabs.Contains(tab);
             e.Handled = true;
         }));
     }
 
+    private void OpenUntitledDocument()
+    {
+        var name = $"Untitled-{++untitledDocumentNumber}";
+        var view = new FileDocumentView();
+        view.SetBreadcrumb(name, null);
+        view.ShowResult(TextDocument.CreateEmpty(), null);
+        var tab = new TabItem { Header = name, HeaderTemplate = (DataTemplate)FindResource("DocumentTabHeader"), Content = view };
+        AutomationProperties.SetName(tab, name);
+        view.Viewport.ReplaceText = (start, length, text) => ApplyEdit(tab, view, start, length, text);
+        view.RefreshFileStatus();
+        ActivateTab(tab);
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (tab.IsSelected) view.Viewport.Focus();
+        }, DispatcherPriority.Input);
+    }
+
     private void EnableDocumentEditing(string path, TabItem tab, FileDocumentView view)
     {
-        view.Viewport.ReplaceText = (start, length, text) => ApplyEdit(path, tab, view, start, length, text);
+        view.Viewport.ReplaceText = (start, length, text) => ApplyEdit(tab, view, start, length, text);
         view.Viewport.SuggestIndentation = IsJson(path) ? context => jsonEnabled && WorkspaceAllows(WorkspaceLanguage.Json, path) ? SmartIndentation.Json(context) : null
             : MsBuildAnalysis.Supports(path) ? context => msBuildEnabled && WorkspaceAllows(WorkspaceLanguage.MsBuild, path) ? SmartIndentation.MsBuild(context) : null
             : IsCSharp(path) ? context => CSharpServerFor(path) is not null ? SmartIndentation.CSharp(context) : null
@@ -43,7 +74,7 @@ public partial class MainWindow
         view.RefreshFileStatus();
     }
 
-    private bool ApplyEdit(string path, TabItem tab, FileDocumentView view, int start, int length, string text)
+    private bool ApplyEdit(TabItem tab, FileDocumentView view, int start, int length, string text)
     {
         if (closingDocumentTabs.Contains(tab) || view.Document is not { } document || start < 0 || length < 0 || start > document.Text.Length - length)
             return false;
@@ -57,10 +88,16 @@ public partial class MainWindow
         }
         CancelAnalysis(tab);
         view.ShowEditedDocument(updated, start, length, text.Length);
-        if (PowerShellLanguageServer.Supports(path) && updated.Text.Length > PowerShellLanguageServer.MaxSourceLength) ClosePowerShellFile(path);
-        if (PowerShellLanguageServer.Supports(path)) RefreshPowerShellCommands();
+        if (tab.Tag is string path)
+        {
+            if (PowerShellLanguageServer.Supports(path))
+            {
+                if (updated.Text.Length > PowerShellLanguageServer.MaxSourceLength) ClosePowerShellFile(path);
+                RefreshPowerShellCommands();
+            }
+            _ = ReanalyzeAfterEditAsync(path, tab, view);
+        }
         RefreshDirtyState(tab, view);
-        _ = ReanalyzeAfterEditAsync(path, tab, view);
         return true;
     }
 
@@ -112,11 +149,12 @@ public partial class MainWindow
 
     private Task<bool> SaveDocumentAsync(TabItem tab)
     {
-        if (tab.Tag is not string path || tab.Content is not FileDocumentView view) return Task.FromResult(false);
+        if (tab.Content is not FileDocumentView view) return Task.FromResult(false);
         if (view.PendingSave is { } pending) return pending;
         if (view.Document is not { } snapshot || view.SavedDocument is not { } original)
             return Task.FromResult(false);
-        if (!view.IsDirty) return Task.FromResult(true);
+        var path = tab.Tag as string;
+        if (path is not null && !view.IsDirty) return Task.FromResult(true);
         view.PendingSave = SaveAsync();
         RefreshDirtyState(tab, view);
         return view.PendingSave;
@@ -127,14 +165,41 @@ public partial class MainWindow
             await Task.Yield();
             try
             {
-                await Task.Run(() => snapshot.SaveReplacing(path, original));
-                view.SavedDocument = snapshot;
+                if (path is null)
+                {
+                    path = PickNewFilePath((string)tab.Header);
+                    if (path is null) return false;
+                    path = Path.GetFullPath(path);
+                    if (fileTabs.ContainsKey(path) || !pendingNewFiles.TryAdd(path, tab))
+                        throw new IOException("That file is already open. Choose a new file name.");
+                    TextDocument saved;
+                    try { saved = await Task.Run(() => snapshot.SaveNew(path)); }
+                    finally { pendingNewFiles.Remove(path); }
+                    view.SavedDocument = saved;
+                    view.ShowEditedDocument(saved.WithText(view.Document!.Text), 0, 0, 0);
+                    tab.Tag = path;
+                    tab.Header = Path.GetFileName(path);
+                    AutomationProperties.SetName(tab, (string)tab.Header);
+                    fileTabs.Add(path, tab);
+                    SetDocumentBreadcrumb(view, path);
+                    ConfigureFileDocument(path, view);
+                    EnableDocumentEditing(path, tab, view);
+                    AnalyzeLoadedDocument(path, tab, view);
+                    RefreshCSharpProjectCommands();
+                    RefreshPowerShellCommands();
+                    RememberRecent(path, folder: false);
+                }
+                else
+                {
+                    await Task.Run(() => snapshot.SaveReplacing(path, original));
+                    view.SavedDocument = snapshot;
+                }
                 view.ShowEditError(null);
                 return !view.IsDirty;
             }
             catch (Exception error) when (IsFileError(error))
             {
-                view.ShowEditError($"Couldn’t save {Path.GetFileName(path)}. {error.Message}");
+                view.ShowEditError($"Couldn’t save {tab.Header}. {error.Message}");
                 return false;
             }
             finally
@@ -145,13 +210,24 @@ public partial class MainWindow
         }
     }
 
+    private string? PickNewFilePath(string name)
+    {
+        if (PickNewFilePathForTests is { } pick) return pick(name);
+        var picker = new SaveFileDialog
+        {
+            Title = "Save New File", FileName = name, InitialDirectory = workspacePath ?? "",
+            Filter = "All files|*.*", AddExtension = false, OverwritePrompt = false
+        };
+        return picker.ShowDialog(this) == true ? picker.FileName : null;
+    }
+
     private async Task<bool> ConfirmCloseDocumentAsync(TabItem tab)
     {
         if (tab.Content is not FileDocumentView view) return true;
         if (view.PendingSave is { } pending) await pending;
         if (!view.IsDirty) return true;
-        var name = Path.GetFileName(tab.Tag as string);
-        var answer = ConfirmUnsavedForTests?.Invoke(name!) ?? MessageBox.Show(this, $"Save changes to {name}?\n\nChoose No to discard these edits.",
+        var name = (string)tab.Header;
+        var answer = ConfirmUnsavedForTests?.Invoke(name) ?? MessageBox.Show(this, $"Save changes to {name}?\n\nChoose No to discard these edits.",
             "Unsaved Changes", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
         if (answer == MessageBoxResult.No) return true;
         if (answer != MessageBoxResult.Yes) return false;

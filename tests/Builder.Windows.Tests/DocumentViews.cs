@@ -34,7 +34,7 @@ internal static partial class DocumentViews
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
                 if (languageOnly is null or "--roslyn-live") CSharpSetupDialogChecks.Run();
                 if (languageOnly is "--workspace-actions" or "--document-breadcrumbs" or "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native" or "--roslyn-live") LoadFluentTheme();
-                if (languageOnly == "--workspace-search") LoadFluentTheme();
+                if (languageOnly is "--workspace-search" or "--new-file") LoadFluentTheme();
                 var settings = Path.Combine(root, languageOnly == "--roslyn-live" ? "installed-roslyn" : "settings");
                 var window = new MainWindow(settings);
                 try
@@ -42,6 +42,12 @@ internal static partial class DocumentViews
                     if (languageOnly is not null)
                     {
                         if (languageOnly == "--workspace-actions") CheckWorkspaceActions(window, root);
+                        else if (languageOnly == "--new-file")
+                        {
+                            CheckFileMenuOrder(window);
+                            CheckNewFileTabBar(window);
+                            CheckSaveUntitled(window, root);
+                        }
                         else if (languageOnly == "--long-lines") CheckLongLines(window, root);
                         else if (languageOnly == "--workspace-search")
                         {
@@ -105,6 +111,8 @@ internal static partial class DocumentViews
                 window = new MainWindow(settings);
                 try
                 {
+                    CheckNewFileTabBar(window);
+                    CheckSaveUntitled(window, root);
                     var workspaceActions = new MainWindow(Path.Combine(root, "action-settings"));
                     try { CheckWorkspaceActions(workspaceActions, root); }
                     finally { workspaceActions.Close(); }
@@ -122,7 +130,7 @@ internal static partial class DocumentViews
                     CheckExplorerDirectoryReplacement(window, root);
                     CheckExplorerSelectionAfterDelete(window, root);
                     var menu = (MenuItem)window.FindName("FileMenu");
-                    foreach (var picker in menu.Items.OfType<MenuItem>().Take(2))
+                    foreach (var picker in menu.Items.OfType<RecentPickerMenuItem>())
                     {
                         picker.ApplyTemplate();
                         CheckPickerDivider(picker, (Button)picker.Template.FindName("PART_RecentChevron", picker));
@@ -2663,7 +2671,7 @@ internal static partial class DocumentViews
             throw new InvalidOperationException("Closing a background tab should preserve the selected document.");
         WaitFor(window, () => VisibleText(tabs) == secondText);
         CloseTab(window, secondTab);
-        if (!tabs.Items.IsEmpty || tabs.Visibility != Visibility.Collapsed ||
+        if (!tabs.Items.IsEmpty || tabs.Visibility != Visibility.Visible ||
             ((FrameworkElement)window.FindName("EmptyDocuments")).Visibility != Visibility.Visible)
             throw new InvalidOperationException("Closing the last document should restore the empty state.");
         Console.WriteLine("PASS multiple documents, independent loading, selection, scroll restoration, duplicate prevention, and tab closing");
@@ -4097,9 +4105,8 @@ internal static partial class DocumentViews
             (fileTask.IconResourcePath, fileTask.IconResourceIndex) == (folderTask.IconResourcePath, folderTask.IconResourceIndex) ||
             fileTask.ApplicationPath != executable || folderTask.ApplicationPath != executable)
             throw new InvalidOperationException("Jump List entries should use distinct Windows file and folder icons while still targeting Builder.");
-        var fileMenu = (MenuItem)window.FindName("FileMenu");
-        var files = (MenuItem)fileMenu.Items[0];
-        var folders = (MenuItem)fileMenu.Items[1];
+        var files = (MenuItem)window.FindName("OpenFileItem");
+        var folders = (MenuItem)window.FindName("OpenFolderItem");
         for (var index = 0; index < 11; index++)
         {
             var path = Path.Combine(folder, $"file{index}.txt");
@@ -4154,7 +4161,7 @@ internal static partial class DocumentViews
         var reopened = new MainWindow(settings);
         try
         {
-            var restored = (MenuItem)((MenuItem)reopened.FindName("FileMenu")).Items[0];
+            var restored = (MenuItem)reopened.FindName("OpenFileItem");
             if (restored.Items.Count != 10 || !Equals(((MenuItem)restored.Items[0]).ToolTip, Path.Combine(folder, "file1.txt")))
                 throw new InvalidOperationException("Recent items should survive a new window without duplicates.");
         }
@@ -4365,13 +4372,133 @@ internal static partial class DocumentViews
                      "GoToPowerShellDefinitionItem" }.All(name => code.Items.Contains(window.FindName(name))))
             throw new InvalidOperationException("Expected the existing code commands under View > Code.");
         Console.WriteLine("PASS File and View are the only top-level menus; code commands remain under View");
-        var commands = menu.Items.OfType<MenuItem>().Take(2).ToArray();
-        if (commands.Length != 2 || AutomationProperties.GetAutomationId(commands[0]) != "OpenFileItem" ||
-            commands[0].Command != MainWindow.OpenFileCommand || commands[0].InputGestureText != "Ctrl+O" ||
-            AutomationProperties.GetAutomationId(commands[1]) != "OpenFolderItem" ||
-            commands[1].Command != MainWindow.OpenFolderCommand || commands[1].InputGestureText != "Ctrl+Shift+O")
-            throw new InvalidOperationException("File should list Open File before Open Folder and keep both picker commands and shortcuts.");
-        Console.WriteLine("PASS Open File precedes Open Folder and both retain their picker commands and shortcuts");
+        var commands = menu.Items.OfType<MenuItem>().Take(3).ToArray();
+        if (commands.Length != 3 || !Equals(commands[0].Header, "_New File") ||
+            AutomationProperties.GetAutomationId(commands[1]) != "OpenFileItem" ||
+            commands[1].Command != MainWindow.OpenFileCommand || commands[1].InputGestureText != "Ctrl+O" ||
+            AutomationProperties.GetAutomationId(commands[2]) != "OpenFolderItem" ||
+            commands[2].Command != MainWindow.OpenFolderCommand || commands[2].InputGestureText != "Ctrl+Shift+O")
+            throw new InvalidOperationException("File should list New File above both existing Open commands.");
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        var count = tabs.Items.Count;
+        ((IInvokeProvider)new MenuItemAutomationPeer(commands[0]).GetPattern(PatternInterface.Invoke)!).Invoke();
+        WaitFor(window, () => tabs.Items.Count == count + 1);
+        if (tabs.SelectedItem is not TabItem { Tag: null, Header: "Untitled-1", Content: FileDocumentView { Document.Text: "", IsDirty: false } draft } ||
+            draft.Viewport.ReplaceText is null)
+            throw new InvalidOperationException("New File must select a blank, editable document without a file path.");
+        if (!ApplicationCommands.Save.CanExecute(null, window))
+            throw new InvalidOperationException("An untitled document should be savable even when still empty.");
+        CloseTab(window, (TabItem)tabs.SelectedItem);
+        Console.WriteLine("PASS File > New File opens a blank editor above the existing Open commands");
+    }
+
+    private static void CheckNewFileTabBar(MainWindow window)
+    {
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        WaitFor(window, () => tabs.ActualWidth > 0);
+        if (tabs.Template.FindName("EmptyTabBarSpace", tabs) is not Border { ContextMenu: { } menu } space ||
+            menu.Items.OfType<MenuItem>().SingleOrDefault() is not MenuItem { Header: "_New File" } newFile)
+            throw new InvalidOperationException("The empty document tab bar needs its own New File context menu.");
+        CheckHitTarget();
+        menu.PlacementTarget = space;
+        ((IInvokeProvider)new MenuItemAutomationPeer(newFile).GetPattern(PatternInterface.Invoke)!).Invoke();
+        WaitFor(window, () => tabs.SelectedItem is TabItem { Tag: null, Content: FileDocumentView { Document.Text: "" } });
+        var first = (TabItem)tabs.SelectedItem;
+        CheckHitTarget();
+
+        var single = Press(space, 1);
+        Press(first, 2);
+        if (single.Handled || tabs.Items.Count != 1)
+            throw new InvalidOperationException("A single click on the strip or a double-click on a tab must not open a document.");
+        var doubleClick = Press(space, 2);
+        if (!doubleClick.Handled || tabs.Items.Count != 2 || tabs.SelectedItem is not TabItem { Tag: null,
+                Content: FileDocumentView { Document.Text: "", IsDirty: false } } second ||
+            ReferenceEquals(second, first) || Equals(first.Header, second.Header))
+            throw new InvalidOperationException("Double-clicking blank strip space must select a distinct new document.");
+        CloseTab(window, second);
+        CloseTab(window, first);
+        WaitFor(window, () => tabs.Items.IsEmpty);
+        CheckHitTarget();
+        Console.WriteLine("PASS empty tab strip hit-testing, New File context menu, and double-click routing");
+
+        void CheckHitTarget()
+        {
+            var shell = (UIElement)window.Content;
+            var point = space.TranslatePoint(new Point(space.ActualWidth / 2, space.ActualHeight / 2), shell);
+            var hit = VisualTreeHelper.HitTest(shell, point)?.VisualHit;
+            if (space.ActualWidth <= 0 || space.ActualHeight <= 0 || hit != space)
+                throw new InvalidOperationException($"The blank strip must be hit-testable with or without tabs; size {space.RenderSize}, hit {hit} at {point}.");
+        }
+
+        static MouseButtonEventArgs Press(UIElement target, int count)
+        {
+            var press = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = UIElement.MouseLeftButtonDownEvent };
+            typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount))!.SetValue(press, count);
+            target.RaiseEvent(press);
+            return press;
+        }
+    }
+
+    private static void CheckSaveUntitled(MainWindow window, string root)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "save-untitled")).FullName;
+        var existing = Path.Combine(folder, "existing.txt");
+        var destination = Path.Combine(folder, "saved.txt");
+        File.WriteAllText(existing, "keep me");
+        MainWindow.NewFileCommand.Execute(null, window);
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        var tab = (TabItem)tabs.SelectedItem;
+        var view = (FileDocumentView)tab.Content;
+        var name = (string)tab.Header;
+        const string text = "draft 🌱\r\n";
+        string? selectedPath = null;
+        window.PickNewFilePathForTests = proposedName => proposedName == name ? selectedPath :
+            throw new InvalidOperationException("The picker should suggest the untitled tab’s current name.");
+        try
+        {
+            if (view.Viewport.ReplaceText?.Invoke(0, 0, text) != true || !view.IsDirty)
+                throw new InvalidOperationException("Typing in an untitled editor must mark the draft dirty.");
+            window.ConfirmUnsavedForTests = title => title == name ? MessageBoxResult.Yes : MessageBoxResult.Cancel;
+            CloseTab(window, tab);
+            WaitFor(window, () => view.PendingSave is null && ApplicationCommands.Save.CanExecute(null, window));
+            if (!tabs.Items.Contains(tab) || !view.IsDirty || view.Document?.Text != text || tab.Tag is not null)
+                throw new InvalidOperationException("Canceling the first save during close must preserve the untitled draft.");
+
+            selectedPath = existing;
+            Save();
+            if (!view.IsDirty || tab.Tag is not null || File.ReadAllText(existing) != "keep me" ||
+                !Directory.GetFiles(folder).SequenceEqual([existing]))
+                throw new InvalidOperationException("A first save must not replace an existing file or leave a temporary file.");
+
+            selectedPath = destination;
+            Save();
+            if (view.IsDirty || !Equals(tab.Tag, destination) || !Equals(tab.Header, "saved.txt") ||
+                File.ReadAllText(destination) != text || view.Document?.HasSameFileIdentity(Builder.Core.TextDocument.Open(destination)) != true)
+                throw new InvalidOperationException("The first save must turn the same tab into a clean file-backed document.");
+            _ = window.OpenStartupPath(destination);
+            if (tabs.Items.Count != 1 || tabs.SelectedItem != tab)
+                throw new InvalidOperationException("Reopening the saved path must reuse its tab.");
+            if (view.Viewport.ReplaceText?.Invoke(0, 5, "saved again") != true)
+                throw new InvalidOperationException("The saved tab must still accept edits.");
+            Save();
+            if (view.IsDirty || File.ReadAllText(destination) != "saved again 🌱\r\n")
+                throw new InvalidOperationException("Subsequent saves must use the normal file-backed save path.");
+            Console.WriteLine("PASS untitled draft survives canceled and conflicting saves, then saves in place and supports subsequent edits");
+        }
+        finally
+        {
+            window.PickNewFilePathForTests = null;
+            window.ConfirmUnsavedForTests = _ => MessageBoxResult.No;
+            if (tabs.Items.Contains(tab)) CloseTab(window, tab);
+            window.ConfirmUnsavedForTests = null;
+        }
+
+        void Save()
+        {
+            ApplicationCommands.Save.Execute(null, window);
+            WaitFor(window, () => view.PendingSave is null);
+        }
     }
 
     private static void CheckExtensions(MainWindow window, TabControl tabs, TabItem firstTab, TabItem secondTab)

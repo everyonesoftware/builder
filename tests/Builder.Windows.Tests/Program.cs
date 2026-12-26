@@ -58,7 +58,7 @@ try
         DocumentViews.Check(root, "--json");
         return;
     }
-    if (args[0] is "--workspace-actions" or "--document-views" or "--document-breadcrumbs" or "--web-script" or "--powershell" or "--compose" or "--markdown" or "--go" or "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--terminal-selection" or "--terminal-automation" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native")
+    if (args[0] is "--workspace-actions" or "--document-views" or "--new-file" or "--document-breadcrumbs" or "--web-script" or "--powershell" or "--compose" or "--markdown" or "--go" or "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--terminal-selection" or "--terminal-automation" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native")
     {
         DocumentViews.Check(root, args[0] == "--document-views" ? null : args[0]);
         return;

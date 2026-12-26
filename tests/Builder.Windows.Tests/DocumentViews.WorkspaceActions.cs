@@ -27,8 +27,16 @@ internal static partial class DocumentViews
         var menu = header.ContextMenu ?? throw new Exception("Document header must expose a context menu.");
         menu.PlacementTarget = header;
         menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent, menu));
-        CheckActionLabels(menu, "Close", "Close all");
-        ClickAction((MenuItem)menu.Items[0]);
+        CheckActionLabels(menu, "_New File", "Close", "Close all");
+        if (tabs.SelectedItem != secondTab) throw new Exception("Opening the inactive tab's menu must not select it.");
+        ClickAction(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "_New File")));
+        if (tabs.Items.Count != 3 || !tabs.Items.Contains(firstTab) || !tabs.Items.Contains(secondTab) ||
+            tabs.SelectedItem is not TabItem { Tag: null, Content: FileDocumentView { Document.Text: "", IsDirty: false } } draft)
+            throw new Exception("New File on an inactive tab must select a blank untitled document and leave both files open.");
+        CloseTab(window, draft);
+        tabs.SelectedItem = secondTab;
+        Console.WriteLine("PASS tab header context menu opens an untitled document from an inactive file tab");
+        ClickAction(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Close")));
         if (tabs.Items.Count != 1 || tabs.SelectedItem != secondTab || !File.Exists(first))
             throw new Exception("Close must close only the tab that owns the menu, without deleting its file.");
         var reopen = window.OpenStartupPath(first);
@@ -37,6 +45,7 @@ internal static partial class DocumentViews
         var secondHeader = (FrameworkElement)FindVisual<Button>(secondTab)!.Parent;
         secondHeader.ContextMenu.PlacementTarget = secondHeader;
         secondHeader.ContextMenu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent, secondHeader.ContextMenu));
+        var closeAll = secondHeader.ContextMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Close all"));
         var dirtyView = (FileDocumentView)secondTab.Content;
         if (dirtyView.Viewport.ReplaceText?.Invoke(0, 6, "draft") != true || !dirtyView.IsDirty)
             throw new Exception("Fixture document must have an unsaved draft.");
@@ -49,11 +58,11 @@ internal static partial class DocumentViews
                     throw new Exception("Close all must prevent edits to other tabs while confirming the batch.");
                 return MessageBoxResult.Cancel;
             };
-            ClickAction((MenuItem)secondHeader.ContextMenu.Items[1]);
+            ClickAction(closeAll);
             if (tabs.Items.Count != 2 || !dirtyView.IsDirty || File.ReadAllText(second) != "second")
                 throw new Exception("Cancel from the unsaved-changes prompt must preserve every tab and keep the draft.");
             window.ConfirmUnsavedForTests = _ => MessageBoxResult.No;
-            ClickAction((MenuItem)secondHeader.ContextMenu.Items[1]);
+            ClickAction(closeAll);
         }
         finally
         {

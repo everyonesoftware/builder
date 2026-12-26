@@ -9,6 +9,18 @@ namespace Builder.Windows;
 
 public partial class MainWindow
 {
+    private void NewFileFromTabBar(object sender, RoutedEventArgs e)
+    {
+        if (NewFileCommand.CanExecute(null, this)) NewFileCommand.Execute(null, this);
+    }
+
+    private void NewFileFromTabBarDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount != 2 || !NewFileCommand.CanExecute(null, this)) return;
+        e.Handled = true;
+        NewFileCommand.Execute(null, this);
+    }
+
     private async void CloseTabFromMenu(object sender, RoutedEventArgs e)
     {
         if (ContextTab(sender) is { } tab) await CloseDocumentTabsAsync([tab]);

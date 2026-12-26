@@ -120,6 +120,8 @@
             </StackPanel>
         </HierarchicalDataTemplate>
         <ContextMenu x:Key="DocumentTabMenu" x:Shared="False" Opened="RememberContextTab" AutomationProperties.Name="Tab actions">
+            <MenuItem Header="_New File" AutomationProperties.AutomationId="NewFileFromTabHeader" Click="NewFileFromTabBar"/>
+            <Separator/>
             <MenuItem Header="Close" Click="CloseTabFromMenu"/>
             <MenuItem Header="Close all" Click="CloseAllTabsFromMenu"/>
         </ContextMenu>
@@ -300,6 +302,8 @@
                       shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <MenuItem x:Name="FileMenu" Header="_File"
                               AutomationProperties.AutomationId="FileMenu">
+                        <MenuItem x:Name="NewFileItem" Header="_New File" AutomationProperties.AutomationId="NewFileItem"
+                                  Command="{x:Static local:MainWindow.NewFileCommand}"/>
                         <local:RecentPickerMenuItem x:Name="OpenFileItem" Header="Open File…" Tag="Recent files"
                                   AutomationProperties.AutomationId="OpenFileItem" Style="{StaticResource RecentPicker}"
                                   Command="{x:Static local:MainWindow.OpenFileCommand}" InputGestureText="Ctrl+O"/>
@@ -430,10 +434,7 @@
                     </ControlTemplate>
                 </GridSplitter.Template>
             </GridSplitter>
-            <TextBlock x:Name="EmptyDocuments" Grid.Column="2" Text="Open a file or choose one from the folder tree."
-                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20"
-                       TextWrapping="Wrap" TextAlignment="Center"/>
-            <TabControl x:Name="DocumentTabs" Grid.Column="2" Margin="0,4,8,8" Visibility="Collapsed"
+            <TabControl x:Name="DocumentTabs" Grid.Column="2" Margin="0,4,8,8"
                         AutomationProperties.Name="Documents" AutomationProperties.AutomationId="DocumentTabs"
                         PreviewKeyDown="DocumentTabMenuKeyDown">
                 <TabControl.Template>
@@ -511,8 +512,18 @@
                                     </Button>
                                     <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
                                                   Focusable="False" PanningMode="HorizontalOnly">
-                                        <StackPanel IsItemsHost="True" Orientation="Horizontal"
-                                                    KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                        <DockPanel MinHeight="28">
+                                            <StackPanel DockPanel.Dock="Left" IsItemsHost="True" Orientation="Horizontal"
+                                                        KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                            <Border x:Name="EmptyTabBarSpace" Background="Transparent" MouseLeftButtonDown="NewFileFromTabBarDoubleClick">
+                                                <Border.ContextMenu>
+                                                    <ContextMenu>
+                                                        <MenuItem Header="_New File" AutomationProperties.AutomationId="NewFileFromTabBar"
+                                                                  Click="NewFileFromTabBar"/>
+                                                    </ContextMenu>
+                                                </Border.ContextMenu>
+                                            </Border>
+                                        </DockPanel>
                                     </ScrollViewer>
                                 </DockPanel>
                             </Border>
@@ -908,6 +919,9 @@
                 </ScrollViewer>
                 </TabItem>
             </TabControl>
+            <TextBlock x:Name="EmptyDocuments" Grid.Column="2" Text="Open a file or choose one from the folder tree."
+                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20"
+                       IsHitTestVisible="False" TextWrapping="Wrap" TextAlignment="Center"/>
         </Grid>
         <Border x:Name="WorkspaceExtensionBar" Grid.Row="2" Visibility="Collapsed" Height="36" Padding="0,0,6,0"
                 Background="{DynamicResource SolidBackgroundFillColorBaseBrush}"

@@ -247,6 +247,11 @@ try
             {
                 SaveError(() => original.WithText("draft").SaveReplacing(Path.Combine(junction, "regular.txt"), original));
                 SaveError(() => original.WithText("draft").SaveReplacing(path, original, null, junction));
+                var outside = Path.Combine(root, "must-not-create.txt");
+                var rejected = false;
+                try { TextDocument.CreateEmpty().WithText("unsaved draft").SaveNew(Path.Combine(junction, Path.GetFileName(outside))); }
+                catch (IOException) { rejected = true; }
+                Check(rejected && !File.Exists(outside), "First save must reject a junction without creating a file outside it");
                 Check(File.ReadAllText(path) == "old" && File.ReadAllText(path + ":metadata") == "old", "Both streams remain untouched");
                 Check(!RecoveryFiles(root).Any(), "Did not write through a redirected recovery directory");
             }

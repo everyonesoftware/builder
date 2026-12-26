@@ -113,7 +113,6 @@ public partial class MainWindow : Window
     private void ActivateTab(TabItem tab)
     {
         EmptyDocuments.Visibility = Visibility.Collapsed;
-        DocumentTabs.Visibility = Visibility.Visible;
         var previous = selectingTabProgrammatically;
         selectingTabProgrammatically = true;
         try
@@ -192,11 +191,7 @@ public partial class MainWindow : Window
         if (tab.IsSelected && DocumentTabs.Items.Count > 1)
             ActivateTab((TabItem)DocumentTabs.Items[index + 1 < DocumentTabs.Items.Count ? index + 1 : index - 1]);
         DocumentTabs.Items.RemoveAt(index);
-        if (DocumentTabs.Items.IsEmpty)
-        {
-            DocumentTabs.Visibility = Visibility.Collapsed;
-            EmptyDocuments.Visibility = Visibility.Visible;
-        }
+        if (DocumentTabs.Items.IsEmpty) EmptyDocuments.Visibility = Visibility.Visible;
         if (restoreFocus)
         {
             if (DocumentTabs.SelectedItem is TabItem next) next.Focus();
@@ -332,6 +327,11 @@ public partial class MainWindow : Window
         bool fromSearch = false)
     {
         path = NormalizeFilePath(path);
+        if (pendingNewFiles.TryGetValue(path, out var savingDraft))
+        {
+            ActivateTab(savingDraft);
+            return;
+        }
         var isSourceLink = definition is not null || sourceLine is not null;
         if (isSourceLink || fromSearch) RememberNavigationOrigin();
         if (fileTabs.TryGetValue(path, out var existing))
@@ -378,11 +378,7 @@ public partial class MainWindow : Window
         var view = new FileDocumentView { DefinitionLine = definition?.Line ?? sourceLine, MsBuildProject = msBuildProject,
             DefinitionOnly = isSourceLink, CSharpDefinitionColumn = sourceColumn };
         SetDocumentBreadcrumb(view, path);
-        ConfigureCSharpSource(path, view);
-        if (IsGo(path)) view.GoSetupRequested += () => RequestGoForFile(path);
-        view.Viewport.DocumentationRequested += uri => OpenInBrowser(uri.AbsoluteUri);
-        view.Viewport.DefinitionRequested += async (source, project) =>
-            await OpenFileAsync(source.Path, definition: source, msBuildProject: project);
+        ConfigureFileDocument(path, view);
         var tab = new TabItem
         {
             Header = fileName, HeaderTemplate = (DataTemplate)FindResource("DocumentTabHeader"),
@@ -392,6 +388,15 @@ public partial class MainWindow : Window
         fileTabs.Add(path, tab);
         ActivateTab(tab);
         await LoadFileAsync(path, tab, view, restoring, isSourceLink, verifiedSearchDocument);
+    }
+
+    private void ConfigureFileDocument(string path, FileDocumentView view)
+    {
+        ConfigureCSharpSource(path, view);
+        if (IsGo(path)) view.GoSetupRequested += () => RequestGoForFile(path);
+        view.Viewport.DocumentationRequested += uri => OpenInBrowser(uri.AbsoluteUri);
+        view.Viewport.DefinitionRequested += async (source, project) =>
+            await OpenFileAsync(source.Path, definition: source, msBuildProject: project);
     }
 
     private async Task LoadFileAsync(string path, TabItem tab, FileDocumentView view, bool restoring, bool sourceLink,
@@ -416,15 +421,7 @@ public partial class MainWindow : Window
                 }
                 view.RevealDefinition();
                 if (!request.Restoring && !view.DefinitionOnly) RememberRecent(path, folder: false);
-                if (document.HasLongLines) return;
-                AnalyzeJson(path, tab, view);
-                AnalyzeMarkdown(path, tab, view);
-                AnalyzeMsBuild(path, tab, view);
-                AnalyzeCSharp(path, tab, view);
-                AnalyzePowerShell(path, tab, view);
-                AnalyzeStandaloneSyntax(path, tab, view);
-                AnalyzeGo(path, tab, view);
-                AnalyzeCompose(path, tab, view);
+                if (!document.HasLongLines) AnalyzeLoadedDocument(path, tab, view);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -446,6 +443,18 @@ public partial class MainWindow : Window
                 if (IsCSharp(path) && view.AnalysisDocument is null) UpdateCSharpIdle();
             }
         }
+    }
+
+    private void AnalyzeLoadedDocument(string path, TabItem tab, FileDocumentView view)
+    {
+        AnalyzeJson(path, tab, view);
+        AnalyzeMarkdown(path, tab, view);
+        AnalyzeMsBuild(path, tab, view);
+        AnalyzeCSharp(path, tab, view);
+        AnalyzePowerShell(path, tab, view);
+        AnalyzeStandaloneSyntax(path, tab, view);
+        AnalyzeGo(path, tab, view);
+        AnalyzeCompose(path, tab, view);
     }
 
     private void CancelFileOpen(TabItem tab)
