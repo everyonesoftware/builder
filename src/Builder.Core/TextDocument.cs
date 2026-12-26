@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 namespace Builder.Core;
@@ -18,9 +19,16 @@ public sealed class TextDocument
     private readonly int byteLength;
     private readonly DocumentSave.FileIdentity? fileIdentity;
     private readonly List<int> starts = [0];
+    private readonly Dictionary<int, LongLineBlock[]> longLines = [];
+
+    internal const int LongLineBlockLength = 512;
+    internal readonly record struct LongLineBlock(int Start, int Length, int Cell, int Cells)
+    {
+        public int End => Start + Length;
+    }
 
     private TextDocument(string text, Encoding encoding, int bomLength, int byteLength, DocumentSave.FileIdentity? fileIdentity,
-        CancellationToken cancellation)
+        CancellationToken cancellation, bool allowLongLines, bool editing = false)
     {
         this.text = text;
         this.encoding = encoding;
@@ -33,6 +41,7 @@ public sealed class TextDocument
             var character = text[index];
             if (IsLineBreak(character))
             {
+                IndexLongLine(index);
                 if (character == '\r' && index + 1 < text.Length && text[index + 1] == '\n') index++;
                 starts.Add(index + 1);
             }
@@ -40,14 +49,51 @@ public sealed class TextDocument
             {
                 if (char.IsControl(character) && character != '\t')
                     throw new InvalidDataException("This file contains non-text control characters.");
-                if (index - starts[^1] >= MaxLineLength)
-                    throw new InvalidDataException("This file has a line longer than 32,768 characters.");
             }
+        }
+        IndexLongLine(text.Length);
+
+        void IndexLongLine(int end)
+        {
+            var start = starts[^1];
+            if (end - start <= MaxLineLength) return;
+            if (editing) throw new InvalidDataException("An edited line cannot exceed 32,768 UTF-16 code units.");
+            if (!allowLongLines) throw new InvalidDataException("This file has a line longer than 32,768 UTF-16 code units.");
+            longLines.Add(starts.Count - 1, IndexBlocks(text.AsSpan(start, end - start), cancellation));
+        }
+    }
+
+    // Index source and display positions off the UI thread without formatting glyphs or changing line breaks.
+    private static LongLineBlock[] IndexBlocks(ReadOnlySpan<char> line, CancellationToken cancellation)
+    {
+        var blocks = new List<LongLineBlock>();
+        var ascii = Ascii.IsValid(line);
+        int start = 0, cell = 0, cells = 0;
+        for (var offset = 0; offset < line.Length;)
+        {
+            if ((offset & 0x3fff) == 0) cancellation.ThrowIfCancellationRequested();
+            var length = ascii ? 1 : StringInfo.GetNextTextElementLength(line[offset..]);
+            if (offset > start && offset - start + length > LongLineBlockLength) Flush(offset);
+            cells += line[offset] == '\t' ? 4 : 1;
+            offset += length;
+        }
+        Flush(line.Length);
+        return blocks.ToArray();
+
+        void Flush(int end)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            blocks.Add(new(start, end - start, cell, cells));
+            cell += cells;
+            start = end;
+            cells = 0;
         }
     }
 
     public int LineCount => starts.Count;
     public string Text => text;
+    public bool HasLongLines => longLines.Count != 0;
+    internal LongLineBlock[]? GetLongLineBlocks(int line) => longLines.GetValueOrDefault(line);
 
     // Do not infer identity from spelling, contents, or absent metadata.
     public bool HasSameFileIdentity(TextDocument other) => fileIdentity is { } identity && other.fileIdentity == identity;
@@ -81,7 +127,13 @@ public sealed class TextDocument
     }
 
     // Callers that validate a file handle can decode that same file without reopening its path.
-    public static TextDocument Read(FileStream stream, CancellationToken cancellation = default)
+    public static TextDocument Read(FileStream stream, CancellationToken cancellation = default) =>
+        Read(stream, cancellation, allowLongLines: true);
+
+    internal static TextDocument ReadForAnalysis(FileStream stream, CancellationToken cancellation) =>
+        Read(stream, cancellation, allowLongLines: false);
+
+    private static TextDocument Read(FileStream stream, CancellationToken cancellation, bool allowLongLines)
     {
         cancellation.ThrowIfCancellationRequested();
         var identity = OperatingSystem.IsWindows() ? DocumentSave.Identify(stream.SafeFileHandle) : null;
@@ -100,7 +152,7 @@ public sealed class TextDocument
         try
         {
             var (encoding, bomLength) = DetectEncoding(bytes);
-            return new(encoding.GetString(bytes.AsSpan(bomLength)), encoding, bomLength, bytes.Length, identity, cancellation);
+            return new(encoding.GetString(bytes.AsSpan(bomLength)), encoding, bomLength, bytes.Length, identity, cancellation, allowLongLines);
         }
         catch (DecoderFallbackException error)
         {
@@ -111,6 +163,7 @@ public sealed class TextDocument
     public TextDocument WithText(string value)
     {
         if (value == text) return this;
+        if (HasLongLines) throw new InvalidDataException("Files with long lines are read-only.");
         if (value.Length > MaxBytes) throw new InvalidDataException("The edit would exceed the 8 MiB text limit.");
         int updatedByteLength;
         try
@@ -125,7 +178,7 @@ public sealed class TextDocument
         {
             throw new InvalidDataException("The edit contains invalid Unicode text.", error);
         }
-        return new(value, encoding, bomLength, updatedByteLength, fileIdentity, CancellationToken.None);
+        return new(value, encoding, bomLength, updatedByteLength, fileIdentity, CancellationToken.None, allowLongLines: false, editing: true);
     }
 
     // Spaces and tabs have the same encoded length in every encoding supported here.

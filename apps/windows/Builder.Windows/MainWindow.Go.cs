@@ -68,7 +68,7 @@ public partial class MainWindow
         workspaceGoAbsenceVerified && workspaceExtensionRevision == folder.InventoryRevision &&
         folder.WatchersReady && !workspaceHasGo && goServers.ContainsKey(approval.Root) &&
         !fileTabs.Any(entry => IsGo(entry.Key) && IsInExtensionFolder(approval.Root, entry.Key) &&
-            (entry.Value.Content is FileDocumentView { Document: not null } || pendingFiles.ContainsKey(entry.Value)))
+            (entry.Value.Content is FileDocumentView { AnalysisDocument: not null } || pendingFiles.ContainsKey(entry.Value)))
             ? approval.Root : null;
 
     private void UpdateWorkspaceGoIdle()
@@ -350,7 +350,7 @@ public partial class MainWindow
 
     private async void AnalyzeGo(string path, TabItem tab, FileDocumentView view)
     {
-        if (!IsGo(path) || !goEnabled || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+        if (!IsGo(path) || !goEnabled || view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab)) return;
         var folder = ExtensionFolderFor(path);
         if (folder is not null)
         {

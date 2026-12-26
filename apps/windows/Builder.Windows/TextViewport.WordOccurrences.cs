@@ -32,7 +32,7 @@ public sealed partial class TextViewport
 
     private void UpdateWordOccurrences()
     {
-        if (document is not { } snapshot || selection.Start != selection.End)
+        if (document is not { HasLongLines: false } snapshot || selection.Start != selection.End)
         {
             ClearWordOccurrences();
             return;

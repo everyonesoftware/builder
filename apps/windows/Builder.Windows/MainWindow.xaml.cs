@@ -408,7 +408,7 @@ public partial class MainWindow : Window
             if (!token.IsCancellationRequested)
             {
                 view.ShowResult(document, null);
-                EnableDocumentEditing(path, tab, view);
+                if (!document.HasLongLines) EnableDocumentEditing(path, tab, view);
                 if (tab.IsSelected)
                 {
                     RefreshCSharpProjectCommands();
@@ -416,6 +416,7 @@ public partial class MainWindow : Window
                 }
                 view.RevealDefinition();
                 if (!request.Restoring && !view.DefinitionOnly) RememberRecent(path, folder: false);
+                if (document.HasLongLines) return;
                 AnalyzeJson(path, tab, view);
                 AnalyzeMarkdown(path, tab, view);
                 AnalyzeMsBuild(path, tab, view);
@@ -441,8 +442,8 @@ public partial class MainWindow : Window
             {
                 pendingFiles.Remove(tab);
                 request.Cancellation.Dispose();
-                if (IsGo(path) && view.Document is null) UpdateWorkspaceGoIdle();
-                if (IsCSharp(path) && view.Document is null) UpdateCSharpIdle();
+                if (IsGo(path) && view.AnalysisDocument is null) UpdateWorkspaceGoIdle();
+                if (IsCSharp(path) && view.AnalysisDocument is null) UpdateCSharpIdle();
             }
         }
     }

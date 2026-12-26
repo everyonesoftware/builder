@@ -30,7 +30,7 @@ public partial class MainWindow
     private async void AnalyzeMarkdown(string path, TabItem tab, FileDocumentView view)
     {
         if (!ExtensionEnabled(WorkspaceLanguage.Markdown) || !IsMarkdown(path) || !WorkspaceAllows(WorkspaceLanguage.Markdown, path) ||
-            view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+            view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab)) return;
         var snapshot = new ExtensionDocumentSnapshot(path, document.Text);
         var request = new CancellationTokenSource();
         pendingAnalysis.Add(tab, request);

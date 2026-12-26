@@ -37,7 +37,7 @@ public partial class MainWindow
         workspaceExtensionScanStatus == ExtensionScanStatus.Complete && workspaceExtensionRevision == folder.InventoryRevision &&
         !workspaceExtensionMatches.ContainsKey(WorkspaceLanguage.CSharp) &&
         !fileTabs.Any(entry => IsCSharp(entry.Key) && IsInExtensionFolder(root, entry.Key) &&
-            (entry.Value.Content is FileDocumentView { Document: not null } || pendingFiles.ContainsKey(entry.Value)));
+            (entry.Value.Content is FileDocumentView { AnalysisDocument: not null } || pendingFiles.ContainsKey(entry.Value)));
 
     private void UpdateCSharpIdle()
     {

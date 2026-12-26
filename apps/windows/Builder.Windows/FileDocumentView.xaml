@@ -9,6 +9,8 @@
                        AutomationProperties.AutomationId="DocumentBreadcrumb"/>
         </Border>
         <DockPanel DockPanel.Dock="Bottom" Margin="14,3,10,2">
+            <Button x:Name="OpenFileFind" DockPanel.Dock="Right" Visibility="Collapsed" Padding="7,2"
+                    Click="ShowFileFindClick" ToolTip="Find in this file (Ctrl+F)" Content="Find…"/>
             <Button x:Name="GoFileSetup" DockPanel.Dock="Right" Visibility="Collapsed" Padding="7,2"
                     Click="RequestGoSetup" AutomationProperties.Name="Set up Go for this file"/>
             <Button x:Name="PowerShellFileAction" DockPanel.Dock="Right" Visibility="Collapsed" Padding="7,2"
@@ -23,6 +25,18 @@
         </DockPanel>
         <TextBlock DockPanel.Dock="Bottom" x:Name="LanguageStatus" Margin="14,5,10,2"
                    TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.AutomationId="LanguageStatus"/>
+        <DockPanel DockPanel.Dock="Top" x:Name="FileFindPanel" Visibility="Collapsed" Margin="14,4,10,4"
+                   PreviewKeyDown="FileFindKeyDown" LastChildFill="True">
+            <Button x:Name="FileFindClose" DockPanel.Dock="Right" Content="×" Padding="7,2" Margin="4,0,0,0"
+                    Click="CloseFileFind" AutomationProperties.Name="Close Find" TabIndex="3"/>
+            <Button x:Name="FileFindNext" DockPanel.Dock="Right" Content="↓" Padding="7,2" Margin="4,0,0,0"
+                    Click="FindNextInFile" AutomationProperties.Name="Find next" ToolTip="Find next (Enter)" TabIndex="2"/>
+            <Button x:Name="FileFindPrevious" DockPanel.Dock="Right" Content="↑" Padding="7,2" Margin="4,0,0,0"
+                    Click="FindPreviousInFile" AutomationProperties.Name="Find previous" ToolTip="Find previous (Shift+Enter)" TabIndex="1"/>
+            <TextBlock x:Name="FileFindStatus" DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Center"
+                       AutomationProperties.LiveSetting="Polite"/>
+            <TextBox x:Name="FileFindQuery" AutomationProperties.Name="Find in this file" TextChanged="ClearFileFindStatus" TabIndex="0"/>
+        </DockPanel>
         <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="SourceColumn" Width="*"/>

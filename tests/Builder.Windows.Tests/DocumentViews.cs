@@ -42,6 +42,7 @@ internal static partial class DocumentViews
                     if (languageOnly is not null)
                     {
                         if (languageOnly == "--workspace-actions") CheckWorkspaceActions(window, root);
+                        else if (languageOnly == "--long-lines") CheckLongLines(window, root);
                         else if (languageOnly == "--workspace-search")
                         {
                             CheckLargeSearch(window, root);
@@ -78,6 +79,7 @@ internal static partial class DocumentViews
                         return;
                     }
                     CheckFileTabs(window, root);
+                    CheckLongLines(window, root);
                     CheckFileMenuOrder(window);
                     CheckJson(window, root, settings);
                     CheckMarkdown(window, root, settings);
@@ -746,6 +748,18 @@ internal static partial class DocumentViews
             Open(source);
             if (discoveries != 3 || !servers.TryGetValue(folder.FullName, out var resumed) || resumed == server)
                 throw new InvalidOperationException("Opening Go after idle shutdown must reuse the saved grant to start a fresh session.");
+            CloseTab(window, (TabItem)tabs.SelectedItem);
+            var longSource = "package main\n//" + new string('x', 33_000);
+            File.WriteAllText(source, longSource);
+            Open(source);
+            var plainTab = (TabItem)tabs.SelectedItem;
+            var plainView = (FileDocumentView)plainTab.Content;
+            if (plainView.Document?.Text != longSource || plainView.AnalysisDocument is not null || servers.GetValueOrDefault(folder.FullName) != resumed)
+                throw new InvalidOperationException("A long Go file must open as plain text while the folder still has a worker.");
+            File.Delete(source);
+            WaitFor(window, () => !servers.ContainsKey(folder.FullName));
+            if (!tabs.Items.Contains(plainTab) || plainView.Document.Text != longSource)
+                throw new InvalidOperationException("The plain text tab must stay readable without keeping the Go worker alive.");
             Console.WriteLine("PASS Go keeps deleted buffers live, shuts down when idle, and resumes on open without reapproval");
         }
         finally { window.Close(); }
@@ -2653,6 +2667,121 @@ internal static partial class DocumentViews
             ((FrameworkElement)window.FindName("EmptyDocuments")).Visibility != Visibility.Visible)
             throw new InvalidOperationException("Closing the last document should restore the empty state.");
         Console.WriteLine("PASS multiple documents, independent loading, selection, scroll restoration, duplicate prevention, and tab closing");
+    }
+
+    private static void CheckLongLines(MainWindow window, string root)
+    {
+        var path = Path.Combine(root, "Forecast Comparison Study.html");
+        var other = Path.Combine(root, "long-line-neighbor.txt");
+        const string marker = "TAIL_世界_👩‍💻_e\u0301";
+        var lineStart = $"<!doctype html><!--{marker}-->\r\n";
+        var prefix = lineStart + "<script type=\"application/json\">\t\"" + new string('x', 700_000) + marker + new string('x', 300_000);
+        var text = prefix + marker + "\"</script>\r\n";
+        File.WriteAllText(path, text);
+        File.WriteAllText(other, "Normal document");
+        window.OpenStartupPath(path);
+        var tabs = (TabControl)window.FindName("DocumentTabs");
+        var tab = (TabItem)tabs.SelectedItem;
+        var view = (FileDocumentView)tab.Content;
+        WaitFor(window, () => view.Document is not null || view.LoadFailed);
+        if (view.Document?.Text != text)
+            throw new InvalidOperationException("Generated HTML with a million-character line should open intact.");
+        var viewport = view.Viewport;
+        if (((IValueProvider)UIElementAutomationPeer.CreatePeerForElement(viewport)!.GetPattern(PatternInterface.Value)!).IsReadOnly == false)
+            throw new InvalidOperationException("Long-line files must expose a read-only text surface.");
+        if (!ApplicationCommands.Find.CanExecute(null, window))
+            throw new InvalidOperationException("The active long-line tab must expose the Find command.");
+        ApplicationCommands.Find.Execute(null, window);
+        var query = (TextBox)view.FindName("FileFindQuery");
+        query.Text = marker.ToLowerInvariant();
+        Click("FileFindPrevious"); // From the start of the file, wrap to the last match.
+        WaitFor(window, () => viewport.HorizontalOffset > 1_000_000);
+        Click("FileFindNext");
+        if (viewport.CaretOffset != text.IndexOf(marker, StringComparison.Ordinal) + marker.Length || viewport.HorizontalOffset != 0)
+            throw new InvalidOperationException("Find next should wrap to the first match and reveal it horizontally.");
+        Click("FileFindNext");
+        if (viewport.HorizontalOffset < 1_000_000 || viewport.CaptureNavigationPosition() is not { } selection ||
+            selection.Anchor != prefix.Length - 300_000 - marker.Length || selection.Caret != prefix.Length - 300_000)
+            throw new InvalidOperationException("Find must pass through the middle match before reaching the tail.");
+        Click("FileFindNext");
+        var tail = viewport.CaptureNavigationPosition()!.Value;
+        Click("FileFindPrevious");
+        if (viewport.HorizontalOffset >= tail.Horizontal || viewport.CaretAt(new Point(35, 29)) is not { } left || left > selection.Anchor)
+            throw new InvalidOperationException("Find previous must reveal the start of an earlier match on the same long line.");
+        Click("FileFindNext");
+        selection = viewport.CaptureNavigationPosition()!.Value;
+        if (selection.Anchor != prefix.Length || selection.Caret != prefix.Length + marker.Length)
+            throw new InvalidOperationException("Selection near the tail must reveal the original source offsets.");
+        query.Text = "not in fixture";
+        Click("FileFindNext");
+        if (((TextBlock)view.FindName("FileFindStatus")).Text != "No matches" || viewport.CaptureNavigationPosition() != selection)
+            throw new InvalidOperationException("A failed Find must report no matches and preserve the selection.");
+        query.Text = marker;
+        Click("FileFindClose");
+        WaitFor(window, () => viewport.ActualWidth > 0);
+        string? copied = null;
+        viewport.WriteClipboardText = value => copied = value;
+        viewport.HandleEditingKey(Key.C, ModifierKeys.Control);
+        if (copied != marker || viewport.HandleEditingKey(Key.Delete, ModifierKeys.None) || view.Document.Text != text || view.IsDirty)
+            throw new InvalidOperationException("The tail selection must copy exact Unicode source without enabling edits.");
+
+        var end = prefix.Length + marker.Length + "\"</script>".Length;
+        viewport.PlaceCaret(end);
+        WaitFor(window, () => viewport.CaretAt(new Point(viewport.ActualWidth - 2, 29)) == end);
+        var width = (int)viewport.ActualWidth;
+        var bitmap = new RenderTargetBitmap(width, 44, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(viewport);
+        var stride = width * 4;
+        var pixels = new byte[stride * 44];
+        bitmap.CopyPixels(pixels, stride, 0);
+        if (!Enumerable.Range(width - 78, 62).Any(x => Enumerable.Range(26, 15).Any(y => pixels[y * stride + x * 4 + 3] != 0)))
+            throw new InvalidOperationException("The tail must paint source glyphs, not just expose text through UI Automation.");
+        viewport.SelectSearchMatch(prefix.Length, marker.Length);
+        selection = viewport.CaptureNavigationPosition()!.Value;
+        window.OpenStartupPath(other);
+        WaitFor(window, () => VisibleText(tabs) == "Normal document");
+        var otherTab = (TabItem)tabs.SelectedItem;
+        tab.IsSelected = true;
+        WaitFor(window, () => ReferenceEquals(tabs.SelectedContent, view) && viewport.CaptureNavigationPosition() == selection);
+        CloseTab(window, otherTab);
+        CloseTab(window, tab);
+
+        // The match ends at a block boundary; the next block's first logical glyph is on its right edge.
+        const string boundaryMatch = "EDGE";
+        const int boundary = 512;
+        var bidi = Path.Combine(root, "long-line-bidi.txt");
+        File.WriteAllText(bidi, new string('x', boundary - boundaryMatch.Length) + boundaryMatch +
+            new string('א', boundary) + new string('x', 33_000));
+        window.OpenStartupPath(bidi);
+        var bidiTab = (TabItem)tabs.SelectedItem;
+        var bidiView = (FileDocumentView)bidiTab.Content;
+        WaitFor(window, () => bidiView.Document is not null, width: 700);
+        ApplicationCommands.Find.Execute(null, window);
+        ((TextBox)bidiView.FindName("FileFindQuery")).Text = boundaryMatch;
+        ((Button)bidiView.FindName("FileFindNext")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ((Button)bidiView.FindName("FileFindClose")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var bidiViewport = bidiView.Viewport;
+        WaitFor(window, () => bidiViewport.HorizontalOffset > 0, width: 700);
+        var match = bidiViewport.CaptureNavigationPosition()!.Value;
+        var highlighted = PaintFirstRow(bidiViewport);
+        bidiViewport.RestoreNavigationPosition(match with { Anchor = match.Caret });
+        if (highlighted.SequenceEqual(PaintFirstRow(bidiViewport)))
+            throw new InvalidOperationException("Find must paint a match that ends immediately before an RTL block.");
+        CloseTab(window, bidiTab);
+        Console.WriteLine("PASS generated HTML opens read-only, finds and copies the Unicode tail, paints it, and preserves selection across tabs");
+
+        void Click(string name) => ((Button)view.FindName(name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+        static byte[] PaintFirstRow(TextViewport viewport)
+        {
+            viewport.UpdateLayout();
+            var width = (int)viewport.ActualWidth;
+            var bitmap = new RenderTargetBitmap(width, 22, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(viewport);
+            var pixels = new byte[width * 22 * 4];
+            bitmap.CopyPixels(pixels, width * 4, 0);
+            return pixels;
+        }
     }
 
     private static void CheckFilePathTooltip(TabItem tab, TextViewport viewport, string path)

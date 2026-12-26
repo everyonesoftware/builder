@@ -18,7 +18,7 @@ public partial class MainWindow
 
     private async void AnalyzeJson(string path, TabItem tab, FileDocumentView view)
     {
-        if (!jsonEnabled || !IsJson(path) || !WorkspaceAllows(WorkspaceLanguage.Json, path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+        if (!jsonEnabled || !IsJson(path) || !WorkspaceAllows(WorkspaceLanguage.Json, path) || view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab)) return;
         var request = new CancellationTokenSource();
         pendingAnalysis.Add(tab, request);
         var cancellation = request.Token;

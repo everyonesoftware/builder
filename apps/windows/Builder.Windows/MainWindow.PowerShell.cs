@@ -81,7 +81,7 @@ public partial class MainWindow
     private void RefreshPowerShellDocuments() => RefreshWorkspaceExtensionDocuments(workspaceLanguages.Single(entry => entry.Language == WorkspaceLanguage.PowerShell));
 
     private TabItem? SelectedPowerShellTab() =>
-        DocumentTabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { Document: not null } } tab &&
+        DocumentTabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { AnalysisDocument: not null } } tab &&
         PowerShellLanguageServer.Supports(path) && WorkspaceAllows(WorkspaceLanguage.PowerShell, path) ? tab : null;
 
     private void RefreshPowerShellCommands() => GoToPowerShellDefinitionItem.IsEnabled =
@@ -200,8 +200,8 @@ public partial class MainWindow
         {
             if (scope.Standalone is { } standalone ? standalone != path : !IsInExtensionFolder(scope.Root, path)) continue;
             if (scope.Standalone is not null || !fileTabs.Any(pair => PowerShellLanguageServer.Supports(pair.Key) &&
-                IsInExtensionFolder(scope.Root, pair.Key) && pair.Value.Content is FileDocumentView { Document: not null } view &&
-                view.Document.Text.Length <= PowerShellLanguageServer.MaxSourceLength))
+                IsInExtensionFolder(scope.Root, pair.Key) && pair.Value.Content is FileDocumentView { AnalysisDocument: { } document } &&
+                document.Text.Length <= PowerShellLanguageServer.MaxSourceLength))
             {
                 powerShellServers.Remove(scope);
                 server.Stop();
@@ -236,7 +236,7 @@ public partial class MainWindow
 
     private async void ActivatePowerShellForFile(TabItem tab)
     {
-        if (tab is not { Tag: string path, Content: FileDocumentView { Document: not null } view } ||
+        if (tab is not { Tag: string path, Content: FileDocumentView { AnalysisDocument: not null } view } ||
             !WorkspaceAllows(WorkspaceLanguage.PowerShell, path)) return;
         PowerShellTools? installed;
         try { installed = await DiscoverPowerShellAsync(); }
@@ -265,7 +265,7 @@ public partial class MainWindow
 
     private async void AnalyzePowerShell(string path, TabItem tab, FileDocumentView view, PowerShellTools? checkedTools)
     {
-        if (!PowerShellLanguageServer.Supports(path) || !WorkspaceAllows(WorkspaceLanguage.PowerShell, path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+        if (!PowerShellLanguageServer.Supports(path) || !WorkspaceAllows(WorkspaceLanguage.PowerShell, path) || view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab)) return;
         if (document.Text.Length > PowerShellLanguageServer.MaxSourceLength)
         {
             ClosePowerShellFile(path);

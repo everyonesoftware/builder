@@ -28,6 +28,15 @@ public partial class MainWindow
     {
         NewSearchItem.CommandTarget = this;
         CommandBindings.Add(new(NewSearchTabCommand, (_, _) => CreateSearch()));
+        InputBindings.Add(new KeyBinding(ApplicationCommands.Find, Key.F, ModifierKeys.Control));
+        CommandBindings.Add(new(ApplicationCommands.Find, (_, _) =>
+        {
+            if (DocumentTabs.SelectedContent is FileDocumentView { Document.HasLongLines: true } view) view.ShowFileFind();
+        }, (_, e) =>
+        {
+            e.CanExecute = DocumentTabs.SelectedContent is FileDocumentView { Document.HasLongLines: true };
+            e.Handled = true;
+        }));
     }
 
     private void CreateSearch()

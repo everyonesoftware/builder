@@ -12,7 +12,7 @@ public partial class MainWindow
 
     private async void AnalyzeMsBuild(string path, TabItem tab, FileDocumentView view)
     {
-        if (!msBuildEnabled || !MsBuildAnalysis.Supports(path) || !WorkspaceAllows(WorkspaceLanguage.MsBuild, path) || view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+        if (!msBuildEnabled || !MsBuildAnalysis.Supports(path) || !WorkspaceAllows(WorkspaceLanguage.MsBuild, path) || view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab)) return;
         var request = new CancellationTokenSource();
         pendingAnalysis.Add(tab, request);
         var cancellation = request.Token;
@@ -44,7 +44,7 @@ public partial class MainWindow
 
     private void RefreshSharedMsBuild(TabItem? tab)
     {
-        if (!msBuildEnabled || tab is not { Tag: string path, Content: FileDocumentView { Document: not null } view } ||
+        if (!msBuildEnabled || tab is not { Tag: string path, Content: FileDocumentView { AnalysisDocument: not null } view } ||
             !MsBuildAnalysis.Supports(path) || MsBuildAnalysis.IsProject(path)) return;
         CancelAnalysis(tab);
         view.ShowMsBuild(null);

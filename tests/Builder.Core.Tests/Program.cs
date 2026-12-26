@@ -76,7 +76,7 @@ try
                   document.GetLine(3).SequenceEqual("four"), "Each separator starts a new line");
             Check(document.Text == text, "Preserves the original separators");
         }),
-        ("Handles empty files and rejects binary, oversized, and very long lines", () =>
+        ("Handles empty and read-only long-line files; rejects binary and oversized files", () =>
         {
             var path = Path.Combine(root, "limits.txt");
             File.WriteAllBytes(path, []);
@@ -86,8 +86,21 @@ try
             Reject(() => TextDocument.Open(path), "Reject binary controls");
             File.WriteAllBytes(path, [0xFF, 0xFF]);
             Reject(() => TextDocument.Open(path), "Reject invalid UTF-8");
-            File.WriteAllText(path, new string('a', 32_769));
-            Reject(() => TextDocument.Open(path), "Reject a line beyond the viewport limit");
+            var boundary = new string('a', 32_768);
+            Check(!document.WithText(boundary).HasLongLines, "The editable line limit is inclusive");
+            Reject(() => document.WithText(boundary + "b"), "An edit cannot exceed the editable line limit");
+            var longLine = boundary + "\t世界👩‍💻e\u0301";
+            File.WriteAllText(path, "short\r\n" + longLine + "\u2028end");
+            var longDocument = TextDocument.Open(path);
+            Check(longDocument.HasLongLines && longDocument.LineCount == 3 && longDocument.GetLine(1).SequenceEqual(longLine),
+                "The reader preserves the entire over-limit line and surrounding line endings");
+            var blocks = longDocument.GetLongLineBlocks(1)!;
+            Check(blocks[0].Start == 0 && blocks[^1].End == longLine.Length &&
+                blocks.Zip(blocks.Skip(1), (left, right) => left.End == right.Start && left.Cell + left.Cells == right.Cell).All(value => value) &&
+                blocks[^1].Cells == 8, "Blocks preserve source offsets and display cells for tabs and joined graphemes");
+            using (var input = File.OpenRead(path))
+                Reject(() => TextDocument.ReadForAnalysis(input, default), "Background analysis retains the original line limit");
+            Reject(() => longDocument.WithText("replacement"), "An opened long-line document is read-only");
             using (var stream = File.Create(path)) stream.SetLength(8 * 1024 * 1024 + 1);
             Reject(() => TextDocument.Open(path), "Reject oversized file");
         }),

@@ -1,7 +1,9 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using Builder.Core;
 using Builder.Windows.Extensions;
@@ -56,6 +58,7 @@ public partial class FileDocumentView : UserControl
     internal bool LoadFailed { get; private set; }
     internal bool LanguageFailed { get; private set; }
     internal TextDocument? Document { get; private set; }
+    internal TextDocument? AnalysisDocument => Document is { HasLongLines: false } document ? document : null;
     internal TextDocument? SavedDocument { get; set; }
     internal Task<bool>? PendingSave { get; set; }
     internal event Action? PowerShellActionRequested;
@@ -102,9 +105,58 @@ public partial class FileDocumentView : UserControl
         SavedDocument = document;
         LoadFailed = document is null;
         Viewport.ShowDocument(document);
+        OpenFileFind.Visibility = document is { HasLongLines: true } ? Visibility.Visible : Visibility.Collapsed;
         RefreshFileStatus();
         Message.Text = message ?? "";
         Message.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ShowFileFindClick(object sender, RoutedEventArgs e) => ShowFileFind();
+
+    internal void ShowFileFind()
+    {
+        FileFindPanel.Visibility = Visibility.Visible;
+        FileFindQuery.Focus();
+        FileFindQuery.SelectAll();
+    }
+
+    private void CloseFileFind(object sender, RoutedEventArgs e) => HideFileFind();
+
+    private void HideFileFind()
+    {
+        FileFindPanel.Visibility = Visibility.Collapsed;
+        Viewport.Focus();
+    }
+
+    private void FileFindKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape) HideFileFind();
+        else if (e.Key == Key.Enter && ReferenceEquals(e.OriginalSource, FileFindQuery))
+            FindInFile(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift));
+        else return;
+        e.Handled = true;
+    }
+
+    private void ClearFileFindStatus(object sender, TextChangedEventArgs e) => FileFindStatus.Text = "";
+    private void FindNextInFile(object sender, RoutedEventArgs e) => FindInFile(backward: false);
+    private void FindPreviousInFile(object sender, RoutedEventArgs e) => FindInFile(backward: true);
+
+    private void FindInFile(bool backward)
+    {
+        if (Document is not { HasLongLines: true } document || FileFindQuery.Text is not { Length: > 0 } query ||
+            Viewport.CaptureNavigationPosition() is not { } selection) return;
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        var text = document.Text.AsSpan();
+        var boundary = backward ? Math.Min(selection.Anchor, selection.Caret) : Math.Max(selection.Anchor, selection.Caret);
+        var found = backward ? text[..boundary].LastIndexOf(query, comparison) : text[boundary..].IndexOf(query, comparison);
+        if (found >= 0 && !backward) found += boundary;
+        else if (found < 0) found = backward ? text.LastIndexOf(query, comparison) : text.IndexOf(query, comparison);
+        if (found >= 0) Viewport.SelectSearchMatch(found, query.Length);
+        var status = found < 0 ? "No matches" : "";
+        if (FileFindStatus.Text == status) return;
+        FileFindStatus.Text = status;
+        if (AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+            UIElementAutomationPeer.CreatePeerForElement(FileFindStatus)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
     internal void ShowMarkdown(ExtensionApi.SourceAnalysis? analysis, string? error = null)
@@ -235,7 +287,8 @@ public partial class FileDocumentView : UserControl
 
     internal void RefreshFileStatus()
     {
-        var state = PendingSave is not null ? "Saving…" : IsDirty ? "Unsaved changes" : null;
+        var state = Document is { HasLongLines: true } ? "Read-only · Long lines" :
+            PendingSave is not null ? "Saving…" : IsDirty ? "Unsaved changes" : null;
         FileStatus.Text = Document is not { } document ? "" : string.Join("  ·  ",
             new[] { $"{document.LineCount:N0} lines", state, projectStatus }.OfType<string>());
     }

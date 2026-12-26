@@ -136,10 +136,10 @@ internal sealed class MsBuildPropertyGraph(string sourcePath, TextDocument sourc
         if (!current && (files.Count >= MaxFiles || remainingCharacters <= 0)) return null;
         try
         {
-            if (current) return files[path] = Parse(source);
+            if (current) return files[path] = source.HasLongLines ? null : Parse(source);
             using var stream = MsBuildLocalFile.TryOpen(path, out var identity);
             if (stream is null) return null;
-            var document = TextDocument.Read(stream, cancellation);
+            var document = TextDocument.ReadForAnalysis(stream, cancellation);
             if ((remainingCharacters -= document.Text.Length) < 0) return null;
             if (identity is { } id) identities[path] = id;
             return files[path] = Parse(document);

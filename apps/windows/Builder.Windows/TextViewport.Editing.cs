@@ -31,11 +31,13 @@ public sealed partial class TextViewport
     private int graphemeLine = -1;
     private int[] graphemes = [];
     private bool revealAfterMeasure;
+    private bool revealMatchAfterMeasure;
     private DispatcherTimer? selectionDragTimer;
     private Point? plainClickStart;
     private bool completedPlainClick;
 
     internal Func<int, int, string, bool>? ReplaceText { get; set; }
+    internal Action<string> WriteClipboardText { get; set; } = text => Clipboard.SetText(text, TextDataFormat.UnicodeText);
     internal Func<IndentationContext, string?>? SuggestIndentation { get; set; }
     internal int CaretOffset => selection.Caret;
     internal void PlaceCaret(int offset) => MoveCaret(offset, extend: false);
@@ -58,7 +60,8 @@ public sealed partial class TextViewport
     internal void SelectSearchMatch(int start, int length)
     {
         preferredColumn = null;
-        SetSelection(new(NormalizeCaret(start), NormalizeCaret(start + length, forward: true)));
+        SetSelection(new(NormalizeCaret(start), NormalizeCaret(start + length, forward: true)), reveal: false);
+        RevealCaret(revealMatch: true);
     }
 
     private void ResetEditing()
@@ -93,6 +96,8 @@ public sealed partial class TextViewport
         var end = start + document.GetLine(line).Length;
         if (offset > end) return forward ? document.GetLineStart(line + 1) : end; // Inside CRLF.
         if (offset == end || column == 0) return offset;
+        if (document.GetLongLineBlocks(line) is { } blocks)
+            return start + LongGraphemeBoundary(line, blocks, column, forward, strict: false);
         var elements = Graphemes(line);
         var index = Array.BinarySearch(elements, column);
         if (index >= 0) return offset;
@@ -107,6 +112,8 @@ public sealed partial class TextViewport
         var length = document.GetLine(line).Length;
         if (forward && column == length) return line + 1 == document.LineCount ? offset : document.GetLineStart(line + 1);
         if (!forward && column == 0) return line == 0 ? 0 : document.GetLineStart(line - 1) + document.GetLine(line - 1).Length;
+        if (document.GetLongLineBlocks(line) is { } blocks)
+            return start + LongGraphemeBoundary(line, blocks, column, forward, strict: true);
         var elements = Graphemes(line);
         var index = Array.BinarySearch(elements, column);
         if (forward) return start + (index + 1 < elements.Length ? elements[index + 1] : length);
@@ -304,7 +311,7 @@ public sealed partial class TextViewport
         if (document is null || selection.Start == selection.End) return false;
         try
         {
-            Clipboard.SetText(document.Text[selection.Start..selection.End], TextDataFormat.UnicodeText);
+            WriteClipboardText(document.Text[selection.Start..selection.End]);
             return true;
         }
         catch (ExternalException) { return false; } // Another application can hold the clipboard open.
@@ -358,6 +365,7 @@ public sealed partial class TextViewport
     {
         if (document is not { } source || !IsWordCharacter(source.Text, hit)) return null;
         var (line, column) = source.GetPosition(hit);
+        if (source.GetLongLineBlocks(line) is not null) return null; // A single word can span the whole file.
         var lineStart = source.GetLineStart(line);
         var elements = Graphemes(line);
         var first = Array.BinarySearch(elements, column);

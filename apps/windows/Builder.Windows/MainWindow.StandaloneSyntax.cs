@@ -12,7 +12,7 @@ public partial class MainWindow
     private async void AnalyzeStandaloneSyntax(string path, TabItem tab, FileDocumentView view)
     {
         if (WebScriptAnalysis.GrammarFor(path) is not { } grammar || !WorkspaceAllows(WorkspaceLanguage.WebScript, path) ||
-            view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+            view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab)) return;
         if (document.Text.Length > TreeSitterSyntax.MaxSourceLength)
         {
             view.ShowSyntax(null, $"This file exceeds the TypeScript / JavaScript syntax analysis limit.");

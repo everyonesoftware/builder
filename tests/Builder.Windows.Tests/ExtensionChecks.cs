@@ -219,6 +219,12 @@ internal static class ExtensionChecks
         var rejected = new MsBuildPropertyGraph(convention, TextDocument.Open(convention), default).Trace(second, [second]);
         if (rejected.Project is not null)
             throw new InvalidOperationException("A rejected entry project cannot confer context through adjacent convention files.");
+        var oversized = Path.Combine(directory, "Long.props");
+        File.WriteAllText(oversized, $"<Project><PropertyGroup><LongLineValue>{new string('x', 33_000)}</LongLineValue></PropertyGroup></Project>");
+        File.WriteAllText(first, "<Project><Import Project='Long.props'/><Import Project='Shared.props'/></Project>");
+        var trace = new MsBuildPropertyGraph(shared, document, default).Trace(first, []);
+        if (!trace.Sources.ContainsKey("Own") || trace.Sources.ContainsKey("LongLineValue"))
+            throw new InvalidOperationException("MSBuild must skip over-limit imported source without losing the remaining graph.");
         Console.WriteLine("PASS standalone, unique, ambiguous, and explicit MSBuild project contexts");
     }
 

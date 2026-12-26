@@ -45,7 +45,7 @@ public partial class MainWindow
         RefreshCSharpProjectCommands();
     }
 
-    private bool CanQueryCSharp() => DocumentTabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { Document: not null } }
+    private bool CanQueryCSharp() => DocumentTabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { AnalysisDocument: not null } }
         && IsCSharp(path) && CSharpServerFor(path) is not null;
 
     private void RefreshCSharpProjectCommands()
@@ -215,7 +215,7 @@ public partial class MainWindow
         };
         viewport.ContextMenuOpening += (_, e) =>
         {
-            if (view.Document is null || CSharpServerFor(path) is null) e.Handled = true;
+            if (view.AnalysisDocument is null || CSharpServerFor(path) is null) e.Handled = true;
         };
         viewport.ContextMenuClosing += (_, _) => contextOffset = null;
         return;

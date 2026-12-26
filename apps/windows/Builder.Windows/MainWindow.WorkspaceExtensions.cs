@@ -692,7 +692,7 @@ public partial class MainWindow
         {
             if (!(extension.Language == WorkspaceLanguage.CSharp ? IsCSharp(path) : extension.Matches(path)) ||
                 scope is not null && !IsInExtensionFolder(scope, path) || except is not null && IsInExtensionFolder(except, path) ||
-                tab.Content is not FileDocumentView { Document: not null } view) continue;
+                tab.Content is not FileDocumentView { AnalysisDocument: not null } view) continue;
             CancelAnalysis(tab);
             CancelEditAnalysis(tab);
             if (extension.Language == WorkspaceLanguage.Go && !WorkspaceAllows(WorkspaceLanguage.Go, path)) CloseGoFile(path);

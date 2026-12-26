@@ -57,7 +57,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
     private readonly List<PaintRow> rows = [];
     private sealed record PaintRow(FormattedText? Number, FormattedText[] Fragments, double Width,
         List<AnnotationRange>? Warnings, List<AnnotationRange>? Documentation, MsBuildInlay? Hint = null,
-        int SourceLine = -1, int[]? Tabs = null);
+        int SourceLine = -1, int[]? Tabs = null, LongRow? Long = null);
     private readonly record struct AnnotationRange(double Left, double Right, int Index);
     private int firstRow = -1;
     private double dpi;
@@ -210,7 +210,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
         VerticalOffset = Math.Min(VerticalOffset, Math.Max(0, ExtentHeight - ViewportHeight));
         PrepareRows();
         HorizontalOffset = Math.Min(HorizontalOffset, Math.Max(0, ExtentWidth - ViewportWidth));
-        if (revealAfterMeasure && ViewportHeight > 0 && ViewportWidth > 0) RevealCaret();
+        if (revealAfterMeasure && ViewportHeight > 0 && ViewportWidth > 0) RevealCaret(revealMatchAfterMeasure);
         ScrollOwner?.InvalidateScrollInfo();
         return new Size(ViewportWidth, ViewportHeight);
     }
@@ -243,6 +243,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
                 top += RowHeight;
                 continue;
             }
+            if (row.Long is { } longRow) DrawLongRow(drawing, row, longRow, origin, top);
             var x = origin;
             foreach (var fragment in row.Fragments)
             {
@@ -382,7 +383,14 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
     private PaintRow FormatRow(int index)
     {
         var number = Format((index + 1).ToString(CultureInfo.InvariantCulture));
-        var source = document!.GetLine(index).ToString();
+        if (document!.GetLongLineBlocks(index) is { } blocks)
+        {
+            var pitch = Format(" ").WidthIncludingTrailingWhitespace;
+            var last = blocks[^1];
+            return new(number, [], (last.Cell + last.Cells) * pitch, null, null,
+                SourceLine: index, Long: new(blocks, pitch));
+        }
+        var source = document.GetLine(index).ToString();
         var text = source.Replace("\t", "    ");
         List<int>? tabs = null;
         for (var tab = source.IndexOf('\t'); tab >= 0; tab = source.IndexOf('\t', tab + 1))

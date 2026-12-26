@@ -256,7 +256,7 @@ internal static class WhiteboardIndex
                     using var stream = workspace.OpenForScan(path);
                     if (stream.Length > MaxFileBytes || bytes + stream.Length > MaxSourceBytes) { partial = true; continue; }
                     var length = stream.Length;
-                    var source = TextDocument.Read(stream, token).Text;
+                    var source = TextDocument.ReadForAnalysis(stream, token).Text;
                     AddText(path, source, length);
                 }
                 catch (Exception error) when (MainWindow.IsFileError(error))

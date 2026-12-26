@@ -11,7 +11,7 @@ public partial class MainWindow
     private async void AnalyzeCompose(string path, TabItem tab, FileDocumentView view)
     {
         if (!ExtensionEnabled(WorkspaceLanguage.Compose) || !composeExtension.Supports(path) || !WorkspaceAllows(WorkspaceLanguage.Compose, path) ||
-            view.Document is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+            view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab)) return;
         var snapshot = new ExtensionDocumentSnapshot(path, document.Text);
         if (snapshot.Text.Length > composeExtension.MaxSourceLength)
         {

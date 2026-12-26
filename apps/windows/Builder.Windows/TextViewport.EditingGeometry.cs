@@ -64,6 +64,7 @@ public sealed partial class TextViewport
         character = null;
         var start = document!.GetLineStart(row.SourceLine);
         if (x < 0) return start;
+        if (row.Long is { } longRow) return LongCaretAt(row, longRow, x, start, out character);
         if (DisplayHit(row, x) is not { } display) return x == 0 ? start : start + document.GetLine(row.SourceLine).Length;
         var left = NormalizeCaret(start + SourceColumn(row, display));
         character = left;
@@ -128,6 +129,7 @@ public sealed partial class TextViewport
         var line = row.SourceLine;
         var end = document!.GetLine(line).Length;
         if (column == end) return row.Width;
+        if (row.Long is { } longRow) return LongCaretX(row, longRow, column);
         var start = document.GetLineStart(line);
         var next = Neighbor(start + column, forward: true) - start;
         var bounds = DisplayBounds(row, DisplayColumn(row, column), DisplayColumn(row, next));
@@ -144,10 +146,11 @@ public sealed partial class TextViewport
         MoveCaret(CaretInRow(row, preferredColumn.Value, out _), extend, keepColumn: true);
     }
 
-    private void RevealCaret()
+    private void RevealCaret(bool revealMatch = false)
     {
         if (document is null) return;
         revealAfterMeasure = ViewportWidth <= 0 || ViewportHeight <= 0;
+        revealMatchAfterMeasure = revealAfterMeasure && revealMatch;
         if (revealAfterMeasure) return;
         var (line, column) = document.GetPosition(CaretOffset);
         var y = VisualRowForLine(line) * RowHeight;
@@ -155,9 +158,24 @@ public sealed partial class TextViewport
         else if (y + RowHeight > VerticalOffset + ViewportHeight) SetVerticalOffset(y + RowHeight - ViewportHeight);
         PrepareRows();
         if (VisibleSourceRow(line) is not { } row) return;
-        var x = CaretX(row, column) + Inset;
         var width = ViewportWidth - gutter;
         if (width <= 0) return;
+        if (revealMatch && document.HasLongLines && selection.Start != selection.End &&
+            document.GetPosition(selection.Anchor) is var anchor && anchor.Line == line)
+        {
+            var from = Math.Min(anchor.Column, column);
+            var to = Math.Max(anchor.Column, column);
+            var match = row.Long is { } longRow ? LongSelectionBounds(row, longRow, from, to) :
+                DisplayBounds(row, DisplayColumn(row, from), DisplayColumn(row, to));
+            if (!match.IsEmpty)
+            {
+                if (row.Width + 2 * Inset <= width) SetHorizontalOffset(0);
+                else if (match.Left < HorizontalOffset || match.Width + 2 * Inset > width) SetHorizontalOffset(match.Left);
+                else if (match.Right + 2 * Inset > HorizontalOffset + width) SetHorizontalOffset(match.Right + 2 * Inset - width);
+                return;
+            }
+        }
+        var x = CaretX(row, column) + Inset;
         if (x < HorizontalOffset + 1) SetHorizontalOffset(row.Width + 2 * Inset <= width ? 0 : x - Inset);
         else if (x + 2 > HorizontalOffset + width) SetHorizontalOffset(x + Inset - width);
     }
@@ -175,7 +193,9 @@ public sealed partial class TextViewport
                 var end = start + document.GetLine(row.SourceLine).Length;
                 var from = Math.Max(start, selection.Start);
                 var to = Math.Min(end, selection.End);
-                if (from < to)
+                if (from < to && row.Long is { } longRow)
+                    DrawLongSelection(drawing, row, longRow, from - start, to - start, y);
+                else if (from < to)
                     foreach (var geometry in SelectionGeometry(row, SourceOrigin, y, DisplayColumn(row, from - start),
                                  DisplayColumn(row, to - start), gutter, ActualWidth))
                         drawing.DrawGeometry(SystemColors.HighlightBrush, null, geometry);
