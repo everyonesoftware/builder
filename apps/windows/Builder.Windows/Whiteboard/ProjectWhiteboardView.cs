@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using Builder.Extensions.Lsp;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
@@ -27,14 +28,16 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private readonly Dictionary<string, Rect> placements = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, (Point Point, bool Pinned)>> savedLayouts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TextBlock> pinLabels = new(StringComparer.Ordinal);
-    private readonly List<(string From, string To, Shape[] Shapes)> lines = [];
+    private readonly List<(string From, string To, EdgeEnd End, bool Reciprocal, Shape[] Shapes)> lines = [];
     private ImmutableStack<Scene> trail = ImmutableStack<Scene>.Empty;
     private NavigationState? pendingNavigationState;
+    private NavigationState? reloadNavigationState;
+    private bool suspendedForReload;
     private CancellationTokenSource? scan, sourceRequest, diskRefresh;
     private WhiteboardIndex.Overview? overview;
     private readonly List<(string Id, WhiteboardGraph Graph, bool Current)> recentProjects = [];
     private string? indexingProject, failedProject;
-    private string? folder, selection;
+    private string? folder, selection, languageServerBlock;
     private MsBuildLocalFile.Identity? identity;
     private string scope = WhiteboardGraph.Root;
     private Size overviewViewport = Size.Empty;
@@ -61,6 +64,11 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     internal string Scope => scope;
     internal FrameworkElement TabActions { get; }
     internal event Func<MapSource, WhiteboardGraph, CancellationToken, Task>? SourceRequested;
+    internal Func<string, CancellationToken, Task<(LspDocumentSymbol[] Symbols, string? LiveText)?>>? DocumentSymbols { get; set; }
+    private CancellationTokenSource? symbolRequest;
+    private string? projectedSymbolFile;
+    private string? symbolNotice;
+    private const string NoSymbolsNotice = "The language server could not provide symbols for this file yet. Reopen the file card to retry.";
 
     internal ProjectWhiteboardView()
     {
@@ -143,11 +151,38 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         Render();
     }
 
-    internal bool SetFolder(string? path, MsBuildLocalFile.Identity? directoryIdentity)
+    internal bool SetFolder(string? path, MsBuildLocalFile.Identity? directoryIdentity, string? blocked, bool automaticReload = false)
     {
-        if (folder == path && identity == directoryIdentity) return false;
+        if (folder == path && identity == directoryIdentity)
+        {
+            if (automaticReload && blocked is not null)
+            {
+                if (!suspendedForReload)
+                {
+                    // Retain navigation and saved card positions only, never the old symbol graph.
+                    var state = CaptureNavigationState();
+                    Dispose();
+                    ClearGraph();
+                    reloadNavigationState = state;
+                    suspendedForReload = true;
+                    languageServerBlock = blocked;
+                    Render();
+                }
+                return false;
+            }
+            if (automaticReload && suspendedForReload)
+            {
+                suspendedForReload = false;
+                languageServerBlock = null;
+                RefreshFromDisk();
+                Render();
+                return false;
+            }
+            if (!suspendedForReload && languageServerBlock == blocked) return false;
+        }
         folder = path;
         identity = directoryIdentity;
+        languageServerBlock = blocked;
         BeginScan();
         return true;
     }
@@ -159,11 +194,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         savedLayouts.Clear(); // Indexed symbol IDs can change when the source is rescanned.
         overviewViewport = Size.Empty;
         overviewLayout = null;
-        Graph = null;
-        scope = WhiteboardGraph.Root;
-        trail = trail.Clear();
-        selection = null;
-        if (folder is not { } path || identity is not { } id) { Render(); return; }
+        ClearGraph();
+        if (folder is not { } path || identity is not { } id || languageServerBlock is not null) { Render(); return; }
         var request = scan = new CancellationTokenSource();
         var token = request.Token;
         Render();
@@ -209,7 +241,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         var token = request.Token;
         try
         {
-            var graph = await Task.Run(() => map.IndexProject(id, token, previous.Graph), token);
+            var graph = await Task.Run(() => map.IndexProject(id, token), token);
             if (scan != request) return;
             RememberProject(id, graph);
             SetGraph(graph);
@@ -232,7 +264,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
                 {
                     pendingNavigationState = null;
                     // The user may have moved focus outside the board during indexing.
-                    ApplyNavigationState(state, focus: false);
+                    RestoreIndexedScene(state, focus: false);
                 }
                 else if (scope == id) Render();
             }
@@ -253,7 +285,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
     internal async void RefreshFromDisk()
     {
-        if (folder is not { } path || identity is not { } id) return;
+        if (folder is not { } path || identity is not { } id || languageServerBlock is not null) return;
         diskRefresh?.Cancel();
         using var request = new CancellationTokenSource();
         diskRefresh = request;
@@ -276,12 +308,13 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
                 // In particular, a removed or replaced workspace must not keep exposing old cards.
                 CancelScan();
                 CancelSource();
+                CancelSymbols();
                 recentProjects.Clear();
                 overview = null;
-                Graph = null;
-                scope = WhiteboardGraph.Root;
-                trail = trail.Clear();
-                selection = null;
+                reloadNavigationState = null;
+                savedLayouts.Clear();
+                ClearGraph();
+                if (diskRefresh == request) diskRefresh = null;
                 Render();
             }
         }
@@ -299,21 +332,45 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         // navigates while a project is indexing, rather than restoring an obsolete scene.
         string? indexed = null;
         var graph = discovered.Graph;
+        string? queriedFile = null;
+        WhiteboardGraph? symbolGraph = null;
         while (!token.IsCancellationRequested)
         {
             var state = CaptureNavigationState();
             var project = state is null ? null : FindProjectScene(discovered.Graph, state).Scope;
             if (project is not null && project != indexed)
             {
-                var previous = recentProjects.Find(item => item.Id == project).Graph;
-                graph = await Task.Run(() => discovered.IndexProject(project, token, previous), token);
+                graph = await Task.Run(() => discovered.IndexProject(project, token), token);
                 indexed = project;
+                queriedFile = null;
+                symbolGraph = null;
                 continue;
             }
 
-            var next = project is null ? discovered.Graph : graph;
+            var projectGraph = project is null ? discovered.Graph : graph;
+            var file = state is null ? null : FindFileScene(projectGraph, state);
+            // A sharing-locked file is neither a deletion nor a verified source card.
+            var lockedNavigation = state is not null && project is not null && projectGraph.LockedPaths.Any(path =>
+            {
+                var id = WhiteboardIndex.FileId(project, path);
+                return state.Trail.Prepend(state.Scene).Any(scene => scene.Scope == id || scene.Selected == id);
+            });
+            if (lockedNavigation && Graph is not null) return true;
+            if (file is not null && file.Id != queriedFile)
+            {
+                // Do not publish a symbol-free file as the parent of a still-valid type.
+                symbolGraph = await QuerySymbolGraphAsync(projectGraph, file, token);
+                queriedFile = file.Id;
+                continue;
+            }
+
+            var next = file is not null ? symbolGraph ?? projectGraph : projectGraph;
             CancelScan();
             CancelSource();
+            CancelSymbols();
+            // After a server reload there is no settled graph to keep. Publish the
+            // verified cards now, but keep the intended scene until the file unlocks.
+            reloadNavigationState = lockedNavigation ? state : null;
             failedProject = null;
             // Keep the last readable inputs for surviving projects, but never serve stale
             // source graphs directly after the manifest snapshot has changed.
@@ -325,23 +382,44 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             }
             if (indexed is not null) RememberProject(indexed, graph);
             overview = discovered;
-            SetGraph(next);
+            SetGraph(next, file is not null && symbolGraph is not null ? file.Id : null);
+            if (file is not null && symbolGraph is null) symbolNotice = NoSymbolsNotice;
             if (state is null) Render();
             else ApplyNavigationState(state, focus: false);
+            if (lockedNavigation) ShowStatus("A source file is in use. Whiteboard will retry when it becomes available.");
             return next.LockedPaths.Count != 0; // Releasing a sharing lock may emit no event.
         }
         return false;
     }
 
-    private void SetGraph(WhiteboardGraph graph)
+    private void SetGraph(WhiteboardGraph graph, string? symbolFile = null)
     {
-        children = graph.Nodes.Values.Where(n => n.Parent is not null && n.Kind != MapKind.Function).GroupBy(n => n.Parent!)
+        children = graph.Nodes.Values.Where(n => n.Parent is not null).GroupBy(n => n.Parent!)
             .ToDictionary(g => g.Key, g => Sort(g).ToArray(), StringComparer.Ordinal);
         Graph = graph;
+        projectedSymbolFile = symbolFile;
+    }
+
+    private void ClearGraph()
+    {
+        Graph = null;
+        projectedSymbolFile = null;
+        children.Clear();
+        placements.Clear();
+        loopCenters.Clear();
+        sceneEdges = [];
+        connectorBounds = Rect.Empty;
+        scope = WhiteboardGraph.Root;
+        trail = trail.Clear();
+        selection = null;
+        EndPan();
     }
 
     public void Dispose()
     {
+        suspendedForReload = false;
+        reloadNavigationState = null;
+        CancelSymbols();
         diskRefresh?.Cancel();
         diskRefresh = null;
         EndCardDrag(redraw: false);
@@ -378,7 +456,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     }
 
     private MapNode[] Children(string id) => children.TryGetValue(id, out var result) ? result : [];
-    private bool CanLookInside(string id) => Graph?.Nodes[id].Kind is MapKind.Project or MapKind.File;
+    private bool CanLookInside(string id) => Graph?.Nodes[id].Kind is MapKind.Project or MapKind.File || Children(id).Length != 0;
     private static IOrderedEnumerable<MapNode> Sort(IEnumerable<MapNode> items) => items.OrderBy(n => n.Kind).ThenBy(n => n.Name, StringComparer.OrdinalIgnoreCase).ThenBy(n => n.Id, StringComparer.Ordinal);
 
     private void Render()
@@ -393,14 +471,14 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         lines.Clear();
         crumbs.Children.Clear();
         canvas.ContextMenu = null;
-        refresh.IsEnabled = folder is not null;
+        refresh.IsEnabled = folder is not null && languageServerBlock is null;
         zoomIn.IsEnabled = zoomOut.IsEnabled = fit.IsEnabled = Graph is not null;
         back.IsEnabled = !trail.IsEmpty;
         resetLayout.IsEnabled = Graph is not null && savedLayouts.ContainsKey(scope);
         if (Graph is not { } graph)
         {
             zoomLabel.Text = "";
-            ShowStatus(folder is null ? "Open a folder to map a C# project." : scan is not null ? "Finding C# projects…" : "Couldn’t index this folder. Open a local folder or try Refresh.");
+            ShowStatus(languageServerBlock ?? (folder is null ? "Open a folder to map a C# project." : scan is not null || diskRefresh is not null ? "Finding C# projects…" : "Couldn’t index this folder. Open a local folder or try Refresh."));
             return;
         }
 
@@ -666,10 +744,9 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             }
             var markerRoom = fallback ? MarkerRoom(boxes, edge.From, edge.To,
                 edge.End is EdgeEnd.Circle or EdgeEnd.Diamond ? points[0] : points[^1]) : double.PositiveInfinity;
-            var (marker, stub) = CreateEdgeMarker(edge.End, points, source, target, markerRoom);
-            var line = new Polyline { Points = new(points), IsHitTestVisible = false };
-            Shape[] shapes = stub is null ? [line, marker] : [line, marker, stub];
-            lines.Add((edge.From, edge.To, shapes));
+            var shapes = CreateEdgeShapes(edge.End);
+            SetEdgeGeometry(edge.End, shapes, points, source, target, markerRoom);
+            lines.Add((edge.From, edge.To, edge.End, reciprocal, shapes));
             foreach (var shape in shapes) world.Children.Add(shape);
         }
         var bounds = SceneBounds();
@@ -697,7 +774,24 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         return Math.Max(0, Math.Sqrt(room) - 1.25);
     }
 
-    private static (Shape Marker, Line? Stub) CreateEdgeMarker(EdgeEnd kind, Point[] route, Rect source, Rect target, double markerRoom)
+    private static Shape[] CreateEdgeShapes(EdgeEnd kind)
+    {
+        var stem = new Polyline { IsHitTestVisible = false };
+        Shape marker = kind switch
+        {
+            EdgeEnd.Triangle or EdgeEnd.Diamond => new Polygon(),
+            EdgeEnd.Circle => new Path(),
+            _ => new Polyline(),
+        };
+        if (kind == EdgeEnd.Diamond)
+            marker.SetBinding(Shape.FillProperty, new System.Windows.Data.Binding(nameof(Shape.Stroke)) { Source = marker });
+        marker.IsHitTestVisible = false;
+        marker.StrokeLineJoin = PenLineJoin.Round;
+        return kind == EdgeEnd.Arrow ? [stem, marker] : [stem, marker, new Line { IsHitTestVisible = false }];
+    }
+
+    private static void SetEdgeGeometry(EdgeEnd kind, Shape[] shapes, Point[] route, Rect source, Rect target, double markerRoom,
+        bool moving = false)
     {
         var atSource = kind is EdgeEnd.Circle or EdgeEnd.Diamond;
         var tip = atSource ? route[0] : route[^1];
@@ -711,48 +805,73 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         var width = kind == EdgeEnd.Diamond ? WhiteboardEdgeRoute.DiamondHalfWidth : kind == EdgeEnd.Arrow ? 4 : 8;
         var ratio = Math.Min(1, length / size);
         var lead = 0.0;
+        var stem = (Polyline)shapes[0];
+        var marker = shapes[1];
         if (kind != EdgeEnd.Arrow)
             (ratio, lead) = MarkerClearance(kind, atSource ? source : target, tip, inward, length, size);
+        else if (moving)
+        {
+            // A diagonal chevron can cross a card face even when its stem clears both cards.
+            // Leave space for the stroke as well, thinning it only when the gap is too tight.
+            marker.StrokeThickness = Math.Clamp(Math.Min(FaceGap(source), FaceGap(target)), 0, stem.StrokeThickness);
+            var padding = marker.StrokeThickness / 2;
+            var along = inward * size;
+            var across = normal * width;
+            ratio = Math.Min(ratio, Math.Min(ArrowRoom(source), ArrowRoom(target)));
+
+            double FaceGap(Rect box) => Math.Max(Math.Max(box.Left - tip.X, tip.X - box.Right),
+                Math.Max(box.Top - tip.Y, tip.Y - box.Bottom));
+
+            double ArrowRoom(Rect box) => Math.Max(
+                Math.Max(Fit(box.Left - tip.X, along.X + Math.Abs(across.X)), Fit(tip.X - box.Right, -along.X + Math.Abs(across.X))),
+                Math.Max(Fit(box.Top - tip.Y, along.Y + Math.Abs(across.Y)), Fit(tip.Y - box.Bottom, -along.Y + Math.Abs(across.Y))));
+
+            double Fit(double gap, double projection) => gap <= padding ? 0 : projection <= 0 ? 1 : (gap - padding) / projection;
+        }
         // The routing-budget fallback can cut across cards. Fit the endpoint within a
         // conservative clear radius around its port, even when the rest of the stem takes a shortcut.
         var reach = new Vector(lead + size * ratio, width * ratio).Length;
         var fit = reach > 0 ? Math.Min(1, markerRoom / reach) : 1;
         ratio *= fit;
         lead *= fit;
-        Line? stub = null;
-        if (lead > .01)
+        if (kind != EdgeEnd.Arrow)
         {
-            var port = tip;
-            tip += inward * lead;
-            stub = new Line { X1 = port.X, Y1 = port.Y, X2 = tip.X, Y2 = tip.Y, IsHitTestVisible = false };
+            var stub = (Line)shapes[2];
+            stub.Visibility = lead > .01 ? Visibility.Visible : Visibility.Collapsed;
+            if (lead > .01)
+            {
+                stub.X1 = tip.X;
+                stub.Y1 = tip.Y;
+                tip += inward * lead;
+                stub.X2 = tip.X;
+                stub.Y2 = tip.Y;
+            }
         }
         var join = tip + inward * (size * ratio);
         var halfWidth = normal * (width * ratio);
-        Shape marker;
+        marker.Visibility = Visibility.Visible;
         switch (kind)
         {
             case EdgeEnd.Triangle:
                 route[^1] = join;
-                marker = new Polygon { Points = [join + halfWidth, tip, join - halfWidth] };
+                ((Polygon)marker).Points = [join + halfWidth, tip, join - halfWidth];
                 break;
             case EdgeEnd.Circle:
                 route[0] = join;
                 var radius = 8 * ratio;
-                marker = new Path { Data = new EllipseGeometry(tip + inward * radius, radius, radius) };
+                ((Path)marker).Data = new EllipseGeometry(tip + inward * radius, radius, radius);
                 break;
             case EdgeEnd.Diamond:
                 route[0] = join;
                 var center = tip + inward * (size * ratio / 2);
-                marker = new Polygon { Points = [tip, center + halfWidth, join, center - halfWidth] };
-                marker.SetBinding(Shape.FillProperty, new System.Windows.Data.Binding(nameof(Shape.Stroke)) { Source = marker });
+                ((Polygon)marker).Points = [tip, center + halfWidth, join, center - halfWidth];
                 break;
             default:
-                marker = new Polyline { Points = [join + halfWidth, tip, join - halfWidth] };
+                ((Polyline)marker).Points = [join + halfWidth, tip, join - halfWidth];
                 break;
         }
-        marker.IsHitTestVisible = false;
-        marker.StrokeLineJoin = PenLineJoin.Round;
-        return (marker, stub);
+        stem.Points = new(route);
+        stem.Visibility = Visibility.Visible;
     }
 
     private static (double Scale, double Lead) MarkerClearance(EdgeEnd kind, Rect card, Point port, Vector inward, double length, double size)
@@ -788,7 +907,11 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private void Select(string? id)
     {
         var changed = selection != id;
-        if (changed) CancelSource();
+        if (changed)
+        {
+            reloadNavigationState = null;
+            CancelSource();
+        }
         selection = id;
         if (changed && sceneEdges.Length > 96 && settling is null) RedrawMovedBoard();
         else UpdateSelection();
@@ -798,7 +921,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     {
         var graph = Graph!;
         var related = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (from, to, shapes) in lines)
+        foreach (var (from, to, _, _, shapes) in lines)
         {
             var hot = selection == from || selection == to;
             if (hot) { related.Add(from); related.Add(to); }
@@ -820,13 +943,18 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
         if (scope == indexingProject || scope == failedProject)
         {
-            ShowStatus(scope == failedProject ? "Couldn’t index C# source. Go up and reopen the project, or try Refresh." : "Indexing C# source…");
+            ShowStatus(scope == failedProject ? "Couldn’t list source files. Go up and reopen the project, or try Refresh." : "Finding project source files…");
+            return;
+        }
+        if (graph.Nodes[scope].Kind == MapKind.File && symbolNotice is not null)
+        {
+            ShowStatus(symbolNotice);
             return;
         }
         var notice = scope == WhiteboardGraph.Root ? overview?.Graph.Notice : graph.Notice;
         var empty = cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.Project
-            ? "No indexed C# source files in this project." : cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.File
-            ? "No indexed types in this file." : null;
+            ? "No source files found in this project." : cards.Count == 0 && graph.Nodes[scope].Kind == MapKind.File
+            ? "The language server returned no symbols for this file." : null;
         ShowStatus(empty is not null && notice is not null ? $"{empty} {notice}" : empty ?? notice);
     }
 
@@ -900,6 +1028,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             scope = id;
             selection = null;
             Render();
+            if (Graph.Nodes[id].Kind == MapKind.File) RefreshFileSymbols();
             canvas.Focus();
         }
         else if (Graph?.Nodes[id].Source is { } source) OpenSource(source);
@@ -921,8 +1050,87 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private void BeginNavigation()
     {
         Navigating?.Invoke();
+        reloadNavigationState = null;
         pendingNavigationState = null;
         CancelSource();
+        CancelSymbols();
+    }
+
+    private void CancelSymbols()
+    {
+        symbolRequest?.Cancel();
+        symbolRequest = null;
+        symbolNotice = null;
+    }
+
+    internal async void RefreshFileSymbols(string? changedPath = null)
+    {
+        if (Graph is not { } graph || CaptureNavigationState() is not { } initial || FindFileScene(graph, initial) is not { } file ||
+            file.Source is not { } source || (changedPath is not null && changedPath != source.Path) || DocumentSymbols is null) return;
+        CancelSymbols();
+        using var request = new CancellationTokenSource();
+        symbolRequest = request;
+        symbolNotice = "Loading symbols from the language server…";
+        if (scope == file.Id)
+        {
+            var visible = CaptureScene();
+            ShowStatus(symbolNotice);
+            UpdateLayout();
+            SetZoom(visible.Zoom, visible.X, visible.Y);
+        }
+        try
+        {
+            var result = await QuerySymbolGraphAsync(graph, file, request.Token);
+            if (symbolRequest != request || Graph != graph || CaptureNavigationState() is not { } state) return;
+            pendingNavigationState = null;
+            symbolNotice = result is null ? NoSymbolsNotice : null;
+            if (result is not null) SetGraph(result, file.Id);
+            ApplyNavigationState(state, focus: false);
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        finally
+        {
+            if (symbolRequest == request) symbolRequest = null;
+        }
+    }
+
+    private async Task<WhiteboardGraph?> QuerySymbolGraphAsync(WhiteboardGraph graph, MapNode file, CancellationToken token)
+    {
+        if (file.Source is not { } source || DocumentSymbols is not { } query) return null;
+        (LspDocumentSymbol[] Symbols, string? LiveText)? result;
+        try { result = await query(source.Path, token); }
+        catch (Exception error) when (MainWindow.IsFileError(error) || error is InvalidOperationException or TimeoutException)
+        {
+            Debug.WriteLine(error);
+            return null;
+        }
+        token.ThrowIfCancellationRequested();
+        if (result is not { } symbols) return null;
+
+        // Keep only one document's live symbols in the active graph. The recent-project
+        // cache and navigation history carry no live document text or symbol subtrees.
+        var nodes = graph.Nodes.Values.Where(node => !node.Id.Contains('\0')).ToDictionary(node => node.Id, StringComparer.Ordinal);
+        AddSymbols(file.Id, symbols.Symbols);
+        return graph with { Nodes = nodes };
+
+        void AddSymbols(string parent, IReadOnlyList<LspDocumentSymbol> entries)
+        {
+            var occurrences = new Dictionary<(int Kind, string Name, string Detail), int>();
+            foreach (var item in entries)
+            {
+                if (item.Line == int.MaxValue || item.Character == int.MaxValue) continue;
+                var detail = item.Detail ?? "";
+                var key = (item.Kind, item.Name, detail);
+                var occurrence = occurrences.GetValueOrDefault(key);
+                occurrences[key] = occurrence + 1;
+                // Position and server order can change when unrelated declarations are edited.
+                var id = $"{parent}\0{item.Kind}:{item.Name.Length}:{item.Name}{detail.Length}:{detail}:{occurrence}";
+                var kind = item.Kind is 6 or 9 or 12 ? MapKind.Function : MapKind.Type;
+                nodes.Add(id, new(id, parent, item.Name, kind, detail,
+                    new(source.Path, item.Line + 1, item.Character + 1, symbols.LiveText)));
+                AddSymbols(id, item.Children);
+            }
+        }
     }
 
     private void JumpBack(int keep)
@@ -994,18 +1202,30 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     internal sealed record NavigationState(int ScanRevision, Scene Scene, ImmutableStack<Scene> Trail);
 
     private Scene CaptureScene() => new(scope, selection, scale.ScaleX, translation.X, translation.Y);
-    internal NavigationState? CaptureNavigationState() => pendingNavigationState ??
+    internal NavigationState? CaptureNavigationState() => reloadNavigationState ?? pendingNavigationState ??
         (Graph is null ? null : new(scanRevision, CaptureScene(), trail));
 
-    internal bool CanRestoreNavigationState(NavigationState state) => Graph is not null && scanRevision == state.ScanRevision;
+    internal bool CanRestoreNavigationState(NavigationState state) =>
+        (Graph is not null || suspendedForReload || reloadNavigationState is not null) && scanRevision == state.ScanRevision;
 
     private static Scene FindProjectScene(WhiteboardGraph graph, NavigationState state) =>
         state.Trail.Prepend(state.Scene).FirstOrDefault(scene =>
             graph.Nodes.TryGetValue(scene.Scope, out var node) && node.Kind == MapKind.Project);
 
+    private static MapNode? FindFileScene(WhiteboardGraph graph, NavigationState state) =>
+        state.Trail.Prepend(state.Scene).Select(scene => graph.Nodes.GetValueOrDefault(scene.Scope))
+            .FirstOrDefault(node => node?.Kind == MapKind.File);
+
     internal void RestoreNavigationState(NavigationState state)
     {
+        if (Graph is null && (suspendedForReload || reloadNavigationState is not null))
+        {
+            // History is still usable while waiting, but only the latest destination is replayed.
+            reloadNavigationState = state;
+            return;
+        }
         CancelSource();
+        CancelSymbols();
         pendingNavigationState = null;
         // The active graph only has source for one project. Reuse its cached graph or replay
         // the desired scene when the existing indexer finishes, without retaining graphs in history.
@@ -1022,7 +1242,25 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
                 return;
             }
         }
-        ApplyNavigationState(state, focus: true);
+        RestoreIndexedScene(state, focus: true);
+    }
+
+    private void RestoreIndexedScene(NavigationState state, bool focus)
+    {
+        if (Graph is { } graph && DocumentSymbols is not null && FindFileScene(graph, state) is { Source: not null } file &&
+            file.Id != projectedSymbolFile)
+        {
+            // Show a valid breadcrumb while awaiting the query, without shortening the
+            // history entry. A fresh navigation cancels the pending restore.
+            var fileState = state;
+            while (fileState.Scene.Scope != file.Id)
+                fileState = fileState with { Scene = fileState.Trail.Peek(), Trail = fileState.Trail.Pop() };
+            ApplyNavigationState(fileState, focus);
+            pendingNavigationState = state;
+            RefreshFileSymbols();
+            return;
+        }
+        ApplyNavigationState(state, focus);
     }
 
     private void ApplyNavigationState(NavigationState state, bool focus)
@@ -1253,7 +1491,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private void RedrawMovedBoard()
     {
         if (Graph is null) return;
-        foreach (var (_, _, shapes) in lines)
+        foreach (var (_, _, _, _, shapes) in lines)
             foreach (var shape in shapes) world.Children.Remove(shape);
         lines.Clear();
         DrawEdges();
@@ -1262,12 +1500,13 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 
     private void DrawMovingEdges((string Id, Point Point)? preview = null)
     {
-        foreach (var (from, to, shapes) in lines)
+        foreach (var (from, to, end, reciprocal, shapes) in lines)
         {
             if (from != preview?.Id && to != preview?.Id && !settlingOffsets.ContainsKey(from) && !settlingOffsets.ContainsKey(to)) continue;
+            var source = DisplayedBox(from);
             if (from == to)
             {
-                var offset = Center(from) - loopCenters[from];
+                var offset = Center(source) - loopCenters[from];
                 if (shapes[0].RenderTransform is not TranslateTransform transform)
                 {
                     transform = new TranslateTransform();
@@ -1277,15 +1516,27 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
                 transform.Y = offset.Y;
                 continue;
             }
-            ((Polyline)shapes[0]).Points = [Center(from), Center(to)];
-            foreach (var marker in shapes.Skip(1)) marker.Opacity = 0;
+            var target = DisplayedBox(to);
+            // Keep motion cheap: clip a straight connector without rerouting around other cards.
+            if (!source.IntersectsWith(target))
+            {
+                var points = WhiteboardEdgeRoute.Direct(source, target, reciprocal);
+                if (Vector.Multiply(points[1] - points[0], Center(target) - Center(source)) > 0)
+                {
+                    SetEdgeGeometry(end, shapes, points, source, target, double.PositiveInfinity, moving: true);
+                    continue;
+                }
+            }
+            foreach (var shape in shapes) shape.Visibility = Visibility.Collapsed;
         }
 
-        Point Center(string id)
+        static Point Center(Rect box) => box.TopLeft + new Vector(box.Width / 2, box.Height / 2);
+
+        Rect DisplayedBox(string id)
         {
             var card = cards[id];
             var origin = preview is { } moving && moving.Id == id ? moving.Point : card.Card.RenderTransform.Transform(card.Box.TopLeft);
-            return origin + new Vector(card.Box.Width / 2, card.Box.Height / 2);
+            return new(origin, card.Box.Size);
         }
     }
 

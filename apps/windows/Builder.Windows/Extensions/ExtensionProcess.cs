@@ -17,7 +17,8 @@ internal sealed class ExtensionProcess : IDisposable
     private const int ExtendedLimitInformation = 9;
     private readonly SafeFileHandle job;
     private readonly SafeProcessHandle worker;
-    private readonly AnonymousPipeServerStream stdin, stdout;
+    private readonly PipeStream stdin;
+    private readonly AnonymousPipeServerStream stdout;
     private readonly AnonymousPipeServerStream? stderr;
 
     internal ExtensionProcess(string argument) : this(BuiltInStart(argument)) { }
@@ -33,7 +34,7 @@ internal sealed class ExtensionProcess : IDisposable
         return start;
     }
 
-    internal ExtensionProcess(ProcessStartInfo start)
+    internal ExtensionProcess(ProcessStartInfo start, bool overlappedInput = false)
     {
         if (start.UseShellExecute || !start.RedirectStandardInput || !start.RedirectStandardOutput ||
             !Path.IsPathFullyQualified(start.FileName))
@@ -46,16 +47,20 @@ internal sealed class ExtensionProcess : IDisposable
             var limits = new ExtendedLimits { Basic = new() { LimitFlags = KillOnJobClose } };
             if (!SetInformationJobObject(job, ExtendedLimitInformation, ref limits, (uint)Marshal.SizeOf<ExtendedLimits>()))
                 throw new Win32Exception();
-            stdin = new(PipeDirection.Out, HandleInheritability.Inheritable);
+            NamedPipeClientStream? connectedInput = null;
+            AnonymousPipeServerStream? anonymousInput = null;
+            stdin = overlappedInput ? OpenOverlappedInput(out connectedInput) :
+                anonymousInput = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
+            using var childInput = connectedInput;
             stdout = new(PipeDirection.In, HandleInheritability.Inheritable);
             if (start.RedirectStandardError) stderr = new(PipeDirection.In, HandleInheritability.Inheritable);
 
             using var inheritedError = stderr is null ? DuplicateStandardError() : null;
             SafeHandle childError = inheritedError is not null ? inheritedError : stderr!.ClientSafePipeHandle;
-            worker = StartWorker(start, job, stdin.ClientSafePipeHandle, stdout.ClientSafePipeHandle,
+            worker = StartWorker(start, job, childInput?.SafePipeHandle ?? anonymousInput!.ClientSafePipeHandle, stdout.ClientSafePipeHandle,
                 childError, out var id);
             Id = id;
-            stdin.DisposeLocalCopyOfClientHandle();
+            anonymousInput?.DisposeLocalCopyOfClientHandle();
             stdout.DisposeLocalCopyOfClientHandle();
             stderr?.DisposeLocalCopyOfClientHandle();
         }
@@ -68,6 +73,26 @@ internal sealed class ExtensionProcess : IDisposable
             worker?.Dispose();
             throw;
         }
+    }
+
+    // An overlapped server end submits WriteFile before WriteAsync returns. An anonymous
+    // pipe instead defers the blocking write, which cannot be used for policy-atomic dispatch.
+    private static NamedPipeServerStream OpenOverlappedInput(out NamedPipeClientStream childInput)
+    {
+        var name = $"Builder.Lsp.{Guid.NewGuid():N}";
+        var server = new NamedPipeServerStream(name, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        NamedPipeClientStream? client = null;
+        try
+        {
+            client = new NamedPipeClientStream(".", name, PipeDirection.In, PipeOptions.CurrentUserOnly,
+                System.Security.Principal.TokenImpersonationLevel.Anonymous, HandleInheritability.Inheritable);
+            client.Connect(1000);
+            server.WaitForConnection();
+            childInput = client;
+            return server;
+        }
+        catch { client?.Dispose(); server.Dispose(); throw; }
     }
 
     internal Stream Input => stdout;

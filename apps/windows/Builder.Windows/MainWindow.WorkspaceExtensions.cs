@@ -159,6 +159,7 @@ public partial class MainWindow
             RestoreWorkspaceGo(workspaceHasGo && appliedWorkspaceExtensionFolder is { } sourceFolder && topLevelGo is { } source
                 ? new GoWarmupEvidence(sourceFolder, source.Path, sourceFolder.InventoryRevision) : null);
             RestoreCSharpFolder();
+            RestorePowerShellFolder();
             if (appliedWorkspaceExtensionIdentity is not null) workspaceGoApprovalMonitor.Start();
         }
         foreach (var language in workspaceLanguages)
@@ -282,7 +283,9 @@ public partial class MainWindow
                     if (published || !IsCurrentScan()) return;
                     var preview = !workspaceExtensionMatches.ContainsKey(language) && (initial || !WorkspaceExtensionApproved(language));
                     var warmupGo = initial && language == WorkspaceLanguage.Go;
-                    if (!preview && !warmupGo) return;
+                    var warmupPowerShell = initial && language == WorkspaceLanguage.PowerShell &&
+                        ModeFor(language) == ExtensionMode.AlwaysEnabled;
+                    if (!preview && !warmupGo && !warmupPowerShell) return;
                     if (identity is { } id && MsBuildLocalFile.DirectoryIdentity(root) != id || !IsCurrentScan()) return;
                     if (preview)
                     {
@@ -296,6 +299,7 @@ public partial class MainWindow
                     if (warmupGo && scanningWorkspaceExtensions && IsRegularExtensionFile(path) &&
                         IsLocalExtensionDirectory(FilePath.GetDirectoryName(path)!) && IsCurrentScan())
                         FoundWorkspaceGo(new GoWarmupEvidence(folder, path, revision));
+                    if (warmupPowerShell && IsCurrentScan()) RestorePowerShellFolder(path);
                 });
             }), token);
         }
@@ -318,6 +322,7 @@ public partial class MainWindow
         workspaceGoAbsenceVerified = !workspaceHasGo && status == ExtensionScanStatus.Complete;
         if (initial && goFile is not null && IsCurrentScan()) FoundWorkspaceGo(new GoWarmupEvidence(folder, goFile, revision));
         if (initial && IsCurrentScan()) RestoreCSharpFolder(useInventory: true);
+        if (initial && IsCurrentScan()) RestorePowerShellFolder();
         UpdateWorkspaceGoIdle();
         UpdateCSharpIdle();
         if (changed)
@@ -479,6 +484,7 @@ public partial class MainWindow
 
     private void RenderWorkspaceExtensions()
     {
+        RefreshWhiteboardScope();
         var hasFolder = appliedWorkspaceExtensionRoot is not null && workspaceFolder == appliedWorkspaceExtensionFolder;
         var extensions = hasFolder ? VisibleWorkspaceExtensions() : [];
         var stillDiscovering = scanningWorkspaceExtensions || extensions.Any(entry => workspaceExtensionPreviews.ContainsKey(entry.Language));
@@ -643,7 +649,11 @@ public partial class MainWindow
                 ResetCSharpFolder();
                 if (enabled) RestoreCSharpFolder();
             }
-            if (extension.Language == WorkspaceLanguage.PowerShell) StopPowerShellWorkspace(root);
+            if (extension.Language == WorkspaceLanguage.PowerShell)
+            {
+                StopPowerShellWorkspace(root);
+                if (enabled) RestorePowerShellFolder();
+            }
             RefreshWorkspaceExtensionDocuments(extension, root);
         }
         if (failures.Count > 0) workspaceExtensionWriteError = $"Couldn’t save changes for {string.Join(", ", failures)}.";

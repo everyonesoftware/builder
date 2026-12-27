@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Builder · File Explorer actions</title>
+<style>
+:root{color-scheme:dark;--back:#202020;--chrome:#252525;--editor:#1f1f1f;--line:#3c3c3c;--ink:#f3f3f3;--muted:#bcbcbc;--hover:#fff1;--accent:#60cdff;--danger:#ffb3b0;font:14px 'Segoe UI',sans-serif}*{box-sizing:border-box}body{margin:0;background:#1a1a1a;color:var(--ink)}button,input{font:inherit;color:inherit}button{border:0;background:none;border-radius:4px;cursor:pointer}button:hover,button[aria-expanded=true].tool{background:var(--hover)}button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}svg{width:16px;height:16px;display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.25;stroke-linecap:round;stroke-linejoin:round}[hidden]{display:none!important}.study{display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;padding:12px 18px;color:var(--muted);font-size:13px}.study strong{color:var(--ink);font-weight:600}.study button{margin-left:auto;padding:5px 10px;border:1px solid var(--line);white-space:nowrap}.shell{margin:0 16px 16px;border:1px solid #444;border-radius:8px;overflow:hidden;background:var(--back);min-height:430px;height:calc(100dvh - 76px);display:grid;grid-template-rows:48px minmax(0,1fr) 25px}.caption{display:flex;align-items:center;gap:16px;background:var(--chrome);border-bottom:1px solid var(--line);padding-left:12px}.caption img{width:16px;height:16px}.caption .title{margin:auto;font-size:12px;color:var(--muted)}.system{display:flex;height:100%;margin-left:auto}.system span{display:grid;place-items:center;width:42px;color:#ddd}.body{display:grid;grid-template-columns:clamp(145px,28%,252px) minmax(0,1fr);min-height:0}.explorer{padding:4px 6px 8px 10px;border-right:1px solid var(--line);overflow:auto}.folderbar{height:34px;display:flex;gap:2px;align-items:center;padding:0 2px 0 5px}.root{font-weight:600;flex:1;min-width:0;text-overflow:ellipsis;overflow:hidden;text-align:left;white-space:nowrap;padding:4px 0}.tool{display:grid;place-items:center;width:27px;height:27px;padding:0;flex:none}.tree{min-height:calc(100% - 34px)}.row{height:27px;width:100%;display:flex;align-items:center;gap:7px;text-align:left;padding:0 5px 0 calc(5px + var(--depth,0)*16px);white-space:nowrap}.row .label{overflow:hidden;text-overflow:ellipsis;min-width:0}.row .chev,.row .spacer{width:10px;flex:none}.row[aria-expanded=false] .chev{transform:rotate(-90deg)}.row[aria-current=true]{background:#373737}.row .kind{color:#ddd}.doc{min-width:0;display:flex;flex-direction:column;min-height:0;padding:4px 8px 8px 3px}.tabs{display:flex;overflow:auto;flex:none;border-bottom:1px solid var(--line);gap:2px}.tab{flex:none;display:flex;align-items:center;background:#282828;border-radius:5px 5px 0 0;border:1px solid transparent;border-bottom:0;padding:0 4px 0 10px;height:34px}.tab[aria-current=true]{background:#383838;border-color:#474747}.tab button{height:26px;padding:0 3px}.tab .x{width:25px;margin-left:5px;font-size:17px}.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-left:8px}.crumb{min-height:30px;display:flex;align-items:center;gap:7px;padding:0 10px;color:#d2d2d2;font-size:12px;white-space:nowrap;overflow:auto;border-bottom:1px solid #303030}.crumb b{font-weight:400;color:#888}.editor{flex:1;min-height:0;overflow:auto;background:var(--editor);padding:9px 0}.line{display:flex;min-width:max-content;min-height:22px;font:13px/22px Consolas,monospace;padding-right:16px}.line .num{color:#949494;display:inline-block;width:44px;text-align:right;padding-right:12px;margin-right:9px;user-select:none;border-right:1px solid #303030}.line code{white-space:pre;font:inherit}.kw{color:#82aff3}.str{color:#e3ad92}.type{color:#88d4c2}.empty{display:grid;place-items:center;flex:1;color:var(--muted);padding:20px;text-align:center}.status{border-top:1px solid var(--line);color:var(--muted);display:flex;justify-content:space-between;align-items:center;padding:0 10px;font-size:12px}.status svg{width:14px;height:14px}.popup{position:fixed;z-index:3;width:max-content;max-width:calc(100vw - 12px);min-width:166px;padding:4px;background:#2c2c2c;border:1px solid #515151;border-radius:7px;box-shadow:0 8px 22px #0008}.popup button{display:flex;align-items:center;gap:10px;text-align:left;width:100%;padding:0 10px;min-height:32px}.popup button:focus-visible{background:var(--hover)}.popup hr{border:0;border-top:1px solid #4a4a4a;margin:4px 6px}.danger{color:var(--danger)}dialog{width:min(416px,calc(100% - 24px));max-height:calc(100% - 24px);padding:0;border:1px solid #585858;border-radius:8px;background:#292929;color:var(--ink);box-shadow:0 12px 38px #0009}dialog::backdrop{background:#0007}form{margin:0}.message{padding:20px}h2{font-size:20px;font-weight:600;margin:0 0 9px}p{margin:0;line-height:1.5}#detail,#error{margin-top:8px;overflow-wrap:anywhere;color:var(--muted)}#error{color:var(--danger)}label{display:block;margin:12px 0 5px}input{width:100%;background:#202020;border:1px solid #5a5a5a;border-radius:4px;padding:7px 9px}input:focus{outline:1px solid var(--accent)}.actions{background:#242424;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;padding:12px 20px;border-top:1px solid var(--line)}.actions button{border:1px solid #555;padding:6px 13px;background:#373737}.actions button:hover{background:#464646}.actions .primary{background:var(--accent);color:#111;border-color:transparent}.actions .primary:hover{background:#9ce1ff}.actions .destructive{background:#8c3335;border-color:#b15b5c}.actions .destructive:hover{background:#a23c3f}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}@media(max-width:600px){.shell{margin-inline:5px}.study{padding-inline:8px}.caption .title{display:none}.system span{width:27px}.explorer{padding-left:4px}.tab{height:32px}}
+.caption{position:relative}.caption .title{position:absolute;left:50%;transform:translateX(-50%)}
+</style>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0"><defs>
+<symbol id="i-file" viewBox="0 0 16 16"><path d="M4 1.5h5l3 3v10H4zM9 1.5v3h3"/></symbol>
+<symbol id="i-folder" viewBox="0 0 16 16"><path d="M1.5 4V3h5l1.5 2h6.5v8H1.5z"/></symbol>
+<symbol id="i-new-file" viewBox="0 0 16 16"><path d="M13.5 7V4l-3-3h-6v6m6-6v3h3M6.5 14.5h7V7M1.5 10.5h6m-3-3v6"/></symbol>
+<symbol id="i-new-folder" viewBox="0 0 16 16"><path d="M1.5 7V3h5l1.5 2h6.5v8h-7m-7-2.5h6m-3-3v6"/></symbol>
+<symbol id="i-trash" viewBox="0 0 16 16"><path d="M2.5 4h11m-8-2h5m2 2-.6 10H4.1L3.5 4m3 3v4m3-4v4"/></symbol>
+<symbol id="i-more" viewBox="0 0 16 16"><g fill="currentColor" stroke="none"><circle cx="3" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="13" cy="8" r="1.2"/></g></symbol>
+<symbol id="i-down" viewBox="0 0 16 16"><path d="m3 6 5 5 5-5"/></symbol>
+<symbol id="i-close" viewBox="0 0 16 16"><path d="m4 4 8 8m0-8-8 8"/></symbol>
+<symbol id="i-all" viewBox="0 0 16 16"><path d="M2 12V2h10M5 5h9v9H5zm2.5 2.5 4 4m0-4-4 4"/></symbol>
+<symbol id="i-extension" viewBox="0 0 16 16"><path d="M2 5h4V3a2 2 0 0 1 4 0v2h4v4h-2a2 2 0 0 0 0 4h2v1H2v-4h2a2 2 0 0 0 0-4H2z"/></symbol>
+</defs></svg>
+<header class="study"><strong>File Explorer &amp; tabs</strong><span>Interactive mockup · Right-click a file, folder, or tab. No real files are changed.</span><button id="reset">Reset demo</button></header>
+<section class="shell" aria-label="Builder mock workspace">
+  <div class="caption"><img alt="Builder" src="data:image/x-icon;base64,AAABAAEAEBAAAAEAIAAiAQAAFgAAAIlQTkcNChoKAAAADUlIRFIAAAAQAAAAEAgGAAAAH/P/YQAAAAFzUkdCAK7OHOkAAAAEZ0FNQQAAsY8L/GEFAAAACXBIWXMAAA7DAAAOwwHHb6hkAAAAt0lEQVQ4T2NgoBaQVjd2kNIwWS+lYbqfMAapM4mAa5bUNAuQ0jD9TyqW1DApABsgpWGyHV2SSLwfagDYaeiSxGDsBsib2IMxFg3oGLsB2j6B/xN2LCbGEOwGkGAIbgNA2DAiCmwIujhRBoBsBmkGuQRdjqAB6JrNU5L/e3TUgTGal7AbANKIbLNzTRncADQXYTeABEwlA0BpGoskYaxp2g82QF7enkNK3aQd6hKisKSGyXxxdXMFALcgQq44Cv0MAAAAAElFTkSuQmCC"><span>File</span><span>View</span><span class="title">Builder</span><div class="system" aria-hidden="true"><span>—</span><span>□</span><span>×</span></div></div>
+  <main class="body">
+    <aside class="explorer" aria-label="File Explorer">
+      <div class="folderbar"><button class="root" id="root" data-path="" title="Workspace root: trail-notes">trail-notes</button>
+        <button class="tool" data-create="file" aria-label="Create new file" title="Create new file"><svg aria-hidden="true"><use href="#i-new-file"/></svg></button>
+        <button class="tool" data-create="folder" aria-label="Create new folder" title="Create new folder"><svg aria-hidden="true"><use href="#i-new-folder"/></svg></button>
+        <button class="tool" id="more" aria-label="Explorer actions" title="Explorer actions" aria-haspopup="menu" aria-expanded="false"><svg aria-hidden="true"><use href="#i-more"/></svg></button>
+      </div>
+      <div class="tree" id="tree" aria-label="Folder contents">
+        <button class="row" data-path="docs" data-kind="folder" aria-expanded="false"><svg class="chev" aria-hidden="true"><use href="#i-down"/></svg><svg class="kind" aria-hidden="true"><use href="#i-folder"/></svg><span class="label">docs</span></button>
+        <button class="row" data-path="src" data-kind="folder" aria-expanded="true"><svg class="chev" aria-hidden="true"><use href="#i-down"/></svg><svg class="kind" aria-hidden="true"><use href="#i-folder"/></svg><span class="label">src</span></button>
+        <button class="row" style="--depth:1" data-path="src/Program.cs" data-kind="file" aria-current="true"><span class="spacer"></span><svg class="kind" aria-hidden="true"><use href="#i-file"/></svg><span class="label">Program.cs</span></button>
+        <button class="row" style="--depth:1" data-path="src/TrailLog.cs" data-kind="file"><span class="spacer"></span><svg class="kind" aria-hidden="true"><use href="#i-file"/></svg><span class="label">TrailLog.cs</span></button>
+        <button class="row" data-path="README.md" data-kind="file"><span class="spacer"></span><svg class="kind" aria-hidden="true"><use href="#i-file"/></svg><span class="label">README.md</span></button>
+        <button class="row" data-path="TrailNotes.slnx" data-kind="file"><span class="spacer"></span><svg class="kind" aria-hidden="true"><use href="#i-file"/></svg><span class="label">TrailNotes.slnx</span></button>
+      </div>
+    </aside>
+    <section class="doc" aria-label="Documents">
+      <div class="tabs" id="tabs">
+        <div class="tab" data-tab="src/Program.cs" aria-current="true"><button data-activate="src/Program.cs" aria-haspopup="menu">Program.cs</button><button class="x" data-close="src/Program.cs" aria-label="Close Program.cs">×</button></div>
+        <div class="tab" data-tab="README.md"><button data-activate="README.md" aria-haspopup="menu">README.md<span class="dot" title="Unsaved changes"></span></button><button class="x" data-close="README.md" aria-label="Close README.md">×</button></div>
+        <div class="tab" data-tab="src/TrailLog.cs"><button data-activate="src/TrailLog.cs" aria-haspopup="menu">TrailLog.cs</button><button class="x" data-close="src/TrailLog.cs" aria-label="Close TrailLog.cs">×</button></div>
+      </div>
+      <div class="crumb" id="crumb" aria-label="Document path">src <b>›</b> Program.cs</div>
+      <div class="editor" id="editor" aria-label="Sample source code">
+        <div class="line"><span class="num" aria-hidden="true">1</span><code><span class="kw">using</span> TrailNotes;</code></div>
+        <div class="line"><span class="num" aria-hidden="true">2</span><code></code></div>
+        <div class="line"><span class="num" aria-hidden="true">3</span><code><span class="kw">var</span> log = <span class="kw">new</span> <span class="type">TrailLog</span>();</code></div>
+        <div class="line"><span class="num" aria-hidden="true">4</span><code>log.Add(<span class="str">"Ridge Loop"</span>, 5.4);</code></div>
+        <div class="line"><span class="num" aria-hidden="true">5</span><code>Console.WriteLine(log.Summary());</code></div>
+      </div>
+      <div class="empty" id="empty" hidden>Open a file or choose one from the folder tree.</div>
+    </section>
+  </main>
+  <footer class="status"><span id="location">C:\Projects\trail-notes</span><svg aria-hidden="true"><use href="#i-extension"/></svg></footer>
+</section>
+<div class="popup" role="menu" id="menu" hidden></div>
+<dialog id="dialog" aria-labelledby="heading" aria-describedby="message detail"><form id="form">
+  <div class="message"><h2 id="heading"></h2><p id="message"></p><p id="detail" hidden></p><div id="name-field" hidden><label for="name">Name</label><input id="name" autocomplete="off" aria-describedby="error"><p id="error" role="alert" hidden></p></div></div>
+  <div class="actions"><button type="button" id="cancel">Cancel</button><button type="button" id="discard" hidden>No</button><button type="submit" class="primary" id="commit">Create</button></div>
+</form></dialog>
+<div id="announcement" class="sr" role="status"></div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const tree=$('tree'), tabs=$('tabs'), menu=$('menu'), dialog=$('dialog'), nameInput=$('name'), root=$('root'), more=$('more');
+const icon=(key,cls='')=>`<svg class="${cls}" aria-hidden="true"><use href="#i-${key}"/></svg>`;
+const base=p=>p.split('/').at(-1), parent=p=>p.includes('/')?p.slice(0,p.lastIndexOf('/')):'';
+const sampleSource=$('editor').innerHTML;
+const samples=[...tree.querySelectorAll('[data-path]')].map(row=>[row.dataset.path,row.dataset.kind]);
+samples.push(['docs/field-notes.md','file']);
+const initialTabs=[...tabs.children].map(tab=>tab.dataset.tab);
+const contents={'src/TrailLog.cs':['namespace TrailNotes;','','public sealed class TrailLog','{','    private readonly List<string> _entries = [];','','    public void Add(string route, double miles) =>','        _entries.Add($"{route}: {miles} mi");','','    public string Summary() => string.Join("\\n", _entries);','}'],'README.md':['# Trail Notes','','A small log for day hikes.','','## Next walk','- Ridge Loop'], 'TrailNotes.slnx':['<Solution>','  <Project Path="src/TrailNotes.csproj" />','</Solution>'],'docs/field-notes.md':['# Field notes','','Ridge Loop · 5.4 mi']};
+let entries, sources, expanded, open, active, selection, dirty, draft, origin, menuAnchor;
+function reset(restore=false){closeMenu();entries=new Map(samples);sources=new Map(Object.entries(contents));sources.set('src/Program.cs',sampleSource);expanded=new Set(['src']);open=[...initialTabs];active=open[0];selection=active;dirty=new Set(['README.md']);render();if(restore)$('reset').focus();}
+function announce(text){$('announcement').textContent=text;}
+function rowFor(path){return path===''?root:[...tree.children].find(row=>row.dataset.path===path);}
+function tabFor(path){return [...tabs.children].find(tab=>tab.dataset.tab===path)?.firstElementChild;}
+function render(){
+  const treeItems=[];
+  function branch(dir,depth){
+    const children=[...entries].filter(([path])=>parent(path)===dir).sort(([a,ak],[b,bk])=>ak===bk?base(a).localeCompare(base(b)):ak==='folder'?-1:1);
+    for(const [path,kind] of children){
+      const row=document.createElement('button');row.className='row';row.dataset.path=path;row.dataset.kind=kind;row.style.setProperty('--depth',depth);row.title=path;row.setAttribute('aria-haspopup','menu');
+      if(path===selection)row.setAttribute('aria-current','true');
+      if(kind==='folder')row.setAttribute('aria-expanded',expanded.has(path));
+      row.innerHTML=(kind==='folder'?icon('down','chev'):'<span class="spacer"></span>')+icon(kind,'kind')+'<span class="label"></span>';
+      row.lastElementChild.textContent=base(path);treeItems.push(row);
+      if(expanded.has(path))branch(path,depth+1);
+    }
+  }
+  branch('',0);tree.replaceChildren(...treeItems);
+  root.setAttribute('aria-haspopup','menu');root.toggleAttribute('data-selected',selection==='');
+  for(const button of document.querySelectorAll('[data-create]'))button.title=`Create new ${button.dataset.create} in ${destination(selection)||'trail-notes'}`;
+  tabs.replaceChildren(...open.map(path=>{
+    const tab=document.createElement('div');tab.className='tab';tab.dataset.tab=path;
+    if(path===active)tab.setAttribute('aria-current','true');
+    const label=document.createElement('button');label.dataset.activate=path;label.textContent=base(path);label.title=path;label.setAttribute('aria-haspopup','menu');
+    if(path===active)label.setAttribute('aria-current','true');
+    if(dirty.has(path)){const dot=document.createElement('span');dot.className='dot';dot.title='Unsaved changes';label.append(dot);label.setAttribute('aria-label',`${base(path)}, unsaved changes`);}
+    const x=document.createElement('button');x.className='x';x.dataset.close=path;x.textContent='×';x.setAttribute('aria-label',`Close ${base(path)}`);x.title=`Close ${base(path)}`;tab.append(label,x);return tab;
+  }));
+  $('crumb').hidden=$('editor').hidden=!active;tabs.hidden=!open.length;$('empty').hidden=Boolean(active);
+  if(!active)return;
+  const parts=active.split('/');$('crumb').title=active;$('crumb').replaceChildren(...parts.flatMap((part,i)=>{const node=document.createElement('span');node.textContent=part;if(!i)return[node];const chev=document.createElement('b');chev.textContent='›';chev.setAttribute('aria-hidden','true');return[chev,node];}));
+  const source=sources.get(active);
+  if(source===sampleSource)$('editor').innerHTML=sampleSource;
+  else $('editor').replaceChildren(...(source||['']).map((text,i)=>{const line=document.createElement('div');line.className='line';line.innerHTML='<span class="num" aria-hidden="true"></span><code></code>';line.firstElementChild.textContent=i+1;line.lastElementChild.textContent=text;return line;}));
+}
+function destination(path){return entries.get(path)==='folder'?path:parent(path);}
+function select(path){selection=path;if(entries.get(path)==='folder'){if(expanded.has(path))expanded.delete(path);else expanded.add(path);}else if(path){if(!open.includes(path))open.push(path);active=path;}render();rowFor(path)?.focus();}
+function closeMenu(restore=false){if(menu.hidden)return;menu.hidden=true;more.setAttribute('aria-expanded','false');if(restore)menuAnchor?.focus();}
+function showMenu(event,target,anchor,keyboard=false){
+  const explorer=target.type==='explorer';const path=target.path;const kind=entries.get(path);
+  menu.replaceChildren();menu.setAttribute('aria-label',explorer?'Explorer actions':'Tab actions');menuAnchor=anchor;
+  const item=(id,label,glyph,action,danger=false)=>{const b=document.createElement('button');b.role='menuitem';b.tabIndex=-1;b.dataset.action=id;b.innerHTML=icon(glyph);b.append(label);if(danger)b.className='danger';b.onclick=()=>{closeMenu();action();};menu.append(b);};
+  if(explorer){
+    const dest=destination(path);
+    item('new-file','Create new file','new-file',()=>create('file',dest,anchor));
+    item('new-folder','Create new folder','new-folder',()=>create('folder',dest,anchor));
+    if(kind){const split=document.createElement('hr');split.role='separator';menu.append(split);item('delete',`Delete ${kind}`,'trash',()=>remove(path,kind,anchor),true);}
+  }else{
+    item('close','Close','close',()=>askClose([path],anchor));
+    item('close-all','Close all','all',()=>askClose([...open],anchor));
+  }
+  menu.hidden=false;if(anchor===more)more.setAttribute('aria-expanded','true');
+  const rect=anchor.getBoundingClientRect();
+  const x=keyboard||anchor===more?rect.left:event.clientX;
+  const y=!keyboard&&event.target===tree?event.clientY:rect.bottom+3;
+  menu.style.left=`${Math.max(5,Math.min(x,innerWidth-menu.offsetWidth-5))}px`;menu.style.top=`${Math.max(5,Math.min(y,innerHeight-menu.offsetHeight-5))}px`;
+  menu.firstElementChild.focus({preventScroll:true});
+}
+function invokeMenu(event,keyboard=false){
+  const tab=event.target.closest('[data-tab]');const row=event.target.closest('[data-path]');
+  if(!tab&&!row&&!event.target.closest('.tree'))return;
+  event.preventDefault();
+  if(tab)showMenu(event,{type:'tab',path:tab.dataset.tab},tab.firstElementChild,keyboard);
+  else showMenu(event,{type:'explorer',path:row?.dataset.path||''},row||root,keyboard);
+}
+function configure({mode,title,message,detail='',button,anchor}){
+  origin=anchor;$('heading').textContent=title;$('message').textContent=message;$('detail').textContent=detail;$('detail').hidden=!detail;
+  $('name-field').hidden=mode!=='create';$('error').hidden=true;nameInput.removeAttribute('aria-invalid');nameInput.value='';
+  $('discard').hidden=mode!=='close';$('commit').textContent=button;$('commit').className=mode==='delete'?'destructive':'primary';
+  if(!dialog.open)dialog.showModal();(mode==='create'?nameInput:$('cancel')).focus();
+}
+function create(kind,dir,anchor){draft={mode:'create',kind,dir};configure({mode:'create',title:`Create new ${kind}`,message:`Create in ${dir?'trail-notes / '+dir.replaceAll('/',' / '):'trail-notes'}`,button:'Create',anchor});}
+function remove(path,kind,anchor){
+  const affected=p=>p===path||p.startsWith(path+'/');const count=[...entries.keys()].filter(p=>p!==path&&affected(p)).length;
+  draft={mode:'delete',path,kind,affected};const edits=[...dirty].some(affected);
+  configure({mode:'delete',title:`Delete ${kind}?`,message:`Delete “${base(path)}”${kind==='folder'&&count?' and everything inside it':''}?`,detail:`trail-notes / ${path.replaceAll('/',' / ')}${edits?' · Unsaved changes in affected tabs will be lost.':''}`,button:`Delete ${kind}`,anchor});
+}
+function askClose(paths,anchor){
+  const pending=paths.filter(path=>dirty.has(path));
+  if(!pending.length){finishClose(paths);return;}
+  draft={mode:'close',paths,pending};promptDirty(anchor);
+}
+function promptDirty(anchor){configure({mode:'close',title:'Unsaved Changes',message:`Save changes to ${base(draft.pending[0])}?`,detail:'Choose No to discard these edits.',button:'Yes',anchor});}
+function finishClose(paths){
+  const index=open.indexOf(active);open=open.filter(p=>!paths.includes(p));
+  if(!open.includes(active))active=open[Math.min(Math.max(0,index),open.length-1)]||null;
+  render();(tabFor(active)||root).focus();announce(paths.length===1?`Closed ${base(paths[0])}`:'Closed all tabs');
+}
+function resolveDirty(){
+  dirty.delete(draft.pending.shift());
+  if(draft.pending.length){promptDirty(origin);return;}
+  const paths=draft.paths;endDialog(false);finishClose(paths);
+}
+function endDialog(restore=true){dialog.close();if(restore&&origin?.isConnected)origin.focus();draft=null;origin=null;}
+$('form').addEventListener('submit',event=>{
+  event.preventDefault();if(!draft)return;
+  const {mode,kind,dir,path,affected}=draft;
+  if(mode==='close'){resolveDirty();return;}
+  if(mode==='delete'){
+    const closed=open.filter(affected);for(const p of entries.keys())if(affected(p)){entries.delete(p);sources.delete(p);expanded.delete(p);dirty.delete(p);}
+    if(affected(selection))selection=parent(path);endDialog(false);
+    if(closed.length)finishClose(closed);else render();(rowFor(parent(path))||root).focus();announce(`Deleted ${base(path)} in the demo`);return;
+  }
+  const name=nameInput.value.trim();const key=dir?`${dir}/${name}`:name;
+  const invalid=!name||/[<>:"/\\|?*\x00-\x1f]|\.$/.test(name)||/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name);
+  const duplicate=[...entries.keys()].some(p=>p.toLowerCase()===key.toLowerCase());
+  if(invalid||duplicate){$('error').textContent=invalid?'Enter a valid file or folder name.':'An item with that name already exists here.';$('error').hidden=false;nameInput.setAttribute('aria-invalid','true');nameInput.focus();return;}
+  entries.set(key,kind);selection=key;if(dir)expanded.add(dir);if(kind==='file'){open.push(key);active=key;}
+  endDialog(false);render();(rowFor(key)||root).focus();announce(`Created ${name} in the demo`);
+});
+$('cancel').onclick=()=>{endDialog();renderIfDirtyPromptChanged();};
+function renderIfDirtyPromptChanged(){for(const label of tabs.querySelectorAll('[data-activate]'))if(!dirty.has(label.dataset.activate)&&label.querySelector('.dot')){label.querySelector('.dot').remove();label.removeAttribute('aria-label');}}
+$('discard').onclick=resolveDirty;
+dialog.addEventListener('cancel',event=>{event.preventDefault();$('cancel').click();});
+$('reset').onclick=()=>{reset(true);announce('Demo reset');};
+root.onclick=()=>select('');
+tree.onclick=event=>{const item=event.target.closest('[data-path]');if(item)select(item.dataset.path);};
+tabs.onclick=event=>{const button=event.target.closest('button');if(!button)return;if(button.dataset.close)askClose([button.dataset.close],button);else if(button.dataset.activate){active=button.dataset.activate;selection=active;render();tabFor(active)?.focus();}};
+more.onclick=event=>{if(!menu.hidden&&menuAnchor===more)closeMenu(true);else showMenu(event,{type:'explorer',path:selection},more,true);};
+for(const button of document.querySelectorAll('[data-create]'))button.onclick=()=>{closeMenu();create(button.dataset.create,destination(selection),button);};
+document.addEventListener('contextmenu',event=>{if(!dialog.open)invokeMenu(event);});
+document.addEventListener('pointerdown',event=>{if(!menu.hidden&&!menu.contains(event.target)&&!more.contains(event.target))closeMenu();});
+document.addEventListener('keydown',event=>{
+  if(dialog.open)return;
+  if(event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10')){invokeMenu(event,true);return;}
+  if(menu.hidden)return;
+  if(event.key==='Escape'){event.preventDefault();closeMenu(true);return;}
+  if(event.key==='Tab'){closeMenu(true);return;}
+  if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)){
+    event.preventDefault();const buttons=[...menu.querySelectorAll('button')];const i=buttons.indexOf(document.activeElement);
+    const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(i+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length;buttons[next].focus();
+  }
+});
+window.addEventListener('resize',()=>closeMenu(true));
+reset();
+</script>
+</body>
+</html>

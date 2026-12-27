@@ -102,8 +102,30 @@ internal static partial class DocumentViews
             var toggle = WorkspaceExtensionSwitch(window, "PowerShell");
             if (toggle.IsChecked != false || window.PowerShellServerFor(path) is not null)
                 throw new InvalidOperationException("Neither a legacy syntax-only grant nor standalone consent authorizes the workspace.");
+            CloseTab(window, (TabItem)tabs.SelectedItem);
             ToggleProvider(toggle).Toggle();
             WaitFor(window, () => toggle.IsChecked == true);
+            try { WaitFor(window, () => window.PowerShellServerFor(path)?.ProcessId is not null, timeoutMs: 40_000); }
+            catch (InvalidOperationException error) { throw new InvalidOperationException("Approving a PowerShell folder must launch its server without a source tab.", error); }
+            var warmed = window.PowerShellServerFor(path)!;
+            sessions.Add(warmed);
+            var reopenedWindow = new MainWindow(settings);
+            PowerShellLanguageServer? restored = null;
+            try
+            {
+                _ = reopenedWindow.OpenStartupPath(workspace);
+                WaitFor(reopenedWindow, () => (restored = reopenedWindow.PowerShellServerFor(path))?.ProcessId is not null, timeoutMs: 40_000);
+                if (((TabControl)reopenedWindow.FindName("DocumentTabs")).Items.Count != 0)
+                    throw new InvalidOperationException("Restoring folder approval must not open a source tab.");
+            }
+            finally
+            {
+                reopenedWindow.Close();
+                restored?.Completion.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+            }
+            _ = window.OpenStartupPath(path);
+            WaitFor(window, () => VisibleText(tabs) == source);
+            view = (FileDocumentView)tabs.SelectedContent;
             var viewport = view.Viewport;
             TextElement.SetForeground(viewport, Brushes.Black);
             bool Rule() => Enumerable.Range(45, 225).Any(x => viewport.WarningAt(new Point(x, 2 * 22 + 12))?.Contains(PowerShellLspChecks.RuleText, StringComparison.Ordinal) == true);
@@ -111,6 +133,7 @@ internal static partial class DocumentViews
             if (!SystemParameters.HighContrast && !PaintsColor(viewport))
                 throw new InvalidOperationException("PSES semantic token colors did not paint.");
             var server = window.PowerShellServerFor(path) ?? throw new InvalidOperationException("Expected an approved PSES workspace server.");
+            if (server != warmed) throw new InvalidOperationException("The first document must reuse the PowerShell folder worker.");
             sessions.Add(server);
             viewport.PlaceCaret(source.IndexOf("Get-Trail -Name", StringComparison.Ordinal));
             var definition = (MenuItem)window.FindName("GoToPowerShellDefinitionItem");
@@ -159,7 +182,30 @@ internal static partial class DocumentViews
             WaitFor(window, () => toggle.IsChecked == false && server.Completion.IsCompleted);
             if (window.PowerShellServerFor(alias) is not null || definition.IsEnabled || VisibleText(tabs) != aliasText)
                 throw new InvalidOperationException("Revocation must retire PSES without closing the remaining source tab.");
-            Console.WriteLine("PASS native PowerShell consent migration, standalone decline/allow, folder approval/revocation, unsaved PSScriptAnalyzer, bounded F12 and separate case-sensitive tabs");
+            var nestedRoot = Directory.CreateDirectory(Path.Combine(root, "Nested PowerShell workspace")).FullName;
+            var nested = Directory.CreateDirectory(Path.Combine(nestedRoot, "scripts")).FullName;
+            var nestedScript = Path.Combine(nested, "Trail.ps1");
+            File.WriteAllText(nestedScript, source);
+            var finishScan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var alwaysWindow = new MainWindow(settings) { ConfirmAlwaysEnabledPowerShell = () => true };
+            try
+            {
+                alwaysWindow.AfterFirstWorkspaceExtensionMatch = (match, token) =>
+                {
+                    if (match == nestedScript) finishScan.Task.WaitAsync(token).GetAwaiter().GetResult();
+                };
+                ((ComboBox)alwaysWindow.FindName("PowerShellExtensionMode")).SelectedIndex = 2;
+                _ = alwaysWindow.OpenStartupPath(nestedRoot);
+                try { WaitFor(alwaysWindow, () => alwaysWindow.PowerShellServerFor(nestedScript)?.ProcessId is not null, timeoutMs: 40_000); }
+                catch (InvalidOperationException error) { throw new InvalidOperationException("The first nested PowerShell match must start Always mode before inventory completes.", error); }
+                sessions.Add(alwaysWindow.PowerShellServerFor(nestedScript)!);
+            }
+            finally
+            {
+                finishScan.TrySetResult();
+                alwaysWindow.Close();
+            }
+            Console.WriteLine("PASS native PowerShell folder startup on approval, reopen and first nested match, worker reuse, consent migration, revocation, unsaved diagnostics, F12 and case-sensitive tabs");
         }
         finally
         {

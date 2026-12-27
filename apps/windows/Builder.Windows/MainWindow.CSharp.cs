@@ -120,6 +120,7 @@ public partial class MainWindow
             if (!IsCurrent()) return;
             // Publish one set of annotations for the current buffer, not a tokens-only frame.
             view.ShowCSharp(tokens, diagnostics);
+            ActiveWhiteboard?.RefreshFileSymbols(path);
             view.Viewport.SetHoverProvider(async (offset, token) =>
             {
                 if (!IsCurrent()) return null;

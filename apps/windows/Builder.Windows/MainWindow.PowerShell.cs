@@ -17,6 +17,8 @@ public partial class MainWindow
     private readonly DispatcherTimer powerShellPolicyMonitor = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
     private string powerShellSettings = "";
     private Task<PowerShellTools?>? powerShellDiscovery;
+    private bool powerShellRepairing;
+    private long powerShellToolGeneration;
     private Task<PowerShellTools?> DiscoverPowerShellAsync() => powerShellDiscovery is { IsCompleted: false } running ? running :
         powerShellDiscovery = Task.Run(() =>
         {
@@ -54,12 +56,40 @@ public partial class MainWindow
     }
 
     internal CSharpSetupDialog CreatePowerShellSetupDialog() => new(powerShellSettings,
-        _ => { powerShellFailed.Clear(); RefreshPowerShellDocuments(); },
-        token => InstallPowerShellAsync(token, repair: false), token => InstallPowerShellAsync(token, repair: true),
-        () => { StopPowerShellServers(); ClearPowerShellDocuments(); }, powershell: true);
+        _ => { powerShellFailed.Clear(); RestorePowerShellFolder(); RefreshPowerShellDocuments(); },
+        token => InstallPowerShellAsync(token, repair: false), token => InstallPowerShellAsync(token, repair: true), powershell: true);
 
-    private Task<string> InstallPowerShellAsync(CancellationToken token, bool repair) => Task.Run(async () =>
-        (await PowerShellToolchain.InstallAsync(powerShellSettings, token, repair).ConfigureAwait(false)).Runtime, token);
+    private async Task<string> InstallPowerShellAsync(CancellationToken token, bool repair)
+    {
+        if (repair && powerShellRepairing) throw new IOException("PowerShell repair is already in progress.");
+        try
+        {
+            if (repair)
+            {
+                powerShellRepairing = true;
+                powerShellToolGeneration++;
+                var retiring = powerShellServers.Values.ToArray();
+                StopPowerShellServers();
+                ClearPowerShellDocuments();
+                await Task.WhenAll(retiring.Select(server => server.StopAndDrainAsync(token)));
+                if (powerShellDiscovery is { IsCompleted: false } discovery)
+                {
+                    try { await discovery.WaitAsync(token); }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+                }
+            }
+            return await Task.Run(async () =>
+                (await PowerShellToolchain.InstallAsync(powerShellSettings, token, repair).ConfigureAwait(false)).Runtime, token);
+        }
+        finally
+        {
+            if (repair)
+            {
+                powerShellDiscovery = null;
+                powerShellRepairing = false;
+            }
+        }
+    }
 
     private void ClearPowerShellDocuments()
     {
@@ -144,6 +174,38 @@ public partial class MainWindow
         return server;
     }
 
+    private async void RestorePowerShellFolder(string? firstMatch = null)
+    {
+        if (powerShellRepairing || appliedWorkspaceExtensionFolder is not { } folder || appliedWorkspaceExtensionRoot is not { } root ||
+            appliedWorkspaceExtensionIdentity is not { } id) return;
+        var scope = new PowerShellScope(root, id, null);
+        if (powerShellServers.GetValueOrDefault(scope)?.ProcessId is not null || powerShellFailed.Contains(scope) || !DurablePowerShellAllowed(scope)) return;
+        var mode = ModeFor(WorkspaceLanguage.PowerShell);
+        var generation = powerShellToolGeneration;
+        string? evidence = null;
+        if (mode == ExtensionMode.AlwaysEnabled)
+        {
+            evidence = firstMatch ?? folder.Children.Select(node => node.Entry).FirstOrDefault(entry =>
+                entry is { IsFolder: false } && PowerShellLanguageServer.Supports(entry.Path) && IsRegularExtensionFile(entry.Path))?.Path;
+            if (evidence is null && workspaceExtensionRevision == folder.InventoryRevision)
+                evidence = workspaceExtensionMatches.GetValueOrDefault(WorkspaceLanguage.PowerShell)?.FirstPath;
+            if (evidence is null) return;
+        }
+        PowerShellLanguageServer? server = null;
+        try
+        {
+            var tools = await DiscoverPowerShellAsync();
+            if (tools is null || powerShellRepairing || generation != powerShellToolGeneration || folder != workspaceFolder ||
+                folder != appliedWorkspaceExtensionFolder || mode != ModeFor(WorkspaceLanguage.PowerShell) ||
+                !DurablePowerShellAllowed(scope) || powerShellFailed.Contains(scope)) return;
+            server = GetPowerShellServer(scope, tools);
+            // Warmup can become obsolete independently of any later document request.
+            await server.WarmupAsync(() => DurableExtensionMode(WorkspaceLanguage.PowerShell) == mode && DurablePowerShellAllowed(scope) &&
+                (evidence is null || IsRegularExtensionFile(evidence) && IsLocalExtensionDirectory(Path.GetDirectoryName(evidence)!)));
+        }
+        catch (Exception error) when (GoError(error)) { server?.Stop(); }
+    }
+
     private async Task ObservePowerShellServerAsync(PowerShellScope scope, PowerShellLanguageServer server)
     {
         await server.Completion;
@@ -199,9 +261,7 @@ public partial class MainWindow
         foreach (var (scope, server) in powerShellServers.ToArray())
         {
             if (scope.Standalone is { } standalone ? standalone != path : !IsInExtensionFolder(scope.Root, path)) continue;
-            if (scope.Standalone is not null || !fileTabs.Any(pair => PowerShellLanguageServer.Supports(pair.Key) &&
-                IsInExtensionFolder(scope.Root, pair.Key) && pair.Value.Content is FileDocumentView { AnalysisDocument: { } document } &&
-                document.Text.Length <= PowerShellLanguageServer.MaxSourceLength))
+            if (scope.Standalone is not null)
             {
                 powerShellServers.Remove(scope);
                 server.Stop();
@@ -236,12 +296,14 @@ public partial class MainWindow
 
     private async void ActivatePowerShellForFile(TabItem tab)
     {
-        if (tab is not { Tag: string path, Content: FileDocumentView { AnalysisDocument: not null } view } ||
+        if (powerShellRepairing || tab is not { Tag: string path, Content: FileDocumentView { AnalysisDocument: not null } view } ||
             !WorkspaceAllows(WorkspaceLanguage.PowerShell, path)) return;
+        var generation = powerShellToolGeneration;
         PowerShellTools? installed;
         try { installed = await DiscoverPowerShellAsync(); }
         catch (OperationCanceledException) { return; }
-        if (!fileTabs.TryGetValue(path, out var currentTab) || currentTab != tab || !WorkspaceAllows(WorkspaceLanguage.PowerShell, path)) return;
+        if (powerShellRepairing || generation != powerShellToolGeneration || !fileTabs.TryGetValue(path, out var currentTab) ||
+            currentTab != tab || !WorkspaceAllows(WorkspaceLanguage.PowerShell, path)) return;
         if (installed is null)
         {
             ShowPowerShellSetup(this, new RoutedEventArgs());
@@ -253,7 +315,8 @@ public partial class MainWindow
             bool granted = ConfirmStandalonePowerShell?.Invoke(path) ?? MessageBox.Show(this,
                 $"Enable PowerShell Editor Services for this open file?\n\n{path}\n\n{WorkspacePowerShellTrustHint}",
                 "Enable PowerShell for this file", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
-            if (!granted || !fileTabs.TryGetValue(path, out var current) || current != tab || PowerShellScopeFor(path) != scope || !DurablePowerShellAllowed(scope)) return;
+            if (!granted || powerShellRepairing || generation != powerShellToolGeneration || !fileTabs.TryGetValue(path, out var current) ||
+                current != tab || PowerShellScopeFor(path) != scope || !DurablePowerShellAllowed(scope)) return;
             powerShellStandaloneGrants.Add(scope);
         }
         powerShellFailed.Remove(scope);
@@ -265,7 +328,7 @@ public partial class MainWindow
 
     private async void AnalyzePowerShell(string path, TabItem tab, FileDocumentView view, PowerShellTools? checkedTools)
     {
-        if (!PowerShellLanguageServer.Supports(path) || !WorkspaceAllows(WorkspaceLanguage.PowerShell, path) || view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+        if (powerShellRepairing || !PowerShellLanguageServer.Supports(path) || !WorkspaceAllows(WorkspaceLanguage.PowerShell, path) || view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab)) return;
         if (document.Text.Length > PowerShellLanguageServer.MaxSourceLength)
         {
             ClosePowerShellFile(path);
@@ -284,7 +347,7 @@ public partial class MainWindow
             {
                 var installed = checkedTools ?? await DiscoverPowerShellAsync().WaitAsync(cancellation);
                 cancellation.ThrowIfCancellationRequested();
-                if (PowerShellScopeFor(path) != scope || !WorkspaceAllows(WorkspaceLanguage.PowerShell, path)) return;
+                if (powerShellRepairing || PowerShellScopeFor(path) != scope || !WorkspaceAllows(WorkspaceLanguage.PowerShell, path)) return;
                 if (installed is not null && scope is not null && PowerShellScopeAllowed(scope) && !powerShellFailed.Contains(scope))
                     server = GetPowerShellServer(scope, installed);
                 view.SetPowerShellAction(server is not null ? null : installed is null ? "Set up PowerShell…" :

@@ -18,6 +18,7 @@ internal sealed class CSharpLanguageServer : IDisposable
     private readonly Func<bool> canStart;
     private readonly Func<bool> canUse;
     private readonly Func<IDisposable>? lockDurablePolicy;
+    private readonly Func<Stream, Stream>? wrapOutput;
     private readonly object launchLock;
     private readonly object sync = new();
     private readonly SemaphoreSlim documentOrder = new(1);
@@ -32,7 +33,8 @@ internal sealed class CSharpLanguageServer : IDisposable
     private int wireVersion;
 
     internal CSharpLanguageServer(string executable, string root, MsBuildLocalFile.Identity identity,
-        Func<bool> canStart, object launchLock, Func<bool>? canUse = null, Func<IDisposable>? lockDurablePolicy = null)
+        Func<bool> canStart, object launchLock, Func<bool>? canUse = null, Func<IDisposable>? lockDurablePolicy = null,
+        Func<Stream, Stream>? wrapOutput = null)
     {
         this.executable = RequireLocal(executable);
         this.root = Path.TrimEndingDirectorySeparator(RequireLocal(root));
@@ -43,11 +45,20 @@ internal sealed class CSharpLanguageServer : IDisposable
         this.canUse = canUse ?? canStart;
         this.lockDurablePolicy = lockDurablePolicy;
         this.launchLock = launchLock;
+        this.wrapOutput = wrapOutput;
     }
 
     // Roslyn may initially return partial semantic tokens and refresh them after compilation.
     // Subscribers must post work, never block the stdio read pump.
     internal event Action? SemanticTokensRefreshRequested;
+
+    internal bool? SupportsDocumentSymbols
+    {
+        get
+        {
+            lock (sync) return startup is { IsCompletedSuccessfully: true } initial ? initial.Result.DocumentSymbols : null;
+        }
+    }
 
     internal async Task RunApprovedSessionAsync()
     {
@@ -103,21 +114,14 @@ internal sealed class CSharpLanguageServer : IDisposable
             Volatile.Write(ref projectLoaded, loaded);
             try
             {
-                IDisposable? policy = null;
-                try
+                ValueTask? Dispatch(Func<ValueTask> write) => DispatchApprovedFrame(session, ct, ct, write);
+                var open = extension == ".csproj" ? session.Rpc.TryNotifyAsync("project/open", new { projects = new[] { uri } }, Dispatch) :
+                    session.Rpc.TryNotifyAsync("solution/open", new { solution = uri }, Dispatch);
+                if (!await open.ConfigureAwait(false))
                 {
-                    Task open;
-                    lock (launchLock)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        policy = lockDurablePolicy?.Invoke();
-                        if (!canUse()) throw new IOException("C# folder approval was revoked before project loading.");
-                        open = extension == ".csproj" ? session.Rpc.NotifyAsync("project/open", new { projects = new[] { uri } }) :
-                            session.Rpc.NotifyAsync("solution/open", new { solution = uri });
-                    }
-                    await open.ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+                    throw new IOException("C# folder approval was revoked before project loading.");
                 }
-                finally { policy?.Dispose(); }
                 await WaitForAsync(session.Rpc, loaded.Task, ct).ConfigureAwait(false);
             }
             catch
@@ -152,6 +156,183 @@ internal sealed class CSharpLanguageServer : IDisposable
 
     internal Task<CSharpLanguageLocation[]> ReferencesAsync(string path, string source, int offset, CancellationToken cancellation) =>
         DocumentRequestAsync(path, source, null, offset, "textDocument/references", (result, _, _, ct) => Locations(result, ct), [], cancellation);
+
+    internal async Task<JsonElement> WhiteboardDocumentSymbolsAsync(string path, string? source, int? version, CancellationToken cancellation) =>
+        (await WhiteboardDocumentSnapshotAsync(path, source, version, cancellation).ConfigureAwait(false)).Response;
+
+    // With source, only query a matching accepted editor snapshot. Otherwise, bind the reply to
+    // text read from the pinned disk file. Undefined means there is no usable reply or snapshot.
+    internal async Task<(JsonElement Response, string? Text)> WhiteboardDocumentSnapshotAsync(
+        string path, string? source, int? version, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (LocalDocument(path) is not { } file || source is { Length: > MaxSourceLength } || source is null && version.HasValue)
+            return default;
+        using var budget = Budget(cancellation, 20);
+        var ct = budget.Token;
+        try
+        {
+            Session session;
+            Snapshot snapshot;
+            Task<JsonElement> reply;
+            await documentOrder.WaitAsync(ct).ConfigureAwait(false);
+            var releaseOrder = true;
+            try
+            {
+                if (await StartedSessionAsync(ct).ConfigureAwait(false) is not { DocumentSymbols: true } started || !canUse()) return default;
+                session = started;
+                Snapshot? previous;
+                lock (sync)
+                {
+                    documents.TryGetValue(file, out previous);
+                    // Don't let a disk request accidentally resolve a differently cased live URI in Roslyn.
+                    if (source is null && (previous is not null || documents.Keys.Any(path => path.Equals(file, StringComparison.OrdinalIgnoreCase))))
+                        return default;
+                }
+                if (source is null)
+                {
+                    // Keep disk pins and serialize the temporary snapshot against an editor didOpen
+                    // until its reply and cleanup, even if this caller stops waiting.
+                    var diskReply = Task.Run(async () =>
+                    {
+                        try { return await DiskSymbolsAsync(session, file, ct).ConfigureAwait(false); }
+                        finally { documentOrder.Release(); }
+                    });
+                    releaseOrder = false;
+                    try
+                    {
+                        var diskResult = await diskReply.WaitAsync(ct).ConfigureAwait(false);
+                        ct.ThrowIfCancellationRequested();
+                        return diskResult;
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        _ = diskReply.ContinueWith(static task => { _ = task.Exception; }, CancellationToken.None,
+                            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                        throw;
+                    }
+                }
+                if (previous is null || previous.Source != source || version is { } expected && previous.Version != expected) return default;
+                snapshot = previous;
+                if (await BeginSymbolRequestAsync(session, snapshot.Uri, ct, ct).ConfigureAwait(false) is not { } sent) return default;
+                reply = sent;
+            }
+            finally { if (releaseOrder) documentOrder.Release(); }
+
+            var result = await reply.ConfigureAwait(false);
+            await documentOrder.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!canUse()) return default;
+                lock (sync) return result.ValueKind != JsonValueKind.Undefined && IsCurrent(session, snapshot) &&
+                    documents[file].Version == snapshot.Version ? (result, snapshot.Source) : default;
+            }
+            finally { documentOrder.Release(); }
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested && !cancellation.IsCancellationRequested) { return default; }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        {
+            throw new TimeoutException("The C# language server did not respond in time.");
+        }
+    }
+
+    private async Task<(JsonElement Response, string? Text)> DiskSymbolsAsync(Session session, string file, CancellationToken cancellation)
+    {
+        var parent = Path.GetDirectoryName(file)!;
+        if (MsBuildLocalFile.DirectoryIdentity(parent) is not { } parentIdentity) return default;
+        IDisposable pins;
+        try { pins = MsBuildLocalFile.PinDirectoryPath(parent, parentIdentity); }
+        catch (IOException) { return default; }
+        using (pins)
+        using (var safeFile = MsBuildLocalFile.TryOpen(file, out _, ignoreCase: false, pin: true))
+        {
+            if (safeFile is null || safeFile.Length > 4L * MaxSourceLength + 4) return default;
+            string text;
+            try
+            {
+                text = Builder.Core.TextDocument.Read(safeFile, cancellation).Text;
+                if (text.Length > MaxSourceLength) return default;
+            }
+            catch (InvalidDataException) { return default; }
+
+            // A project can cache an older SourceText for a closed file even while this handle is pinned.
+            // Give Roslyn the verified text as a temporary overlay, with documentOrder held until it closes.
+            using var responseBudget = Budget(CancellationToken.None, 20);
+            var ct = responseBudget.Token;
+            var uri = new Uri(file).AbsoluteUri;
+            var opened = false;
+            JsonElement result = default;
+            try
+            {
+                opened = await session.Rpc.TryNotifyAsync("textDocument/didOpen", new
+                {
+                    textDocument = new { uri, languageId = "csharp", version = checked(++wireVersion), text },
+                }, write => DispatchApprovedFrame(session, ct, cancellation, write)).ConfigureAwait(false);
+                cancellation.ThrowIfCancellationRequested();
+                if (opened && await BeginSymbolRequestAsync(session, uri, ct, cancellation).ConfigureAwait(false) is { } reply)
+                    result = await reply.ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is IOException || error is OperationCanceledException && ct.IsCancellationRequested)
+            {
+                // Don't unpin a path or reuse a server whose temporary state may be unresolved.
+                await StopAndDrainAsync().ConfigureAwait(false);
+                throw;
+            }
+            finally
+            {
+                if (opened)
+                {
+                    try
+                    {
+                        if (session.Rpc.IsStopped) await session.Rpc.Completion.ConfigureAwait(false);
+                        else if (!await session.Rpc.TryNotifyAsync("textDocument/didClose", new { textDocument = new { uri } },
+                            write => DispatchApprovedFrame(session, ct, ct, write)).ConfigureAwait(false))
+                            await StopAndDrainAsync().ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        await StopAndDrainAsync().ConfigureAwait(false);
+                        throw;
+                    }
+                }
+            }
+            cancellation.ThrowIfCancellationRequested();
+            return result.ValueKind != JsonValueKind.Undefined && !session.Rpc.IsStopped && canUse() ? (result, text) : default;
+
+            async Task StopAndDrainAsync()
+            {
+                session.Rpc.Stop();
+                await session.Rpc.Completion.ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task<Task<JsonElement>?> BeginSymbolRequestAsync(Session session, string uri, CancellationToken responseCancellation,
+        CancellationToken callerCancellation)
+    {
+        var reply = await session.Rpc.TryBeginRequestAsync("textDocument/documentSymbol", new { textDocument = new { uri } },
+            responseCancellation, write => DispatchApprovedFrame(session, responseCancellation, callerCancellation, write)).ConfigureAwait(false);
+        // A caller cancellation after submission must not release the disk pins before its reply.
+        if (reply is null) callerCancellation.ThrowIfCancellationRequested();
+        return reply;
+    }
+
+    private ValueTask? DispatchApprovedFrame(Session session, CancellationToken responseCancellation, CancellationToken callerCancellation,
+        Func<ValueTask> write)
+    {
+        lock (launchLock)
+        {
+            if (callerCancellation.IsCancellationRequested || responseCancellation.IsCancellationRequested || session.Rpc.IsStopped)
+                return null;
+            IDisposable? policy;
+            try { policy = lockDurablePolicy?.Invoke(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+            using (policy)
+                return canUse() && !callerCancellation.IsCancellationRequested && !responseCancellation.IsCancellationRequested && !session.Rpc.IsStopped
+                    ? write() : null;
+        }
+    }
 
     private async Task<T> DocumentRequestAsync<T>(string path, string source, int? version, int? offset, string method,
         Func<JsonElement, Snapshot, Session, CancellationToken, T> convert, T empty, CancellationToken cancellation)
@@ -287,7 +468,7 @@ internal sealed class CSharpLanguageServer : IDisposable
             using var policy = lockDurablePolicy?.Invoke();
             if (!canStart()) throw new IOException("C# folder approval was revoked before startup.");
             rootPins = MsBuildLocalFile.PinDirectoryPath(root, identity);
-            try { rpc = transport = new(start, Notification, ClientRequest); }
+            try { rpc = transport = new(start, Notification, ClientRequest, guardedDispatch: true, wrapOutput); }
             catch { rootPins.Dispose(); rootPins = null; throw; }
         }
         using var budget = Budget(CancellationToken.None, 20);
@@ -306,6 +487,7 @@ internal sealed class CSharpLanguageServer : IDisposable
                     {
                         hover = new { contentFormat = new[] { "plaintext" } },
                         diagnostic = new { dynamicRegistration = false },
+                        documentSymbol = new { hierarchicalDocumentSymbolSupport = true, dynamicRegistration = false },
                         semanticTokens = new
                         {
                             requests = new { full = true }, tokenTypes = TokenTypes, tokenModifiers = TokenModifiers,
@@ -326,7 +508,9 @@ internal sealed class CSharpLanguageServer : IDisposable
             // Require the pinned server's safety-related configuration query before sending any documents/projects.
             // Roslyn handles initialized as a mutating queue barrier and applies its response before later messages.
             await WaitForAsync(rpc, configurationRequested.Task, budget.Token).ConfigureAwait(false);
-            return new(rpc, tokenTypes);
+            var documentSymbols = TryProperty(capabilities, "documentSymbolProvider", out var symbolProvider) &&
+                symbolProvider.ValueKind is JsonValueKind.True or JsonValueKind.Object;
+            return new(rpc, tokenTypes, documentSymbols);
         }
         catch
         {
@@ -489,6 +673,6 @@ internal sealed class CSharpLanguageServer : IDisposable
         }
     }
 
-    private sealed record Session(WindowsLspTransport Rpc, string[] Legend);
+    private sealed record Session(WindowsLspTransport Rpc, string[] Legend, bool DocumentSymbols);
     private sealed record Snapshot(string Path, string Uri, string Source, int Version, int WireVersion, LfLspPositions Positions);
 }

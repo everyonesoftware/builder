@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project Whiteboard — Builder</title>
+<style>
+:root{color-scheme:dark;--chrome:#222326;--pane:#27282b;--canvas:#191b1e;--line:#3a3c40;--text:#eeeff0;--muted:#b2b6bd;--accent:#89d9ca;--external:#bac8de;--mono:Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;color:var(--text);background:var(--chrome);font:14px 'Segoe UI',sans-serif;height:100vh;height:100dvh;display:grid;grid-template-rows:42px 39px minmax(0,1fr) 30px}button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;border-radius:4px}button:hover{background:#ffffff13}button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:3px}button:disabled{opacity:.38;cursor:default}svg{display:block}.top,.tabs,.status{display:flex;align-items:center;gap:15px;padding:0 14px;border-bottom:1px solid var(--line)}.top strong{font-weight:600}.brand{display:flex;align-items:center;gap:9px}.brand svg{color:var(--accent)}.top .menu{color:var(--muted)}.study{margin-left:auto;color:var(--muted);font-size:12px}.tabs{background:#1d1e21;padding-left:12px}.tab{height:100%;display:flex;align-items:center;gap:9px;padding:0 14px;border:1px solid var(--line);border-bottom:0;background:var(--pane);box-shadow:inset 0 2px var(--accent);border-radius:5px 5px 0 0;font-size:13px}.tab svg{color:var(--accent)}
+main{display:grid;grid-template-columns:178px minmax(0,1fr) 265px;min-height:0}.side,.inspector{background:var(--pane);min-width:0;overflow:auto}.side{border-right:1px solid var(--line);padding:17px 10px}.inspector{border-left:1px solid var(--line);padding:17px 16px}.cap{font-size:11px;letter-spacing:.105em;text-transform:uppercase;font-weight:600;color:var(--muted)}.side .cap{margin:0 8px 15px}.side button{display:block;width:100%;text-align:left;padding:7px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.side button[aria-current]{background:#89d9ca17;color:var(--accent)}.tree-icon{display:inline-block;width:18px;font:12px var(--mono);color:var(--muted)}.side .section{margin-top:24px}.side .sub{padding-left:20px}.center{min-width:0;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);background:var(--canvas)}.toolbar{min-height:46px;background:var(--pane);display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 10px;border-bottom:1px solid var(--line);flex-wrap:wrap}.crumbs,.zoom{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.crumbs button,.zoom button{padding:5px 8px}.crumbs button:last-child{color:var(--accent)}.crumbs i{font-style:normal;color:var(--muted)}.zoom{font:12px var(--mono);white-space:nowrap}.zoom output{display:inline-block;min-width:43px;text-align:center;color:var(--muted)}
+#board{position:relative;overflow:hidden;touch-action:none;cursor:grab;min-width:0;background-image:radial-gradient(#3d4248 1px,transparent 1px);background-size:22px 22px}#board.drag{cursor:grabbing}#world{position:absolute;inset:0 auto auto 0;width:960px;height:575px;transform-origin:0 0}.edge-layer{position:absolute;inset:0;overflow:visible;pointer-events:none}.edge{color:#a1aab6;transition:opacity .15s}.edge path{stroke:currentColor;fill:none;stroke-width:1.6}.edge text{fill:#ccd3db;font:12px 'Segoe UI',sans-serif;paint-order:stroke;stroke:#191b1e;stroke-width:7px;stroke-linejoin:round;text-anchor:middle}.edge.hot{color:var(--accent)}.edge.hot text{fill:var(--accent)}.edge.dim{opacity:.24}.edge.external path{stroke-dasharray:5 4}.frame{position:absolute;pointer-events:none;border:1px dashed #596067;border-radius:10px;background:#9daec505}.frame span{position:absolute;top:-10px;left:14px;background:var(--canvas);padding:0 7px;color:#c4cad1;font:11px var(--mono);letter-spacing:.09em}.node{position:absolute;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:6px;width:var(--w,228px);height:var(--h,98px);padding:11px 14px;text-align:left;cursor:pointer;background:#262c30;border:1px solid #5a686b;border-radius:7px;box-shadow:0 3px 8px #0003;transition:opacity .15s,border-color .15s,background .15s;overflow:hidden}.node:hover{background:#323b3e;border-color:var(--accent)}.node .kind{font:10px var(--mono);letter-spacing:.09em;color:var(--accent);text-transform:uppercase}.node b{font-size:17px;font-weight:600;line-height:1.08;max-width:100%;overflow-wrap:anywhere}.node small{font-size:12px;color:var(--muted);line-height:1.15}.node.external{border-style:dashed;border-color:#8390a6;background:#252b35}.node.external:hover{background:#303949}.node.external .kind{color:var(--external)}.node.compact b{font:600 13px var(--mono)}.node.selected{border-color:var(--accent);box-shadow:0 0 0 2px #89d9ca55}.node.dim{opacity:.55}.node.dim:hover{opacity:1}.node .enter{position:absolute;right:9px;top:8px;color:var(--muted);font-size:13px}.board-label,.legend{position:absolute;pointer-events:none;background:#191b1eee;border:1px solid var(--line);border-radius:5px;color:#c9cdd2}.board-label{top:12px;left:12px;padding:6px 9px;font:11px var(--mono);letter-spacing:.07em}.legend{bottom:12px;left:12px;display:flex;gap:12px;flex-wrap:wrap;padding:6px 9px;font-size:11px;right:auto;max-width:calc(100% - 24px)}.sample{display:inline-block;width:12px;height:9px;border:1px solid var(--accent);border-radius:2px;margin-right:5px}.sample.ext{border-style:dashed;border-color:var(--external)}
+.inspector h2{margin:13px 0 6px;font-size:19px;line-height:1.15;overflow-wrap:anywhere}.inspector p{color:var(--muted);line-height:1.45;margin:9px 0 14px}.pill{display:inline-block;border:1px solid #677c79;border-radius:4px;color:var(--accent);font:10px var(--mono);letter-spacing:.04em;padding:3px 5px;text-transform:uppercase}.pill.ext{border-style:dashed;color:var(--external);border-color:#7c889a}.inspector .action{width:100%;border:1px solid #5f827c;background:#89d9ca16;color:var(--accent);padding:7px 9px;text-align:left;margin-bottom:8px}.inspector section{border-top:1px solid var(--line);margin-top:14px;padding-top:12px}.inspector section .cap{margin-bottom:7px}.relation{display:block;text-align:left;width:100%;padding:6px 5px}.relation strong,.relation small{display:block;overflow-wrap:anywhere}.relation small{color:var(--muted);font-size:11px}.file{font:11px var(--mono);color:var(--muted);overflow-wrap:anywhere}.status{border:0;border-top:1px solid var(--line);justify-content:space-between;color:var(--muted);font-size:11px;white-space:nowrap}.status span{overflow:hidden;text-overflow:ellipsis}.status strong{color:var(--accent);font-weight:500}
+@media(max-width:1050px){main{grid-template-columns:minmax(0,1fr) 225px}.side{display:none}}@media(max-width:680px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) clamp(105px,25dvh,172px)}.inspector{border-left:0;border-top:1px solid var(--line);padding:10px 12px}.inspector h2{margin:5px 0}.status .keys{display:none}}@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<noscript><style>#world{left:50%;top:50%;transform:translate(-50%,-50%) scale(.78);transform-origin:center}@media(max-width:880px){#world{transform:translate(-50%,-50%) scale(.55)}}@media(max-width:540px){#world{transform:translate(-50%,-50%) scale(.37)}}</style></noscript>
+</head>
+<body>
+<header class="top"><div class="brand"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 8l6-6 6 6-6 6zM5 8l3-3 3 3-3 3z"/></svg><strong>Builder</strong></div><span class="menu">File</span><span class="menu">View</span><span class="study">Interactive mockup · sampled graph</span></header>
+<div class="tabs"><div class="tab"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M4 4h8v4H4zM8 8v3M3 11h10M3 11v3M13 11v3"/></svg>Project Whiteboard</div></div>
+<main>
+<aside class="side" aria-label="Map outline"><div class="cap">Workspace</div><button data-route="root" aria-current="location"><span class="tree-icon">◇</span>Builder</button><button class="sub" data-route="editor"><span class="tree-icon">▣</span>Builder.exe</button><button class="sub" data-route="worker"><span class="tree-icon">▣</span>Analysis worker</button><div class="cap section">Dependencies</div><button data-route="roslyn"><span class="tree-icon">╌</span>Roslyn server</button><button data-route="markdig"><span class="tree-icon">╌</span>Markdig</button><button data-route="platform"><span class="tree-icon">╌</span>Windows platform</button><div class="cap section">Explore</div><button data-route="csharp" title="Explore the Go to Definition call path"><span class="tree-icon">↳</span>Go to Definition</button></aside>
+<section class="center" aria-label="Architecture whiteboard">
+<div class="toolbar"><nav class="crumbs" id="crumbs" aria-label="Map path"><button data-route="root">Builder</button></nav><div class="zoom" aria-label="Zoom controls"><button id="out" title="Zoom out" aria-label="Zoom out">−</button><output id="zoom-value" aria-label="Zoom">Fit</output><button id="in" title="Zoom in" aria-label="Zoom in">+</button><button id="fit" title="Fit current view (0)">Fit</button><button id="up" title="Go up one level (Escape)" disabled>Up</button></div></div>
+<div id="board" tabindex="0" aria-label="Project map. Drag the background to pan. Use the wheel to zoom, or Tab to select a box and Enter to open it.">
+<div id="world">
+<div class="frame" style="left:66px;top:71px;width:346px;height:420px"><span>BUILDER · WINDOWS RELEASE</span></div>
+<svg class="edge-layer" width="960" height="575" aria-hidden="true"><defs><marker id="static-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path fill="#a1aab6" d="M0 0l10 5-10 5z"/></marker></defs><g class="edge external"><path d="M352 167H607" marker-end="url(#static-arrow)"/><text x="480" y="158">LSP · stdio</text></g><g class="edge"><path d="M238 216V344" marker-end="url(#static-arrow)"/><text x="289" y="278">launches</text></g><g class="edge external"><path d="M352 198H485V368H607" marker-end="url(#static-arrow)"/><text x="540" y="359">uses APIs</text></g></svg>
+<button class="node" style="left:124px;top:118px" data-node="editor"><span class="kind">Process</span><b>Builder.exe</b><small>Windows desktop editor</small><span class="enter" aria-hidden="true">↗</span></button>
+<button class="node" style="left:124px;top:344px" data-node="worker"><span class="kind">Process · on demand</span><b>Analysis worker</b><small>Headless Builder.exe process</small><span class="enter" aria-hidden="true">↗</span></button>
+<button class="node external" style="left:607px;top:118px" data-node="roslyn"><span class="kind">External process</span><b>Roslyn server</b><small>C# project analysis</small><span class="enter" aria-hidden="true">↗</span></button>
+<button class="node external" style="left:607px;top:319px" data-node="platform"><span class="kind">Platform · read-only</span><b>Windows / .NET</b><small>WPF and Windows APIs</small><span class="enter" aria-hidden="true">↗</span></button>
+</div>
+<div class="board-label" id="level">01 / WHAT RUNS</div><div class="legend"><span><i class="sample"></i>Workspace</span><span><i class="sample ext"></i>Read-only dependency</span></div>
+</div>
+</section>
+<aside class="inspector" id="inspector" aria-label="Selection inspector"><div class="cap">Inspector</div><h2>Builder workspace</h2><p>Start with what ships and runs. Select a box to see its relationships, or double-click to look inside.</p><section><div class="cap">Try this path</div><p>Builder.exe → C# project tools → Go to Definition</p></section></aside>
+</main>
+<footer class="status"><span id="status" aria-live="polite"><strong>Project Whiteboard</strong> · What runs</span><span class="keys">Drag to pan · Scroll over a box to zoom in · Enter to open · Esc to go up</span><span>Sample from 18ff824</span></footer>
+<script>
+'use strict';
+const nodes = {
+  editor:['Builder.exe','Process','Windows desktop editor','The shipped WPF editor. It hosts the document UI and the local clients that communicate with language servers.','apps/windows/Builder.Windows/Builder.Windows.csproj','editor'],
+  worker:['Analysis worker','Process · on demand','Headless Builder.exe process','Builder can launch a separate headless copy of its executable for built-in analysis. This sample shows the JSON worker.','','worker'],
+  roslyn:['Roslyn server','External process','C# project analysis','A separately installed language server that Builder uses for project-aware C# analysis. This sample exposes the protocol boundary, not the server’s internals.','','roslyn',true],
+  platform:['Windows / .NET','Platform · read-only','WPF and Windows APIs','Platform dependencies are browsable, but not editable. The map samples only APIs used by Builder.','','platform',true],
+  shell:['Editor shell','Component','WPF window and document tabs','MainWindow hosts the editor and connects commands to the language tools.','apps/windows/Builder.Windows/MainWindow.xaml','shell'],
+  core:['Builder.Core','Project','Portable document model','The Windows app references Builder.Core. This sample shows the TextDocument type.','src/Builder.Core/Builder.Core.csproj','core'],
+  csharp:['C# project tools','Component','Definition, references, diagnostics','The C# integration publishes the current buffer and queries the Roslyn server.','apps/windows/Builder.Windows/MainWindow.CSharpProject.cs','csharp'],
+  markdown:['Markdown analysis','Component','Parse and preview','Builder uses Markdig to parse Markdown source.','apps/windows/Builder.Windows/Extensions/Markdown/MarkdownAnalysis.cs','markdown'],
+  markdig:['Markdig','NuGet · read-only','Markdown parser · 1.6.0','The pinned Markdig dependency. The sample shows the API used from Builder, not the entire library.','','markdig',true],
+  mainWindow:['MainWindow','Type','Builder.Windows','WPF window that owns the editor commands and document tabs.','apps/windows/Builder.Windows/MainWindow.xaml:1'],
+  document:['TextDocument','Type','Builder.Core','The portable source text model.','src/Builder.Core/TextDocument.cs:5'],
+  query:['QueryRoslynAsync','Method','MainWindow','Publishes the current buffer before issuing a definition or other project query.','apps/windows/Builder.Windows/MainWindow.CSharpProject.cs:218'],
+  analyze:['AnalyzeAsync','Method','CSharpLanguageServer','Synchronizes the open buffer with Roslyn before the query.','apps/windows/Builder.Windows/Extensions/CSharp/CSharpLanguageServer.cs'],
+  definition:['DefinitionAsync','Method','CSharpLanguageServer','Queries the source location for the symbol at the caret.','apps/windows/Builder.Windows/Extensions/CSharp/CSharpLanguageServer.cs:148'],
+  request:['DocumentRequestAsync','Method','CSharpLanguageServer','Validates the current snapshot and dispatches the request through the LSP connection.','apps/windows/Builder.Windows/Extensions/CSharp/CSharpLanguageServer.cs:154'],
+  rpc:['BeginRequestAsync','Method','LspConnection','Sends the JSON-RPC request to the language server over stdio.','apps/windows/Builder.Windows/Extensions/LspConnection.cs'],
+  endpoint:['textDocument/definition','LSP method · read-only','Roslyn protocol surface','The wire method requested by the Builder client. The server’s implementation is not indexed in this study.','','',true],
+  overlay:['textDocument/didOpen','LSP notification · read-only','Roslyn protocol surface','Publishes an opened C# document to the language server.','','',true],
+  json:['JSON analysis','Component','Built-in language worker','The shipped executable can run the built-in JSON analysis worker in a separate process.','','json'],
+  diagnostics:['JSON diagnostics','Capability','Built-in language worker','Reports JSON parse errors back to the editor. This branch stops at the capability in this study.',''],
+  parse:['Markdown.Parse','Method · read-only','Markdig.Markdown','The library API Builder calls with source text and its configured pipeline.','','',true],
+  markdownClass:['MarkdownAnalysis','Type','Builder.Windows','Builder’s Markdown analysis calls Markdig’s parser.','apps/windows/Builder.Windows/Extensions/Markdown/MarkdownAnalysis.cs:25'],
+  wpf:['WPF','Framework · read-only','Windows Desktop','The target UI framework for Builder.','','wpf',true],
+  window:['Window','Type · read-only','System.Windows','MainWindow derives from the WPF Window type.','','',true],
+  conpty:['ConPTY','Windows API · read-only','Windows pseudoconsole','Builder uses ConPTY to host the integrated terminal.','','conpty',true],
+  pseudo:['CreatePseudoConsole','Function · read-only','Windows ConPTY','Builder calls this Win32 API to create the pseudoconsole.','apps/windows/Builder.Windows/ConPtyTerminal.cs:70','',true]
+};
+// Positions are in map units, not pixels. Relationships are representative, not an index or a live trace.
+const views = {
+ root:{parent:null,title:'Builder',level:1,frame:[66,71,346,420,'BUILDER · WINDOWS RELEASE'],n:[['editor',124,118],['worker',124,344],['roslyn',607,118],['platform',607,319]],e:[['editor','roslyn','LSP · stdio','right'],['editor','worker','launches','down'],['editor','platform','uses APIs','elbow',198,368]]},
+ editor:{parent:'root',title:'Builder.exe',level:2,frame:[39,67,586,449,'BUILDER.EXE · WORKSPACE COMPONENTS'],n:[['shell',79,112],['core',360,112],['csharp',79,299],['markdown',360,390],['roslyn',690,299],['markdig',690,438],['platform',690,112]],e:[['shell','core','uses','right'],['shell','csharp','routes commands','down'],['shell','markdown','hosts preview','bend',191,474],['csharp','roslyn','LSP · stdio','right'],['markdown','markdig','parses with','right'],['shell','platform','WPF host','over']]},
+ worker:{parent:'root',title:'Analysis worker',level:2,n:[['json',342,215,276,110]],e:[]},
+ json:{parent:'worker',title:'JSON analysis',level:3,n:[['diagnostics',342,215,276,110]],e:[]},
+ shell:{parent:'editor',title:'Editor shell',level:3,n:[['mainWindow',128,217],['window',594,217]],e:[['mainWindow','window','inherits','right']]},
+ core:{parent:'editor',title:'Builder.Core',level:3,n:[['document',342,215,276,110]],e:[]},
+ csharp:{parent:'editor',title:'C# project tools',level:3,frame:[43,69,880,295,'BUILDER · C# DEFINITION REQUEST'],n:[['query',64,107,217,87],['definition',350,107,217,87],['request',665,107,230,87],['analyze',64,246,217,87],['rpc',665,246,230,87],['endpoint',650,444,260,85]],e:[['query','definition','calls','right'],['query','analyze','calls first','down'],['definition','request','calls','right'],['request','rpc','calls','down'],['rpc','endpoint','requests over stdio','down']]},
+ markdown:{parent:'editor',title:'Markdown analysis',level:3,n:[['markdownClass',100,215,260,100],['parse',600,215,260,100]],e:[['markdownClass','parse','calls','right']]},
+ roslyn:{parent:'root',title:'Roslyn server',level:3,frame:[113,145,734,236,'READ-ONLY · PROTOCOL SURFACE'],n:[['endpoint',147,213,285,99],['overlay',510,213,290,99]],e:[]},
+ markdig:{parent:'editor',title:'Markdig',level:3,frame:[220,147,520,255,'READ-ONLY · USED API'],n:[['parse',333,218,294,105]],e:[]},
+ platform:{parent:'root',title:'Windows / .NET',level:2,frame:[114,145,732,232,'READ-ONLY · PLATFORM'],n:[['wpf',151,213,254,104],['conpty',553,213,254,104]],e:[]},
+ wpf:{parent:'platform',title:'WPF',level:3,n:[['window',342,215,276,110]],e:[]},
+ conpty:{parent:'platform',title:'ConPTY',level:3,n:[['pseudo',342,215,276,110]],e:[]}
+};
+const levelNames=['','What runs','Components & dependencies','Types & calls'];
+const $=s=>document.querySelector(s);
+const board=$('#board'), world=$('#world'), inspector=$('#inspector');
+let scope='root', selected=null, trail=[], camera={x:0,y:0,s:1}, fitScale=1, gesture=null, suppressClick=false, pendingWheel=0;
+const esc=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pos=([id,x,y,w=228,h=98])=>({id,x,y,w,h,cx:x+w/2,cy:y+h/2});
+function transform(){world.style.transform=`translate(${camera.x}px,${camera.y}px) scale(${camera.s})`;board.style.backgroundPosition=`${camera.x}px ${camera.y}px`;$('#zoom-value').value=`${Math.round(camera.s/fitScale*100)}%`;}
+function fit(){const {width,height}=board.getBoundingClientRect();fitScale=Math.max(.1,Math.min((width-24)/960,(height-62)/575,1.25));camera={s:fitScale,x:(width-960*fitScale)/2,y:(height-575*fitScale)/2};pendingWheel=0;transform();}
+function edgeMarkup(e,boxes){
+  const [from,to,label,route,p,q]=e,a=boxes[from],b=boxes[to];let d,x,y;
+  if(route==='down'){const end=b.y-2;d=`M${a.cx} ${a.y+a.h}V${end}`;x=a.cx+66;y=(a.y+a.h+end)/2+4;}
+  else if(route==='over'){const top=88;d=`M${a.cx} ${a.y}V${top}H${b.cx}V${b.y-2}`;x=(a.cx+b.cx)/2;y=top-9;}
+  else if(route==='bend'){const bend=342;d=`M${a.x+a.w} ${p}H${bend}V${q}H${b.x-2}`;x=bend-47;y=q+17;}
+  else{const start=p??a.cy,end=q??b.cy;const m=(a.x+a.w+b.x)/2;d=`M${a.x+a.w} ${start}H${m}V${end}H${b.x-2}`;x=route==='elbow'?(m+b.x)/2:m;y=Math.min(start,end)-9;if(route==='elbow')y=end-9;}
+  const ext=nodes[to][6]?' external':'';
+  return `<g class="edge${ext}" data-from="${from}" data-to="${to}"><path d="${d}" marker-end="url(#arrow)"/><text x="${x}" y="${y}">${esc(label)}</text></g>`;
+}
+function render(){
+  const view=views[scope]; const boxes=Object.fromEntries(view.n.map(n=>[n[0],pos(n)]));
+  const frame=view.frame; const f=frame?`<div class="frame" style="left:${frame[0]}px;top:${frame[1]}px;width:${frame[2]}px;height:${frame[3]}px"><span>${frame[4]}</span></div>`:'';
+  world.innerHTML=`${f}<svg class="edge-layer" width="960" height="575" aria-hidden="true"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path style="fill:context-stroke;stroke:none" d="M0 0l10 5-10 5z"/></marker></defs>${view.e.map(e=>edgeMarkup(e,boxes)).join('')}</svg>`+Object.values(boxes).map(({id,x,y,w,h})=>{
+    const [name,kind,sub,,,child,external]=nodes[id];
+    return `<button class="node${external?' external':''}${view.level===3?' compact':''}" data-node="${id}" style="left:${x}px;top:${y}px;--w:${w}px;--h:${h}px" aria-label="${esc(name)}, ${esc(kind)}${child?', Enter to explore':''}"><span class="kind">${esc(kind)}</span><b>${esc(name)}</b><small>${esc(sub)}</small>${child?'<span class="enter" aria-hidden="true">↗</span>':''}</button>`;
+  }).join('');
+  $('#crumbs').innerHTML=[...trail.map(t=>t.scope),scope].map((id,i)=>`${i?'<i aria-hidden="true">›</i>':''}<button data-route="${id}"${id===scope?' aria-current="location"':''}>${esc(views[id].title)}</button>`).join('');
+  $('#up').disabled=!trail.length;
+  $('#level').textContent=`0${view.level} / ${levelNames[view.level].toUpperCase()}`;
+  document.querySelectorAll('.side [data-route]').forEach(b=>b.dataset.route===scope?b.setAttribute('aria-current','location'):b.removeAttribute('aria-current'));
+  paintSelection();
+}
+function paintSelection(){
+  const view=views[scope], nearby=new Set(selected?[selected]:[]);
+  const connections=view.e.filter(e=>e[0]===selected||e[1]===selected);
+  for(const [a,b] of connections){nearby.add(a);nearby.add(b);}
+  world.querySelectorAll('.edge').forEach(g=>{const hot=!!selected&&(g.dataset.from===selected||g.dataset.to===selected);g.classList.toggle('hot',hot);g.classList.toggle('dim',!!selected&&!hot);});
+  world.querySelectorAll('.node').forEach(b=>{b.classList.toggle('selected',b.dataset.node===selected);b.classList.toggle('dim',!!selected&&!nearby.has(b.dataset.node));b.setAttribute('aria-pressed',String(b.dataset.node===selected));});
+  $('#status').textContent=`${view.title} · ${levelNames[view.level]}${selected?' · '+nodes[selected][0]:''}`;
+  if(!selected){
+    const [heading,blurb,tip] = scope==='root'?['Builder workspace','Start with what ships and runs. Select a box to see its relationships, or double-click to look inside.','<section><div class="cap">Try this path</div><button class="relation" data-route="csharp"><strong>Go to Definition</strong><small>Builder.exe → C# project tools</small></button></section>']: [view.title,view.level===3?'Select a box to inspect its relationships and source location. This map shows static relationships, not an execution trace.':'Select a component to see its dependencies. Double-click or zoom toward a box to look inside.',''];
+    inspector.innerHTML=`<div class="cap">Inspector</div><h2>${esc(heading)}</h2><p>${esc(blurb)}</p>${tip}`;
+  }else{
+    const [name,kind,,desc,path,child,external]=nodes[selected];
+    const rel=connections.map(([a,b,label])=>{const outgoing=a===selected,id=outgoing?b:a;return `<button class="relation" data-select="${id}"><strong>${esc(nodes[id][0])}</strong><small>${outgoing?'Outgoing':'Incoming'} · ${esc(label)}</small></button>`;}).join('');
+    const apiRoute=selected==='endpoint'||selected==='overlay'?'roslyn':selected==='window'?'wpf':selected==='parse'?'markdig':null;
+    inspector.innerHTML=`<div class="cap">Inspector</div><h2>${esc(name)}</h2><span class="pill${external?' ext':''}">${esc(kind)}</span><p>${esc(desc)}</p>${child?`<button class="action" data-enter="${child}">Look inside ↗</button>`:''}${apiRoute&&apiRoute!==scope?`<button class="action" data-route="${apiRoute}">Explore dependency ↗</button>`:''}${path?`<section><div class="cap">${external?'Usage in Builder':'Source location'}</div><div class="file">${esc(path)}</div></section>`:''}${rel?`<section><div class="cap">Connections</div>${rel}</section>`:''}`;
+  }
+  inspector.scrollTop=0;
+}
+function select(id){selected=id;paintSelection();}
+function enter(id, focus=false){if(!id||id===scope)return;trail.push({scope,selected,camera:{...camera},fitScale});scope=id;selected=null;render();fit();if(focus)board.focus();}
+function up(focus=false){const prev=trail.pop();if(!prev)return;scope=prev.scope;selected=prev.selected;render();if(prev.camera){camera=prev.camera;fitScale=prev.fitScale;pendingWheel=0;transform();}else fit();if(focus)board.focus();}
+function navigate(id,focus=false){
+  if(id===scope)return;
+  if(trail.some(t=>t.scope===id)){while(scope!==id)up();if(focus)board.focus();return;}
+  const parents=[];for(let p=views[id].parent;p;p=views[p].parent)parents.unshift({scope:p,selected:null});
+  scope=id;selected=null;trail=parents;render();fit();if(focus)board.focus();
+}
+function parentCameras(){for(const t of trail){t.camera=null;t.fitScale=null;}}
+function zoom(factor, x=board.clientWidth/2,y=board.clientHeight/2, target=null){
+  const next=camera.s*factor;
+  if(factor>1&&target&&nodes[target]?.[5]&&next>=fitScale*1.34){select(target);enter(nodes[target][5]);return;}
+  if(factor<1&&trail.length&&next<fitScale*.72){up();return;}
+  const s=Math.max(fitScale*.62,Math.min(fitScale*3.8,next));
+  const scale=s/camera.s;camera={s,x:x-(x-camera.x)*scale,y:y-(y-camera.y)*scale};transform();
+}
+const hit=e=>e.target.closest('[data-node]');
+document.addEventListener('click',e=>{
+  const button=e.target.closest('button');if(!button)return;
+  if(button.dataset.route){navigate(button.dataset.route,e.detail===0 && button.closest('#inspector')!==null);return;}
+  if(button.dataset.enter){enter(button.dataset.enter,true);return;}
+  if(button.dataset.select){select(button.dataset.select);world.querySelector(`[data-node="${selected}"]`)?.focus({preventScroll:true});return;}
+  if(button.dataset.node&&!suppressClick){select(button.dataset.node);if(e.detail===0&&nodes[selected][5])enter(nodes[selected][5],true);}
+});
+board.addEventListener('dblclick',e=>{const b=hit(e);if(b){select(b.dataset.node);enter(nodes[selected][5]);}});
+board.addEventListener('wheel',e=>{
+  e.preventDefault();if(!e.deltaY)return;
+  const rect=board.getBoundingClientRect(), target=hit(e)?.dataset.node, delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?80:1);
+  // Ignore residual wheel ticks briefly after a semantic transition.
+  if(performance.now()<pendingWheel)return;
+  const prev=scope;
+  zoom(Math.exp(Math.max(-.38,Math.min(.38,-delta*.0032))),e.clientX-rect.left,e.clientY-rect.top,target);
+  if(prev!==scope)pendingWheel=performance.now()+190;
+},{passive:false});
+board.addEventListener('pointerdown',e=>{if((e.button!==0&&e.button!==1)||(hit(e)&&e.button===0))return;suppressClick=false;gesture={id:e.pointerId,x:e.clientX,y:e.clientY,sx:camera.x,sy:camera.y};board.setPointerCapture(e.pointerId);});
+board.addEventListener('pointermove',e=>{if(!gesture||gesture.id!==e.pointerId)return;const dx=e.clientX-gesture.x,dy=e.clientY-gesture.y;if(Math.hypot(dx,dy)<3&&!suppressClick)return;suppressClick=true;board.classList.add('drag');camera.x=gesture.sx+dx;camera.y=gesture.sy+dy;transform();});
+function finishPointer(e){if(!gesture||gesture.id!==e.pointerId)return;const click=!suppressClick&&e.type==='pointerup';gesture=null;board.classList.remove('drag');if(click)select(null);setTimeout(()=>suppressClick=false,0);}
+board.addEventListener('pointerup',finishPointer);board.addEventListener('pointercancel',finishPointer);board.addEventListener('lostpointercapture',finishPointer);
+function zoomControl(factor){const b=selected&&world.querySelector(`[data-node="${selected}"]`);if(!b){zoom(factor);return;}const r=b.getBoundingClientRect(),p=board.getBoundingClientRect();zoom(factor,r.left+r.width/2-p.left,r.top+r.height/2-p.top,selected);}
+$('#in').addEventListener('click',()=>zoomControl(1.22));$('#out').addEventListener('click',()=>zoomControl(1/1.22));$('#fit').addEventListener('click',fit);$('#up').addEventListener('click',()=>up(true));
+document.addEventListener('keydown',e=>{if(e.altKey||e.ctrlKey||e.metaKey||e.defaultPrevented)return;if(e.key==='Escape'){e.preventDefault();if(trail.length)up(true);else select(null);}else if(e.key==='+'||e.key==='='){e.preventDefault();zoomControl(1.22);}else if(e.key==='-'){e.preventDefault();zoomControl(1/1.22);}else if(e.key==='0'){e.preventDefault();fit();}else if(e.target===board&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();camera.x+=e.key==='ArrowLeft'?45:e.key==='ArrowRight'?-45:0;camera.y+=e.key==='ArrowUp'?45:e.key==='ArrowDown'?-45:0;transform();}});
+new ResizeObserver(()=>{parentCameras();fit();}).observe(board);
+render();fit();
+</script>
+</body>
+</html>

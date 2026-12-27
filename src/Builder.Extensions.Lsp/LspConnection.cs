@@ -69,6 +69,29 @@ public sealed class LspConnection(Stream input, Stream output)
         }
     }
 
+    // Dispatch must either start the write synchronously and return its completion, or decline it.
+    // No part of the frame is written before dispatch, and async completion never holds caller policy locks.
+    public async Task<bool> TryWriteAsync<T>(T message, Func<Func<ValueTask>, ValueTask?> dispatch, CancellationToken cancellation)
+    {
+        await writeLock.WaitAsync(cancellation).ConfigureAwait(false);
+        try
+        {
+            var body = JsonSerializer.SerializeToUtf8Bytes(message, JsonOptions);
+            if (body.Length > MaxContentLength)
+                throw new InvalidDataException("LSP payload exceeds the size limit.");
+            var prefix = Encoding.ASCII.GetBytes(FormattableString.Invariant($"Content-Length: {body.Length}\r\n\r\n"));
+            var frame = GC.AllocateUninitializedArray<byte>(prefix.Length + body.Length);
+            prefix.CopyTo(frame, 0);
+            body.CopyTo(frame, prefix.Length);
+            cancellation.ThrowIfCancellationRequested();
+            if (dispatch(() => output.WriteAsync(frame.AsMemory(), cancellation)) is not { } write) return false;
+            await write.ConfigureAwait(false);
+            await output.FlushAsync(cancellation).ConfigureAwait(false);
+            return true;
+        }
+        finally { writeLock.Release(); }
+    }
+
     private static int ParseContentLength(ReadOnlySpan<byte> header)
     {
         var length = 0;

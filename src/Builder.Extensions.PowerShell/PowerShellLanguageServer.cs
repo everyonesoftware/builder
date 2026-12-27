@@ -27,6 +27,26 @@ internal sealed class PowerShellLanguageServer(string root, bool workspace, Func
     internal int? ProcessId => Volatile.Read(ref rpc)?.ProcessId;
     internal bool IsStopped => stopped.IsCancellationRequested;
 
+    internal async Task WarmupAsync(Func<bool> stillEligible)
+    {
+        await documentOrder.WaitAsync(stopped.Token).ConfigureAwait(false);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(40));
+        try
+        {
+            if (rpc is null) await StartAsync(deadline.Token, stillEligible).ConfigureAwait(false);
+        }
+        finally { documentOrder.Release(); }
+    }
+
+    internal async Task StopAndDrainAsync(CancellationToken token)
+    {
+        Stop();
+        await documentOrder.WaitAsync(token).ConfigureAwait(false);
+        documentOrder.Release();
+        await Completion.WaitAsync(token).ConfigureAwait(false);
+    }
+
     internal void Stop()
     {
         ILspClientTransport? transport;
@@ -95,7 +115,7 @@ internal sealed class PowerShellLanguageServer(string root, bool workspace, Func
             // across files. Finish one overlay/publication round trip before sending
             // another change, even if its editor snapshot is already superseded.
             // If publication times out, discard the session rather than misattribute it.
-            var transport = rpc ?? await StartAsync(deadline.Token).ConfigureAwait(false);
+            var transport = rpc ?? await StartAsync(deadline.Token).ConfigureAwait(false) ?? throw new IOException("PowerShell Editor Services did not start.");
             var text = NormalizeNewlines(document.Text);
             // didOpen trims CRLF, but PSES 4.7's full didChange splits on LF
             // without trimming CR before rebuilding CRLF on Windows. Send LF on
@@ -166,28 +186,32 @@ internal sealed class PowerShellLanguageServer(string root, bool workspace, Func
         return await request.Published.Task.ConfigureAwait(false);
     }
 
-    private async Task<ILspClientTransport> StartAsync(CancellationToken token)
+    private async Task<ILspClientTransport?> StartAsync(CancellationToken token, Func<bool>? stillEligible = null)
     {
-        var transport = await Task.Run(() =>
+        var transport = await Task.Run<ILspClientTransport?>(() =>
         {
             token.ThrowIfCancellationRequested();
             var launch = prepare(token);
+            var transferred = false;
             try
             {
                 lock (launchLock)
                 {
                     token.ThrowIfCancellationRequested();
                     using var policy = lockPolicy();
+                    if (stillEligible is not null && !stillEligible()) return null;
                     if (IsStopped || !authorized())
                         throw new IOException("PowerShell Editor Services is no longer authorized or installed.");
                     var launched = launch.Start(OnNotification, ClientRequest);
                     Volatile.Write(ref rpc, launched);
+                    transferred = true;
                     _ = FinishAsync(launched, launch);
                     return launched;
                 }
             }
-            catch { launch.Dispose(); throw; }
+            finally { if (!transferred) launch.Dispose(); }
         }, token).ConfigureAwait(false);
+        if (transport is null) return null;
         try
         {
             var workspaceUri = workspace ? new Uri(root).AbsoluteUri : null;

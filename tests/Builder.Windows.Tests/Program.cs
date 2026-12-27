@@ -19,6 +19,11 @@ if (args is ["serve"])
     }
     return;
 }
+if (args is ["--rust-lsp", var rustAnalyzer])
+{
+    await RustLspChecks.RunAsync(rustAnalyzer);
+    return;
+}
 if (args is ["--extension-host", var fixture])
 {
     ExtensionChecks.HoldWorker(fixture);
@@ -34,8 +39,10 @@ if (args is ["--workspace-host", var workspaceSettings, var expectedWorkspace, .
     DocumentViews.HoldWorkspace(workspaceSettings, expectedWorkspace, startup);
     return;
 }
-if (args is ["--whiteboard-repo", var repo, var captures])
+if (args.FirstOrDefault() == "--whiteboard-repo")
 {
+    if (args is not [_, var repo, var captures])
+        throw new ArgumentException("Pass --whiteboard-repo <Builder checkout> <captures directory> for offline overview and file captures. Use --whiteboard-live for Roslyn coverage.");
     WhiteboardChecks.InspectBuilderCheckout(Path.GetFullPath(repo), Path.GetFullPath(captures));
     return;
 }
@@ -43,9 +50,12 @@ if (args is ["--whiteboard-repo", var repo, var captures])
 if (args.Length != 1 && !(args.Length == 2 && args[1] == "--installed-smoke"))
     throw new ArgumentException("Pass the path to Builder.exe [--installed-smoke], --render-only, or --roslyn-live.");
 var root = Directory.CreateTempSubdirectory("builder-ui-").FullName;
+var failed = false;
 try
 {
-    if (args[0] is "--project-whiteboard" or "--render-only") WhiteboardChecks.Run(root);
+    if (args[0] is "--whiteboard-approval" or "--render-only") WhiteboardChecks.CheckLanguageServerApproval(root);
+    if (args[0] == "--whiteboard-approval") return;
+    if (args[0] is "--project-whiteboard" or "--render-only") WhiteboardChecks.CheckRendering(root);
     if (args[0] == "--project-whiteboard") return;
     if (args[0] is "--workspace-search" or "--long-lines")
     {
@@ -63,12 +73,13 @@ try
         DocumentViews.Check(root, args[0] == "--document-views" ? null : args[0]);
         return;
     }
-    if (args[0] is "--csharp-project" or "--roslyn-live")
+    if (args[0] is "--csharp-project" or "--roslyn-live" or "--whiteboard-live")
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         var roslyn = await Builder.Windows.Extensions.RoslynToolchain.InstallAsync(Path.Combine(root, "installed-roslyn"), timeout.Token);
-        await RoslynLanguageServerChecks.RunAsync(roslyn, root);
-        DocumentViews.Check(root, "--roslyn-live", roslyn);
+        var whiteboardOnly = args[0] == "--whiteboard-live";
+        if (!whiteboardOnly) await RoslynLanguageServerChecks.RunAsync(roslyn, root);
+        DocumentViews.Check(root, whiteboardOnly ? "--whiteboard-live" : "--roslyn-live", roslyn);
         return;
     }
     if (args[0] == "--editing-smoke")
@@ -221,7 +232,16 @@ try
         Console.WriteLine("PASS Windows standalone text file");
     });
 }
-finally { Directory.Delete(root, recursive: true); }
+catch { failed = true; throw; }
+finally
+{
+    for (var attempt = 0; ; attempt++)
+    {
+        try { Directory.Delete(root, recursive: true); break; }
+        catch (IOException) when (attempt < 20) { await Task.Delay(100); }
+        catch (IOException) when (failed) { break; }
+    }
+}
 
 static string? ViewerText(AutomationElement window)
 {

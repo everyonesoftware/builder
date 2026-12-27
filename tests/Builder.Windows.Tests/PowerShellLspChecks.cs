@@ -200,6 +200,10 @@ internal static class PowerShellLspChecks
             var oversized = new ExtensionDocumentSnapshot(path, Source + new string(' ', 512 * 1024));
             Require(await server.DefinitionAsync(oversized, 0, deadline.Token) is null && server.ProcessId is null,
                 "An oversized F12 request must never start a server or synchronize the buffer.");
+            await server.WarmupAsync(() => false);
+            Require(beforeLaunch && server.ProcessId is null && !server.IsStopped,
+                "Discarded warmup evidence must block process creation without stopping the adapter.");
+            beforeLaunch = false;
             var analysis = await extension.AnalyzeAsync(document, CancellationToken.None);
             Require(beforeLaunch, "The verification-to-launch check did not run.");
             RequirePayloadWriteDenied(tools, "while the real PSES process was running");

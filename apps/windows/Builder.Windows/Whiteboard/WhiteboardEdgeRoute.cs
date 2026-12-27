@@ -106,7 +106,12 @@ internal static class WhiteboardEdgeRoute
         var direction = b - a;
         direction.Normalize();
         var lane = new Vector(-direction.Y, direction.X) * (reciprocal ? 7 : 0);
-        return (Port(source, a + lane, direction) + direction * 2, Port(target, b + lane, -direction) - direction * 3);
+        var start = Port(source, a + lane, direction);
+        var end = Port(target, b + lane, -direction);
+        // Leave at least half the available span for the stem and marker in tight gaps.
+        var gap = Vector.Multiply(end - start, direction);
+        var insetScale = Math.Clamp(gap / 10, 0, 1);
+        return (start + direction * (2 * insetScale), end - direction * (3 * insetScale));
     }
 
     internal static bool Intersects(Rect rect, Point start, Point end)

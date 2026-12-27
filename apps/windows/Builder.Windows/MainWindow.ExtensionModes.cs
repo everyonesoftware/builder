@@ -302,7 +302,11 @@ public partial class MainWindow
                     ResetCSharpFolder();
                     RestoreCSharpFolder(useInventory: true);
                 }
-                if (entry.Language == WorkspaceLanguage.PowerShell) StopPowerShellServers(resetConsent: true);
+                if (entry.Language == WorkspaceLanguage.PowerShell)
+                {
+                    StopPowerShellServers(resetConsent: true);
+                    RestorePowerShellFolder();
+                }
                 RefreshWorkspaceExtensionDocuments(entry);
             }
         }

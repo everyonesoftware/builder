@@ -20,6 +20,7 @@ public partial class MainWindow
     private FileDocumentView? csharpQueryView;
     private string? csharpProjectPath;
     private string? csharpSelectedProject;
+    private bool csharpProjectReloading;
     private int csharpSelectionRevision, csharpRefreshRetries;
     private static readonly TimeSpan CSharpRefreshDelay = TimeSpan.FromMilliseconds(500);
     private readonly DispatcherTimer csharpProjectRefresh = new(DispatcherPriority.Background) { Interval = CSharpRefreshDelay };
@@ -48,14 +49,15 @@ public partial class MainWindow
     private bool CanQueryCSharp() => DocumentTabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { AnalysisDocument: not null } }
         && IsCSharp(path) && CSharpServerFor(path) is not null;
 
-    private void RefreshCSharpProjectCommands()
+    private void RefreshCSharpProjectCommands(bool resumeWhiteboardReload = false)
     {
         LoadCSharpProjectItem.IsEnabled = csharpEnabled && csharpProjectLoad is null &&
             appliedWorkspaceExtensionRoot is { } root && roslynExecutable is not null && CSharpProjectAllowed(root);
-        UnloadCSharpProjectItem.IsEnabled = csharpServer is not null;
+        UnloadCSharpProjectItem.IsEnabled = csharpServer is not null || csharpProjectReloading;
         var enabled = CanQueryCSharp();
         GoToCSharpDefinitionItem.IsEnabled = FindCSharpReferencesItem.IsEnabled = ShowCSharpInfoItem.IsEnabled =
             ShowCSharpDiagnosticsItem.IsEnabled = enabled;
+        RefreshWhiteboardScope(resumeWhiteboardReload);
     }
 
     private async void PickCSharpProject(object sender, RoutedEventArgs e)
@@ -88,7 +90,16 @@ public partial class MainWindow
         // A picker choice wins over a refresh that may have started behind the dialog.
         // Choosing the same entry intentionally reloads its on-disk project membership.
         if (explicitLoad) csharpProjectRefresh.Stop();
-        if (csharpProjectPath is not null || csharpProjectLoad is not null) ReleaseCSharpProject(preserveSelection: true);
+        else if (csharpProjectPath == path)
+        {
+            // Release publishes command and board state synchronously. Block the old board
+            // first, without treating a watcher reload of this project as a new selection.
+            csharpProjectReloading = true;
+            RefreshWhiteboardScope();
+        }
+        if (csharpProjectPath is not null || csharpProjectLoad is not null)
+            ReleaseCSharpProject(preserveSelection: true, automaticReload: !explicitLoad);
+        else if (explicitLoad) EndCSharpProjectReload();
         RestoreCSharpFolder(documentDemand: true, retry: true, autoProject: false);
         return csharpServer is { } server ? LoadRoslynProjectAsync(server, path, explicitLoad, refreshing: !explicitLoad) : Task.FromResult(CSharpProjectLoadResult.Failed);
     }
@@ -116,11 +127,19 @@ public partial class MainWindow
             if (csharpServer is { } server) TryLoadDefaultCSharpProject(server);
             return;
         }
-        if (CSharpFolderFor(path) is not { } root || !CSharpProjectAllowed(root)) return;
+        if (CSharpFolderFor(path) is not { } root || !CSharpProjectAllowed(root))
+        {
+            EndCSharpProjectReload();
+            return;
+        }
         var revision = csharpSelectionRevision;
         var result = await StartCSharpProjectLoadAsync(path, explicitLoad: false);
         if (result == CSharpProjectLoadResult.Loaded || revision != csharpSelectionRevision || csharpProjectRefresh.IsEnabled) return;
-        if (result != CSharpProjectLoadResult.Locked && csharpRefreshRetries-- <= 0) return;
+        if (result != CSharpProjectLoadResult.Locked && csharpRefreshRetries-- <= 0)
+        {
+            EndCSharpProjectReload();
+            return;
+        }
         // Closing a read-only handle does not have to produce another watcher notification.
         csharpProjectRefresh.Interval = TimeSpan.FromMilliseconds(Math.Min(8000, csharpProjectRefresh.Interval.TotalMilliseconds * 2));
         csharpProjectRefresh.Start();
@@ -166,14 +185,24 @@ public partial class MainWindow
             if (!token.IsCancellationRequested)
             {
                 StopRequest(ref csharpProjectLoad);
-                RefreshCSharpProjectCommands();
+                var resumeWhiteboardReload = csharpProjectReloading && csharpProjectPath == path;
+                if (resumeWhiteboardReload) csharpProjectReloading = false;
+                RefreshCSharpProjectCommands(resumeWhiteboardReload);
             }
         }
         return CSharpProjectLoadResult.Failed;
     }
 
-    private void ReleaseCSharpProject(bool preserveSelection = false)
+    private void EndCSharpProjectReload()
     {
+        if (!csharpProjectReloading) return;
+        csharpProjectReloading = false;
+        RefreshCSharpProjectCommands();
+    }
+
+    private void ReleaseCSharpProject(bool preserveSelection = false, bool automaticReload = false)
+    {
+        if (!automaticReload) csharpProjectReloading = false;
         lock (goLaunchPolicyLock) csharpGrant = null;
         csharpIdle.Stop();
         csharpProjectRefresh.Stop();

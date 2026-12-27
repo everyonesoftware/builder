@@ -5,4 +5,5 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../../apps/windows/Builder.Windows/Builder.Windows.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../../src/Builder.Extensions.Rust/Builder.Extensions.Rust.csproj" /></ItemGroup>
 </Project>

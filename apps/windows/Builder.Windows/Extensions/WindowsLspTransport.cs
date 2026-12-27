@@ -18,14 +18,19 @@ internal sealed class WindowsLspTransport : ILspClientTransport
     private int lastId;
 
     internal WindowsLspTransport(ProcessStartInfo start, Action<string, JsonElement> notification,
-        Func<string, JsonElement, (bool Supported, object? Result)> clientRequest)
+        Func<string, JsonElement, (bool Supported, object? Result)> clientRequest, bool guardedDispatch = false,
+        Func<Stream, Stream>? wrapOutput = null)
     {
-        process = new(start);
-        wire = new(process.Input, process.Output);
+        process = new(start, overlappedInput: guardedDispatch);
+        try { wire = new(process.Input, wrapOutput?.Invoke(process.Output) ?? process.Output); }
+        catch { process.Dispose(); throw; }
+        this.guardedDispatch = guardedDispatch;
         this.notification = notification;
         this.clientRequest = clientRequest;
         Completion = Task.Run(PumpAsync);
     }
+
+    private readonly bool guardedDispatch;
 
     public int ProcessId => process.Id;
     public bool IsStopped => stopped.IsCancellationRequested;
@@ -40,15 +45,32 @@ internal sealed class WindowsLspTransport : ILspClientTransport
     public Task NotifyAsync(string method, object parameters) =>
         SendAsync(new { jsonrpc = "2.0", method, @params = parameters });
 
+    internal Task<bool> TryNotifyAsync(string method, object parameters, Func<Func<ValueTask>, ValueTask?> dispatch) =>
+        SendAsync(new { jsonrpc = "2.0", method, @params = parameters }, dispatch);
+
     // Finish the write before the caller releases its document-order gate, but let
     // other requests/overlays proceed while waiting for this request's reply.
-    public async Task<Task<JsonElement>> BeginRequestAsync(string method, object parameters, CancellationToken cancellation)
+    public async Task<Task<JsonElement>> BeginRequestAsync(string method, object parameters, CancellationToken cancellation) =>
+        (await BeginRequestCoreAsync(method, parameters, cancellation, null).ConfigureAwait(false))!;
+
+    internal Task<Task<JsonElement>?> TryBeginRequestAsync(string method, object parameters, CancellationToken cancellation,
+        Func<Func<ValueTask>, ValueTask?> dispatch) => BeginRequestCoreAsync(method, parameters, cancellation, dispatch);
+
+    private async Task<Task<JsonElement>?> BeginRequestCoreAsync(string method, object parameters, CancellationToken cancellation,
+        Func<Func<ValueTask>, ValueTask?>? dispatch)
     {
         cancellation.ThrowIfCancellationRequested();
         var id = Interlocked.Increment(ref lastId);
         var response = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!pending.TryAdd(id, response)) throw new IOException("language server request ID conflict.");
-        try { await SendAsync(new { jsonrpc = "2.0", id, method, @params = parameters }).ConfigureAwait(false); }
+        try
+        {
+            if (!await SendAsync(new { jsonrpc = "2.0", id, method, @params = parameters }, dispatch).ConfigureAwait(false))
+            {
+                pending.TryRemove(id, out _);
+                return null;
+            }
+        }
         catch { pending.TryRemove(id, out _); throw; }
         return AwaitResponseAsync();
 
@@ -70,8 +92,10 @@ internal sealed class WindowsLspTransport : ILspClientTransport
         catch (IOException) { }
     }
 
-    private async Task SendAsync<T>(T message)
+    private async Task<bool> SendAsync<T>(T message, Func<Func<ValueTask>, ValueTask?>? dispatch = null)
     {
+        if (dispatch is not null && !guardedDispatch)
+            throw new InvalidOperationException("Guarded dispatch requires overlapped standard input.");
         // Caller cancellation must never interrupt a frame halfway through the pipe.
         // If the transport itself times out or is damaged, retire the whole process.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token);
@@ -79,7 +103,12 @@ internal sealed class WindowsLspTransport : ILspClientTransport
         // Close the job on the deadline as well so there is no child left holding the read end.
         using var unblock = deadline.Token.UnsafeRegister(static state => ((ExtensionProcess)state!).Stop(), process);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
-        try { await wire.WriteAsync(message, deadline.Token).ConfigureAwait(false); }
+        try
+        {
+            if (dispatch is not null) return await wire.TryWriteAsync(message, dispatch, deadline.Token).ConfigureAwait(false);
+            await wire.WriteAsync(message, deadline.Token).ConfigureAwait(false);
+            return true;
+        }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
         {
             Stop();

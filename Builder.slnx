@@ -7,6 +7,7 @@
   <Project Path="src/Builder.Extensions.Lsp/Builder.Extensions.Lsp.csproj" />
   <Project Path="src/Builder.Extensions.Markdown/Builder.Extensions.Markdown.csproj" />
   <Project Path="src/Builder.Extensions.PowerShell/Builder.Extensions.PowerShell.csproj" />
+  <Project Path="src/Builder.Extensions.Rust/Builder.Extensions.Rust.csproj" />
   <Project Path="tests/Builder.Core.Tests/Builder.Core.Tests.csproj" />
   <Project Path="tests/Builder.Windows.Tests/Builder.Windows.Tests.csproj" />
 </Solution>

@@ -33,9 +33,9 @@ internal static partial class DocumentViews
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
                 if (languageOnly is null or "--roslyn-live") CSharpSetupDialogChecks.Run();
-                if (languageOnly is "--workspace-actions" or "--document-breadcrumbs" or "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native" or "--roslyn-live") LoadFluentTheme();
+                if (languageOnly is "--workspace-actions" or "--document-breadcrumbs" or "--workspace-extensions" or "--workspace-recovery" or "--file-menu-hover" or "--markdown-icon" or "--extension-artwork" or "--extension-modes" or "--extension-modes-native" or "--roslyn-live" or "--whiteboard-live") LoadFluentTheme();
                 if (languageOnly is "--workspace-search" or "--new-file") LoadFluentTheme();
-                var settings = Path.Combine(root, languageOnly == "--roslyn-live" ? "installed-roslyn" : "settings");
+                var settings = Path.Combine(root, languageOnly is "--roslyn-live" or "--whiteboard-live" ? "installed-roslyn" : "settings");
                 var window = new MainWindow(settings);
                 try
                 {
@@ -68,7 +68,8 @@ internal static partial class DocumentViews
                         else if (languageOnly == "--terminal-selection") TerminalSelectionTests.Run();
                         else if (languageOnly == "--terminal-automation") TerminalSelectionTests.RunAutomation();
                         else if (languageOnly == "--extension-artwork") CheckExtensionArtwork(window, root);
-                        else if (languageOnly == "--roslyn-live") CheckCSharpProjectCommands(window, root, roslynExecutable);
+                        else if (languageOnly is "--roslyn-live" or "--whiteboard-live")
+                            CheckCSharpProjectCommands(window, root, roslynExecutable, whiteboardOnly: languageOnly == "--whiteboard-live");
                         else if (languageOnly is "--extension-modes" or "--extension-modes-native")
                         {
                             CheckExtensionModes(root, languageOnly == "--extension-modes-native");
@@ -3467,7 +3468,7 @@ internal static partial class DocumentViews
         Console.WriteLine("PASS standalone C# stays plain text and extension mode persists");
     }
 
-    private static void CheckCSharpProjectCommands(MainWindow window, string root, string? roslynExecutable = null)
+    private static void CheckCSharpProjectCommands(MainWindow window, string root, string? roslynExecutable = null, bool whiteboardOnly = false)
     {
         var path = Path.Combine(root, "ProjectCommand.cs");
         const string source = "\tclass Trail { }";
@@ -3534,21 +3535,51 @@ internal static partial class DocumentViews
         window.ConfigureRoslynExecutable(roslynExecutable);
         if (unload.IsEnabled || folderApproval.IsChecked != false)
             throw new InvalidOperationException("Setup must not launch Roslyn or reuse a legacy syntax-only folder approval.");
+        var mapMenu = (MenuItem)window.FindName("ProjectWhiteboardItem");
+        var resumeProject = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (whiteboardOnly) window.BeforeCSharpProjectLoad = (_, token) => resumeProject.Task.WaitAsync(token);
         ToggleProvider(folderApproval).Toggle();
         var heading = (TextBlock)window.FindName("CSharpResultsHeading");
         var message = (TextBlock)window.FindName("CSharpResultsMessage");
+        if (whiteboardOnly)
+        {
+            try
+            {
+                mapMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, mapMenu));
+                var waiting = (ProjectWhiteboardView)((TabItem)tabs.SelectedItem).Content;
+                WaitFor(window, () => Visuals(waiting).OfType<TextBlock>().Any(text =>
+                    text.Text.Contains("Waiting for the C# language server to load", StringComparison.Ordinal)));
+                if (waiting.Graph is not null) throw new InvalidOperationException("Whiteboard showed cards while Roslyn was loading the project.");
+            }
+            finally { window.BeforeCSharpProjectLoad = null; resumeProject.TrySetResult(); }
+        }
         WaitFor(window, () => heading.Text == "C# Project" && message.Text.StartsWith("Loaded Fixture.slnx", StringComparison.Ordinal), timeoutMs: 60_000);
-        var mapMenu = (MenuItem)window.FindName("ProjectWhiteboardItem");
         mapMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, mapMenu));
         var board = (ProjectWhiteboardView)((TabItem)tabs.SelectedItem).Content;
         WaitFor(window, () => board.Graph is not null);
         ClickMap("Consumer, Project");
         ClickMap("Open Consumer");
         WaitFor(window, () => board.Graph!.Children(board.Scope).Any(node => node.Name == "Usage.cs"));
+        var usageCard = board.Graph!.Children(board.Scope).Single(node => node.Name == "Usage.cs");
+        if (board.Graph.Children(usageCard.Id).Count != 0)
+            throw new InvalidOperationException("Whiteboard must not index source before expanding a file.");
         ClickMap("Usage.cs, File");
         ClickMap("Open Usage.cs");
+        try { WaitFor(window, () => board.Graph!.Children(usageCard.Id).Count != 0, timeoutMs: 15_000); }
+        catch (InvalidOperationException error)
+        {
+            throw new InvalidOperationException("Whiteboard did not receive Roslyn symbols: " +
+                string.Join(" | ", Visuals(board).OfType<TextBlock>().Select(text => text.Text)), error);
+        }
+        var usageType = board.Graph!.Nodes.Values.Single(node => node.Name == "Usage");
+        foreach (var parent in Parents(usageType))
+        {
+            ClickMap($"{parent.Name}, Type");
+            ClickMap($"Open {parent.Name}");
+        }
         ClickMap("Usage, Type");
-        ClickMap("Open Usage.cs");
+        if (whiteboardOnly) CheckWhiteboardWatcherReload();
+        ClickMap("Open source: Usage.cs");
         var appText = File.ReadAllText(appPath);
         WaitFor(window, () => VisibleText(tabs) == appText);
         var appTab = (TabItem)tabs.SelectedItem;
@@ -3558,12 +3589,107 @@ internal static partial class DocumentViews
         if (!((MenuItem)window.FindName("GoToCSharpDefinitionItem")).IsEnabled)
             throw new InvalidOperationException("A source tab opened from Whiteboard must offer C# commands in an approved workspace.");
         WaitFor(window, () => sourceView.RequestHover is not null && (SystemParameters.HighContrast || PaintsColor(sourceView)), timeoutMs: 30000);
-
-        void ClickMap(string name)
+        if (whiteboardOnly)
         {
-            var button = Visuals(board).OfType<Button>().Single(item => AutomationProperties.GetName(item) == name);
-            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
+            sourceView.PlaceCaret(appText.IndexOf("Here", StringComparison.Ordinal));
+            for (var i = 0; i < "Here".Length; i++) sourceView.HandleEditingKey(Key.Right, ModifierKeys.Shift);
+            sourceView.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+                new TextComposition(InputManager.Current, sourceView, "Renamed")) { RoutedEvent = TextCompositionManager.TextInputEvent });
+            WaitFor(window, () => appView.IsDirty && appView.Document!.Text.Contains("Renamed", StringComparison.Ordinal));
+            try
+            {
+                mapMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, mapMenu));
+                while (board.Scope != usageCard.Id) ClickMap("Return to the previous view");
+                WaitFor(window, () => board.Graph!.Nodes.Values.Any(node => node.Name.StartsWith("Renamed(", StringComparison.Ordinal)), timeoutMs: 30_000);
+                var renamed = board.Graph!.Nodes.Values.Single(node => node.Name.StartsWith("Renamed(", StringComparison.Ordinal));
+                foreach (var parent in Parents(renamed))
+                {
+                    ClickMap($"{parent.Name}, Type");
+                    ClickMap($"Open {parent.Name}");
+                }
+                ClickMap($"{renamed.Name}, Function");
+                ClickMap("Open source: Usage.cs");
+                WaitFor(window, () => ReferenceEquals(tabs.SelectedItem, appTab) &&
+                    sourceView.CaretOffset == appView.Document!.Text.IndexOf("Renamed", StringComparison.Ordinal));
+                if (File.ReadAllText(appPath) != appText) throw new InvalidOperationException("Whiteboard saved the unsaved edit.");
+            }
+            finally { sourceView.HandleEditingKey(Key.Z, ModifierKeys.Control); }
+            mapMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, mapMenu));
+            WaitFor(window, () => board.Graph?.Children(usageType.Id).Any(node => node.Name.StartsWith("Here(", StringComparison.Ordinal)) == true);
+            var retired = board.CaptureNavigationState()!;
+            var heldReload = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            CancellationToken heldToken = default;
+            window.BeforeCSharpProjectLoad = (_, token) =>
+            {
+                heldToken = token;
+                return heldReload.Task.WaitAsync(token);
+            };
+            try
+            {
+                File.AppendAllText(Path.Combine(fixtureRoot, "Fixture.slnx"), Environment.NewLine);
+                WaitFor(window, () => heldToken.CanBeCanceled && board.Graph is null);
+                ToggleProvider(folderApproval).Toggle();
+                WaitFor(window, () => folderApproval.IsChecked == false && heldToken.IsCancellationRequested && !unload.IsEnabled);
+                if (board.Graph is not null || board.CaptureNavigationState() is not null || board.CanRestoreNavigationState(retired))
+                    throw new InvalidOperationException("Revoking during a reload must discard the suspended Whiteboard scene and history.");
+            }
+            finally { window.BeforeCSharpProjectLoad = null; heldReload.TrySetResult(); }
+            Console.WriteLine("PASS Whiteboard loads Roslyn symbols on demand, jumps to an unsaved declaration and clears all cards on revoke");
+            return;
         }
+
+        void ClickMap(string name) => WhiteboardChecks.ClickBoardAction(board, name);
+        void CheckWhiteboardWatcherReload()
+        {
+            var entry = Path.Combine(fixtureRoot, "Fixture.slnx");
+            ClickMap("Open Usage");
+            var here = board.Graph!.Children(board.Scope).Single(node => node.Name.StartsWith("Here(", StringComparison.Ordinal));
+            ClickMap($"{here.Name}, Function");
+            var hereCard = Visuals(board).OfType<Button>().Single(button => AutomationProperties.GetName(button) == $"{here.Name}, Function");
+            var pinned = new Point(Canvas.GetLeft(hereCard) + 60, Canvas.GetTop(hereCard) + 60);
+            if (!board.MoveCard(here.Id, pinned)) throw new InvalidOperationException("Could not pin the live Whiteboard card.");
+            WaitFor(window, () => Visuals(board).OfType<Button>().Any(button => AutomationProperties.GetName(button) == $"{here.Name}, Function" &&
+                Canvas.GetLeft(button) == pinned.X && Canvas.GetTop(button) == pinned.Y));
+            ClickMap("Zoom in");
+            var before = board.CaptureNavigationState()!;
+            ClickMap("Return to the previous view");
+            if (!PressMouseBack(board)) throw new InvalidOperationException("The fixture must establish Forward history before reload.");
+            WaitFor(window, () => board.CaptureNavigationState()?.Scene == before.Scene && board.Scope == usageType.Id);
+            var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var entered = false;
+            window.BeforeCSharpProjectLoad = (path, token) =>
+            {
+                if (path != entry) return Task.CompletedTask;
+                entered = true;
+                return resume.Task.WaitAsync(token);
+            };
+            try
+            {
+                File.AppendAllText(entry, Environment.NewLine);
+                WaitFor(window, () => entered);
+                if (board.Graph is not null || Visuals(board).OfType<Button>().Any() ||
+                    !Visuals(board).OfType<TextBlock>().Any(text => text.Text.Contains("Waiting for the C# language server to load", StringComparison.Ordinal)))
+                    throw new InvalidOperationException("Watcher reload must show only the pending status while Roslyn is held.");
+                var source = File.ReadAllText(appPath);
+                File.WriteAllText(appPath, source.Insert(source.LastIndexOf('}'), "    int AfterReload() => 2;\n"));
+            }
+            finally { window.BeforeCSharpProjectLoad = null; resume.TrySetResult(); }
+            WaitFor(window, () => board.Scope == usageType.Id && board.Graph?.Children(usageType.Id).Any(node =>
+                node.Name.StartsWith("AfterReload(", StringComparison.Ordinal)) == true, timeoutMs: 30_000);
+            if (board.CaptureNavigationState() is not { } after || after.Scene != before.Scene || !after.Trail.SequenceEqual(before.Trail) ||
+                !Visuals(board).OfType<Button>().Any(button => AutomationProperties.GetName(button) == $"{here.Name}, Function" &&
+                    Canvas.GetLeft(button) == pinned.X && Canvas.GetTop(button) == pinned.Y))
+                throw new InvalidOperationException("Watcher reload must restore the scene, camera, selection, pins and breadcrumb trail.");
+            if (!PressMouseButton(board, MouseButton.XButton2)) throw new InvalidOperationException("Watcher reload lost Whiteboard Forward history.");
+            WaitFor(window, () => board.Scope == usageType.Parent);
+            if (!PressMouseBack(board)) throw new InvalidOperationException("Watcher reload lost Whiteboard Back history.");
+            WaitFor(window, () => board.CaptureNavigationState()?.Scene == before.Scene && board.Scope == usageType.Id);
+            ClickMap("Return to the previous view");
+            ClickMap("Usage, Type");
+            Console.WriteLine("PASS Whiteboard watcher reload is status-only while pending and restores fresh symbols, layout, camera and navigation history");
+        }
+        IEnumerable<MapNode> Parents(MapNode node) => node.Parent is { } id && id != usageCard.Id
+            ? Parents(board.Graph!.Nodes[id]).Append(board.Graph.Nodes[id]) : [];
 
         var symbol = appText.IndexOf("Value()", StringComparison.Ordinal);
         var hover = sourceView.RequestHover!(symbol + 1, default);
