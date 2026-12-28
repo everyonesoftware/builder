@@ -176,19 +176,25 @@ internal static partial class DocumentViews
                 window.FindName("PowerShellExtensionMode") is not ComboBox powerShell ||
                 window.FindName("GoExtensionMode") is not ComboBox go)
                 throw new InvalidOperationException("Extensions needs a bulk dropdown, individual dropdowns and a separate mode-help button.");
+            if (window.FindName("RustExtensionMode") is not ComboBox { SelectedIndex: 1 } rust ||
+                AutomationProperties.GetName(rust) != "Rust mode")
+                throw new InvalidOperationException("Rust needs an accessible mode dropdown defaulting to Folder approval.");
             if (master.SelectedIndex != -1 || powerShell.SelectedIndex != 0 || go.SelectedIndex != 1)
                 throw new InvalidOperationException("Legacy disabled settings must migrate without implicitly enabling Go everywhere.");
-            var languages = new[] { "Json", "Markdown", "MsBuild", "CSharp", "PowerShell", "Compose", "WebScript", "Go" };
+            var languages = new[] { "Json", "Markdown", "MsBuild", "CSharp", "PowerShell", "Compose", "WebScript", "Go", "Rust" };
             var modes = languages.Select(id => (ComboBox)window.FindName($"{id}ExtensionMode")).ToArray();
             string[] labels = ["Disabled", "Folder approval", "Always enabled"];
             if (modes.Append(master).Any(mode => !mode.Items.Cast<string>().SequenceEqual(labels)))
-                throw new InvalidOperationException("Use the same three selectable choices for all eight extensions and the bulk dropdown.");
+                throw new InvalidOperationException("Use the same three selectable choices for all nine extensions and the bulk dropdown.");
 
             if (showNativeWindow) window.Show();
             var menu = (MenuItem)window.FindName("ExtensionsItem");
             menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, menu));
             var rows = languages.Select(id => (Border)window.FindName($"{id}ExtensionRow")).ToArray();
             var goActions = (Button)window.FindName("GoExtensionActions");
+            if (window.FindName("RustExtensionActions") is not Button rustActions ||
+                AutomationProperties.GetName(rustActions) != "Set up Rust")
+                throw new InvalidOperationException("Rust needs a separate accessible setup action beside its mode.");
             if (window.FindName("CSharpExtensionActions") is not Button csharpActions ||
                 !csharpActions.ContextMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "Set up C#/.NET…")))
                 throw new InvalidOperationException("C#/.NET needs an explicit setup action beside its mode, like Go.");
@@ -233,7 +239,7 @@ internal static partial class DocumentViews
                 if (modes.Any(mode => Math.Abs(Left(mode) - Left(master)) > 0.5 || Math.Abs(mode.ActualWidth - master.ActualWidth) > 0.5) ||
                     rows.Any(row => Math.Abs(row.ActualHeight - rows[0].ActualHeight) > 0.5 || row.ActualHeight < 32) ||
                     Left(help) < Left(master) + master.ActualWidth || Left(goActions) < Left(go) + go.ActualWidth ||
-                    Left(csharpActions) < Left(modes[3]) + modes[3].ActualWidth)
+                    Left(csharpActions) < Left(modes[3]) + modes[3].ActualWidth || Left(rustActions) < Left(rust) + rust.ActualWidth)
                     throw new InvalidOperationException("Mode dropdowns must align and their adjacent actions must not change row height.");
             }
 
@@ -248,7 +254,7 @@ internal static partial class DocumentViews
             window.ConfirmAlwaysEnabledGo = () => { confirmations++; return true; };
             master.SelectedIndex = 2;
             if (confirmations != 2 || discoveries != 0 || modes.Any(mode => mode.SelectedIndex != 2))
-                throw new InvalidOperationException("Confirmed bulk Always enabled must update all eight without setting up tools.");
+                throw new InvalidOperationException("Confirmed bulk Always enabled must update all nine without setting up tools.");
             var undo = (Button)window.FindName("UndoExtensionModes");
             undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, undo));
             if (master.SelectedIndex != -1 || powerShell.SelectedIndex != 0 || go.SelectedIndex != 1)
@@ -318,7 +324,7 @@ internal static partial class DocumentViews
             }
         }
         finally { window.Close(); }
-        Console.WriteLine("PASS all eight mode controls, aligned rows, legacy migration, Go trust, bulk/Undo, Mixed and persistence");
+        Console.WriteLine("PASS all nine mode controls, aligned rows, legacy migration, Go trust, bulk/Undo, Mixed and persistence");
         if (showNativeWindow) Console.WriteLine("PASS native anchored help popup, Escape/outside dismissal, and Go menu opening the real setup dialog");
     }
 
@@ -2284,6 +2290,7 @@ internal static partial class DocumentViews
             ("Compose", "compose.yml", "ComposeExtensionIcon", "ComposeExtensionMode"),
             ("WebScript", "site.ts", "WebScriptExtensionIcon", "WebScriptExtensionMode"),
             ("Go", "main.go", "GoExtensionIcon", "GoExtensionMode"),
+            ("Rust", "Cargo.toml", "RustExtensionIcon", "RustExtensionMode"),
         };
         var folder = Directory.CreateDirectory(Path.Combine(root, "extension-artwork"));
         foreach (var entry in cases) File.WriteAllText(Path.Combine(folder.FullName, entry.File), "");
@@ -2349,7 +2356,7 @@ internal static partial class DocumentViews
             CheckPaint(marks, $"workspace flyout at width {width}");
             Capture($"workspace-flyout-{width}");
         }
-        Console.WriteLine("PASS all eight Extensions page vectors paint and are shared by the workspace flyout, which paints at desktop and narrow widths");
+        Console.WriteLine("PASS all nine Extensions page vectors paint and are shared by the workspace flyout, which paints at desktop and narrow widths");
 
         RenderTargetBitmap Render()
         {
@@ -4495,7 +4502,7 @@ internal static partial class DocumentViews
                 is not MenuItem code ||
             !new[] { "LoadCSharpProjectItem", "UnloadCSharpProjectItem", "GoToCSharpDefinitionItem",
                      "FindCSharpReferencesItem", "ShowCSharpInfoItem", "ShowCSharpDiagnosticsItem",
-                     "GoToPowerShellDefinitionItem" }.All(name => code.Items.Contains(window.FindName(name))))
+                     "GoToPowerShellDefinitionItem", "GoToRustDefinitionItem" }.All(name => code.Items.Contains(window.FindName(name))))
             throw new InvalidOperationException("Expected the existing code commands under View > Code.");
         Console.WriteLine("PASS File and View are the only top-level menus; code commands remain under View");
         var commands = menu.Items.OfType<MenuItem>().Take(3).ToArray();

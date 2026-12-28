@@ -72,6 +72,16 @@ public partial class FileDocumentView : UserControl
     }
 
     internal event Action? GoSetupRequested;
+    internal event Action? RustActionRequested;
+    private void RequestRustAction(object sender, RoutedEventArgs e) => RustActionRequested?.Invoke();
+
+    internal void SetRustAction(string? caption)
+    {
+        RustFileAction.Content = caption;
+        AutomationProperties.SetName(RustFileAction, caption ?? "");
+        RustFileAction.Visibility = caption is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private void RequestGoSetup(object sender, RoutedEventArgs e) => GoSetupRequested?.Invoke();
 
     internal void SetGoSetup(string? caption)
@@ -258,17 +268,17 @@ public partial class FileDocumentView : UserControl
 
     internal void RevealDefinition()
     {
-        if (Document is null || DefinitionLine is not { } line) return;
+        if (Document is not { } snapshot || DefinitionLine is not { } line) return;
         DefinitionLine = null;
         if (CSharpDefinitionColumn is { } column)
         {
             CSharpDefinitionColumn = null;
-            var offset = line >= 1 && line <= Document.LineCount && column > 0 && column <= Document.GetLine(line - 1).Length
-                ? Document.GetLineStart(line - 1) + column - 1 : (int?)null;
+            var offset = line >= 1 && line <= snapshot.LineCount && column > 0 && column <= snapshot.GetLine(line - 1).Length
+                ? snapshot.GetLineStart(line - 1) + column - 1 : (int?)null;
             if (offset is { } caret) Viewport.PlaceCaret(caret);
             _ = Dispatcher.InvokeAsync(() =>
             {
-                if (!IsVisible) return;
+                if (!IsVisible || !ReferenceEquals(Document, snapshot)) return;
                 Viewport.RevealLine(SourceScroll, line);
                 if (offset is { } position) Viewport.PlaceCaret(position);
                 Viewport.Focus();

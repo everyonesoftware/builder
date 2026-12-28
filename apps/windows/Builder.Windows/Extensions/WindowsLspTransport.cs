@@ -19,9 +19,9 @@ internal sealed class WindowsLspTransport : ILspClientTransport
 
     internal WindowsLspTransport(ProcessStartInfo start, Action<string, JsonElement> notification,
         Func<string, JsonElement, (bool Supported, object? Result)> clientRequest, bool guardedDispatch = false,
-        Func<Stream, Stream>? wrapOutput = null)
+        Func<Stream, Stream>? wrapOutput = null, bool singleProcess = false)
     {
-        process = new(start, overlappedInput: guardedDispatch);
+        process = new(start, overlappedInput: guardedDispatch, singleProcess: singleProcess);
         try { wire = new(process.Input, wrapOutput?.Invoke(process.Output) ?? process.Output); }
         catch { process.Dispose(); throw; }
         this.guardedDispatch = guardedDispatch;

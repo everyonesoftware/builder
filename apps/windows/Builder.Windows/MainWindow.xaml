@@ -338,6 +338,8 @@
                             <Separator/>
                             <MenuItem x:Name="GoToPowerShellDefinitionItem" Header="Go to PowerShell Definition" InputGestureText="F12"
                                       AutomationProperties.AutomationId="GoToPowerShellDefinitionItem" Click="GoToPowerShellDefinition" IsEnabled="False"/>
+                            <MenuItem x:Name="GoToRustDefinitionItem" Header="Go to Rust Definition" InputGestureText="F12"
+                                      AutomationProperties.AutomationId="GoToRustDefinitionItem" Click="GoToRustDefinition" IsEnabled="False"/>
                         </MenuItem>
                     </MenuItem>
                 </Menu>
@@ -849,6 +851,38 @@
                                     </Button>
                                 </Grid>
                             </Border>
+                            <Border x:Name="RustExtensionRow" Style="{StaticResource ExtensionModeRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
+                                    <DockPanel Margin="0,0,8,0" VerticalAlignment="Center">
+                                        <Path DockPanel.Dock="Left" x:Name="RustExtensionIcon" Width="36" Height="36" Margin="0,0,12,0"
+                                              VerticalAlignment="Center" Stretch="Uniform" Fill="{DynamicResource TextFillColorPrimaryBrush}"
+                                              Data="F0 M 18,0 L 32,6 36,18 30,31 18,36 5,30 0,18 5,6 Z M 18,3 L 7,8 3,18 8,28 18,33 28,29 33,18 30,8 Z M 10,9 L 21,9 Q 27,9 27,15 Q 27,19 23,21 L 28,27 23,27 18,21 14,21 14,27 10,27 Z M 14,13 L 14,17 20,17 Q 23,17 23,15 Q 23,13 20,13 Z"/>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <WrapPanel ClipToBounds="True">
+                                                <TextBlock Text="Rust" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           AutomationProperties.HeadingLevel="Level2"/>
+                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
+                                                        Margin="6,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="Built in" FontSize="11"/>
+                                                </Border>
+                                            </WrapPanel>
+                                            <TextBlock Text="Highlighting, diagnostics, hover, and definitions from rust-analyzer."
+                                                       ToolTip="Highlighting, diagnostics, hover, and definitions from rust-analyzer."
+                                                       TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <ComboBox Grid.Column="1" x:Name="RustExtensionMode" AutomationProperties.Name="Rust mode"
+                                              MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="2" x:Name="RustExtensionActions" Style="{StaticResource ExtensionModeAction}"
+                                            ToolTip="Set up Rust…" AutomationProperties.Name="Set up Rust" Click="ShowRustSetup">
+                                        <Grid Width="18" Height="18" IsHitTestVisible="False">
+                                            <Path Data="M4,9 L4.1,9 M9,9 L9.1,9 M14,9 L14.1,9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        </Grid>
+                                    </Button>
+                                </Grid>
+                            </Border>
                         </StackPanel>
                     </ScrollViewer>
                 </TabItem>
@@ -979,6 +1013,8 @@
                            AutomationProperties.LiveSetting="Polite" Margin="3,12,3,10" Visibility="Collapsed"/>
                 <Button x:Name="RetryWorkspaceGo" DockPanel.Dock="Bottom" Content="Retry Go" AutomationProperties.Name="Retry Go language server"
                         Margin="3,0,3,6" Visibility="Collapsed" Click="RetryWorkspaceGoClick"/>
+                <Button x:Name="RetryWorkspaceRust" DockPanel.Dock="Bottom" AutomationProperties.AutomationId="RetryWorkspaceRust"
+                        Margin="3,0,3,6" Visibility="Collapsed" Click="RetryWorkspaceRustClick"/>
                 <TextBlock x:Name="WorkspaceExtensionError" DockPanel.Dock="Bottom" TextWrapping="Wrap" FontSize="12"
                            AutomationProperties.LiveSetting="Polite" Margin="3,6,3,4" Visibility="Collapsed"/>
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">

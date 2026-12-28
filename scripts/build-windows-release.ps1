@@ -20,8 +20,9 @@ $payload = Join-Path $staging 'publish'
 dotnet run --project tests/Builder.Core.Tests -c Release
 dotnet publish apps/windows/Builder.Windows -c Release -r win-x64 --self-contained false `
     "-p:Version=$version" "-p:SourceRevisionId=$source" -p:DebugType=None -p:DebugSymbols=false -o $payload
-# Rust is a test-harness dependency only; the app publish does not build or ship it.
-dotnet build src/Builder.Extensions.Rust -c Release
+if (-not (Test-Path -LiteralPath (Join-Path $payload 'Builder.Extensions.Rust.dll') -PathType Leaf)) {
+    throw 'The published application is missing the Rust extension.'
+}
 dotnet run --project tests/Builder.Windows.Tests -c Release -r win-x64 --no-self-contained `
     -p:BuildProjectReferences=false -- --render-only
 

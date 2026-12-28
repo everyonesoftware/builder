@@ -71,6 +71,7 @@ public partial class MainWindow
             : IsCSharp(path) ? context => CSharpServerFor(path) is not null ? SmartIndentation.CSharp(context) : null
             : null;
         if (PowerShellLanguageServer.Supports(path)) view.PowerShellActionRequested += () => ActivatePowerShellForFile(tab);
+        if (IsRust(path)) view.RustActionRequested += () => ActivateRustForFile(tab);
         view.RefreshFileStatus();
     }
 
@@ -95,6 +96,12 @@ public partial class MainWindow
                 if (updated.Text.Length > PowerShellLanguageServer.MaxSourceLength) ClosePowerShellFile(path);
                 RefreshPowerShellCommands();
             }
+            if (IsRust(path))
+            {
+                if (tab.IsSelected) StopRequest(ref rustDefinition);
+                if (updated.Text.Length > RustAnalysisLimit) CloseRustFile(path, closing: false);
+                RefreshRustCommands();
+            }
             _ = ReanalyzeAfterEditAsync(path, tab, view);
         }
         RefreshDirtyState(tab, view);
@@ -104,7 +111,7 @@ public partial class MainWindow
     private async Task ReanalyzeAfterEditAsync(string path, TabItem tab, FileDocumentView view)
     {
         if (!IsJson(path) && !IsMarkdown(path) && !IsCSharp(path) && !MsBuildAnalysis.Supports(path) &&
-            !PowerShellLanguageServer.Supports(path) && !composeExtension.Supports(path) && !IsGo(path) && WebScriptAnalysis.GrammarFor(path) is null) return;
+            !PowerShellLanguageServer.Supports(path) && !composeExtension.Supports(path) && !IsGo(path) && !IsRust(path) && WebScriptAnalysis.GrammarFor(path) is null) return;
         CancelEditAnalysis(tab);
         var request = new CancellationTokenSource();
         pendingEditAnalysis.Add(tab, request);
@@ -118,6 +125,7 @@ public partial class MainWindow
             AnalyzeMsBuild(path, tab, view);
             AnalyzeCSharp(path, tab, view);
             AnalyzePowerShell(path, tab, view);
+            AnalyzeRust(path, tab, view);
             AnalyzeStandaloneSyntax(path, tab, view);
             AnalyzeGo(path, tab, view);
             AnalyzeCompose(path, tab, view);
@@ -187,6 +195,7 @@ public partial class MainWindow
                     AnalyzeLoadedDocument(path, tab, view);
                     RefreshCSharpProjectCommands();
                     RefreshPowerShellCommands();
+                    RefreshRustCommands();
                     RememberRecent(path, folder: false);
                 }
                 else

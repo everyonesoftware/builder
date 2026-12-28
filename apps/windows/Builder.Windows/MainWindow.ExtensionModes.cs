@@ -213,14 +213,16 @@ public partial class MainWindow
         var alwaysGo = ModeFor(WorkspaceLanguage.Go) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.Go] == ExtensionMode.AlwaysEnabled;
         var alwaysCSharp = ModeFor(WorkspaceLanguage.CSharp) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.CSharp] == ExtensionMode.AlwaysEnabled;
         var alwaysPowerShell = ModeFor(WorkspaceLanguage.PowerShell) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.PowerShell] == ExtensionMode.AlwaysEnabled;
-        if (alwaysGo || alwaysCSharp || alwaysPowerShell)
+        var alwaysRust = ModeFor(WorkspaceLanguage.Rust) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.Rust] == ExtensionMode.AlwaysEnabled;
+        if (alwaysGo || alwaysCSharp || alwaysPowerShell || alwaysRust)
         {
             SyncExtensionModeControls();
-            var names = string.Join(", ", new[] { alwaysGo ? "Go" : null, alwaysCSharp ? "C#/.NET" : null, alwaysPowerShell ? "PowerShell" : null }.OfType<string>());
+            var names = string.Join(", ", new[] { alwaysGo ? "Go" : null, alwaysCSharp ? "C#/.NET" : null, alwaysPowerShell ? "PowerShell" : null, alwaysRust ? "Rust" : null }.OfType<string>());
             var consequences = (alwaysGo ? "Go runs your Go toolchain. Standalone Go files still require separate approval.\n\n" : "") +
                 (alwaysCSharp ? $"{WorkspaceCSharpTrustHint}\n\n" : "") +
-                (alwaysPowerShell ? $"{WorkspacePowerShellTrustHint} Standalone files still require separate approval.\n\n" : "");
-            var confirm = alwaysGo ? ConfirmAlwaysEnabledGo : alwaysCSharp ? ConfirmAlwaysEnabledCSharp : ConfirmAlwaysEnabledPowerShell;
+                (alwaysPowerShell ? $"{WorkspacePowerShellTrustHint} Standalone files still require separate approval.\n\n" : "") +
+                (alwaysRust ? $"{WorkspaceRustTrustHint} Standalone Rust files still require separate approval.\n\n" : "");
+            var confirm = alwaysGo ? ConfirmAlwaysEnabledGo : alwaysCSharp ? ConfirmAlwaysEnabledCSharp : alwaysPowerShell ? ConfirmAlwaysEnabledPowerShell : ConfirmAlwaysEnabledRust;
             if (!(confirm?.Invoke() ?? MessageBox.Show(this,
                 $"Always enable {names} for opened folders?\n\n{consequences}Builder will use installed tools in matching folders without asking for folder approval. Choose Always enabled only if you trust the folders you open.",
                 $"Always enable {names}", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)) return false;
@@ -306,6 +308,11 @@ public partial class MainWindow
                 {
                     StopPowerShellServers(resetConsent: true);
                     RestorePowerShellFolder();
+                }
+                if (entry.Language == WorkspaceLanguage.Rust)
+                {
+                    StopRustSessions();
+                    RestoreRustFolder();
                 }
                 RefreshWorkspaceExtensionDocuments(entry);
             }

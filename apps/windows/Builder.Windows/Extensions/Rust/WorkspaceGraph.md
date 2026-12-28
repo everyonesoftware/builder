@@ -1,0 +1,19 @@
+# Native Cargo workspace graph
+
+Builder's Windows metadata producer reads a bounded, explicit subset of Cargo workspaces. It does not invoke Cargo or rustc, evaluate the workspace, consult a lockfile, read external Cargo configuration, or access the network. Unsupported workspaces return an error instead of a partial graph.
+
+## Supported input
+
+- Open and approve the **root** folder of a local, non-redirected workspace. Its `Cargo.toml` must explicitly declare `[workspace]`; a non-virtual root can also contain `[package]`. This avoids treating an arbitrary package as the root of an unknown parent workspace.
+- `[workspace]` accepts an optional string `resolver` (`"1"`, `"2"`, or `"3"`) and explicit relative member directories (`members = ["app", "crates/my-lib"]`). In-tree path dependencies are followed transitively and included as implicit workspace members. The producer rejects wildcards, intermediate or nested workspaces, `exclude`, `default-members`, and workspace inheritance.
+- A package needs a literal `name`, simple `major.minor.patch` `version`, and optionally `edition` (`2015`, `2018`, `2021`, `2024`; omitted defaults to `2015`). Only conventional `src/lib.rs` and `src/main.rs` targets are supported; either or both may be present. The binary gets an edge to its package's library. Optional publishing metadata: literal `description`, `license`, `rust-version`, a string array `authors`, and `publish = false`.
+- `[dependencies]` entries must contain a local `path` and may contain `package` to rename the dependency (`my_alias = { package = "my-lib", path = "../my-lib" }`). Leading `..` components are allowed only within the selected root. Absolute paths, globs, stream/device path syntax, redirects, name collisions, cycles, and dependency targets without libraries are rejected.
+- All other manifest fields are rejected. That includes registry/git sources, version requirements on path dependencies, features and optional dependencies, target-specific and dev/build dependencies, patches, proc macros, explicit or extra targets, and build scripts. Local `.cargo`, `rust-analyzer.toml`, `rust-project.json`, and toolchain overrides in graph paths are rejected. The producer does not synthesize a sysroot, cfg flags, build environment or generated source.
+
+## Bounds and interface
+
+`RustWorkspaceGraphBuilder.Build(root, approvedIdentity, cancellation)` returns an immutable `RustWorkspaceGraph`. The approved Windows `MsBuildLocalFile.Identity` is mandatory and is checked after pinning the selected root and its ancestors. Manifests are read and sized from guarded handles and held open during the scan. Each package has exactly one explicit source include (`<package>/src`) and an empty excludes list; unrelated folder contents are not a source root. The scan rejects redirected/unreadable paths and multiply-linked input files. Limits: 64 packages/targets and dependencies per package, 32 KiB per manifest and 512 KiB combined, 8,192 source entries, 512 pinned in-tree directories, 2 MiB per source-root file and 32 MiB combined, and bounded path length, depth and TOML parser complexity. Sizes of source-root files are inspected without reading their contents.
+
+`RustWorkspaceGraph.ToJson()` returns a standalone `JsonElement` object containing the inline rust-project `crates` array, suitable as one element of rust-analyzer's `linkedProjects`. `RustWorkspaceGraphBuilder.Rejected` (`IOException`) carries a user-facing reason; cancellation is propagated. A future isolated metadata producer can target the same graph model, with separate validation of its additional inputs.
+
+Graph production is a filesystem snapshot, **not** a read sandbox or permission grant for rust-analyzer. The worker's process and filesystem policy must separately handle source-directed paths, configuration, and changes after the producer returns. The Windows focused regression is `Builder.Windows.Tests.dll --rust-workspace-graph`.

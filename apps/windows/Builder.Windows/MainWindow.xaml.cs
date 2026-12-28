@@ -48,6 +48,7 @@ public partial class MainWindow : Window
         OpenFileItem.CommandTarget = OpenFolderItem.CommandTarget = this;
         InitializeMarkdown();
         InitializePowerShell(settingsDirectory);
+        InitializeRust(settingsDirectory);
         InitializeGo(settingsDirectory);
         InitializeCSharpSetup(settingsDirectory);
         InitializeCSharpServer();
@@ -142,6 +143,8 @@ public partial class MainWindow : Window
         RefreshCSharpProjectCommands();
         RefreshPowerShellCommands();
         RefreshMarkdownModes();
+        StopRequest(ref rustDefinition);
+        RefreshRustCommands();
         RefreshSharedMsBuild(tab);
         RefreshMsBuildInlayModes();
         if (tab == AboutTab) CheckForUpdates();
@@ -175,6 +178,7 @@ public partial class MainWindow : Window
             fileTabs.Remove(path);
             CloseGoFile(path);
             ClosePowerShellFile(path);
+            CloseRustFile(path, closing: true);
             if (IsGo(path)) UpdateWorkspaceGoIdle();
             CloseCSharpFile(path);
             if (IsCSharp(path)) UpdateCSharpIdle();
@@ -418,6 +422,7 @@ public partial class MainWindow : Window
                 {
                     RefreshCSharpProjectCommands();
                     RefreshPowerShellCommands();
+                    RefreshRustCommands();
                 }
                 view.RevealDefinition();
                 if (!request.Restoring && !view.DefinitionOnly) RememberRecent(path, folder: false);
@@ -452,6 +457,7 @@ public partial class MainWindow : Window
         AnalyzeMsBuild(path, tab, view);
         AnalyzeCSharp(path, tab, view);
         AnalyzePowerShell(path, tab, view);
+        AnalyzeRust(path, tab, view);
         AnalyzeStandaloneSyntax(path, tab, view);
         AnalyzeGo(path, tab, view);
         AnalyzeCompose(path, tab, view);
@@ -501,6 +507,7 @@ public partial class MainWindow : Window
         workspaceGoApprovalMonitor.Stop();
         StopGo();
         StopPowerShellServers(resetConsent: true);
+        StopRustSessions();
         foreach (var tab in pendingEditAnalysis.Keys.ToArray()) CancelEditAnalysis(tab);
         ReleaseCSharpProject();
         workspaceFolder?.Dispose();

@@ -14,6 +14,7 @@ namespace Builder.Windows.Extensions;
 internal sealed class ExtensionProcess : IDisposable
 {
     private const uint KillOnJobClose = 0x2000;
+    private const uint LimitActiveProcesses = 0x0008;
     private const int ExtendedLimitInformation = 9;
     private readonly SafeFileHandle job;
     private readonly SafeProcessHandle worker;
@@ -34,7 +35,7 @@ internal sealed class ExtensionProcess : IDisposable
         return start;
     }
 
-    internal ExtensionProcess(ProcessStartInfo start, bool overlappedInput = false)
+    internal ExtensionProcess(ProcessStartInfo start, bool overlappedInput = false, bool singleProcess = false)
     {
         if (start.UseShellExecute || !start.RedirectStandardInput || !start.RedirectStandardOutput ||
             !Path.IsPathFullyQualified(start.FileName))
@@ -44,7 +45,11 @@ internal sealed class ExtensionProcess : IDisposable
         try
         {
             if (job.IsInvalid) throw new Win32Exception();
-            var limits = new ExtendedLimits { Basic = new() { LimitFlags = KillOnJobClose } };
+            var limits = new ExtendedLimits { Basic = new()
+            {
+                LimitFlags = KillOnJobClose | (singleProcess ? LimitActiveProcesses : 0),
+                ActiveProcessLimit = singleProcess ? 1u : 0,
+            } };
             if (!SetInformationJobObject(job, ExtendedLimitInformation, ref limits, (uint)Marshal.SizeOf<ExtendedLimits>()))
                 throw new Win32Exception();
             NamedPipeClientStream? connectedInput = null;
