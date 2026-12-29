@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows.Threading;
+using Builder.Extensions.CSharp;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
@@ -16,8 +17,7 @@ public partial class MainWindow
         public volatile bool WarmupRejected;
     }
 
-    private static bool MatchesCSharpWorkspace(string path) => IsCSharp(path) ||
-        Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".sln" or ".slnx";
+    private static bool MatchesCSharpWorkspace(string path) => CSharpProjectFiles.Matches(path);
 
     private string? CSharpFolderFor(string path) => appliedWorkspaceExtensionRoot is { } root &&
         appliedWorkspaceExtensionFolder is { } folder && workspaceFolder == folder &&
@@ -84,7 +84,7 @@ public partial class MainWindow
         var revision = folder.InventoryRevision;
         bool Authorized() => ReferenceEquals(csharpGrant, grant) && DurableCSharpMode() == mode &&
             (mode != ExtensionMode.FolderApproval || HasWorkspaceExtensionApproval(root, approval));
-        var server = new CSharpLanguageServer(executable, root, identity, () =>
+        var server = CSharpHost.Create(executable, root, identity, () =>
         {
             if (!Authorized()) return false;
             if (mode != ExtensionMode.AlwaysEnabled || documentDemand || evidence is not null &&
@@ -128,11 +128,7 @@ public partial class MainWindow
     {
         var candidates = folder.Children.Select(node => node.Entry).Where(entry => entry is { IsFolder: false })
             .Select(entry => entry!.Path).Where(IsRegularExtensionFile).ToArray();
-        var solutions = candidates.Where(path => Path.GetExtension(path).ToLowerInvariant() is ".sln" or ".slnx").Take(2).ToArray();
-        if (solutions.Length == 1) return solutions[0];
-        if (solutions.Length != 0) return null;
-        var projects = candidates.Where(path => Path.GetExtension(path).Equals(".csproj", StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
-        return projects.Length == 1 ? projects[0] : null;
+        return CSharpProjectFiles.PickDefault(candidates);
     }
 
     private bool csharpServerFailed;

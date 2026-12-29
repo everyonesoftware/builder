@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Builder.Extensions.CSharp;
 using Builder.Windows.Extensions;
 using Microsoft.Win32;
 
@@ -323,7 +324,7 @@ public partial class MainWindow
         if (action != CSharpProjectAction.Diagnostics) await server.AnalyzeAsync(path, text, ++csharpVersion, token);
         if (action == CSharpProjectAction.Info)
         {
-            var hover = (await server.HoverAsync(path, text, offset, token))?.Documentation;
+            var hover = (await server.HoverAsync(path, text, offset, token)).ToViewport()?.Documentation;
             return new(hover is null ? "No symbol information at the caret." :
                 string.Join("\n", new[] { hover.Signature, hover.Description }.Where(value => !string.IsNullOrWhiteSpace(value))), []);
         }

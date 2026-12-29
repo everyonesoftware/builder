@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using Builder.Extensions.CSharp;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
@@ -88,7 +89,7 @@ public partial class MainWindow
         RenderWorkspaceExtensions();
     }
 
-    private static bool IsCSharp(string path) => Path.GetExtension(path).Equals(".cs", StringComparison.OrdinalIgnoreCase);
+    private static bool IsCSharp(string path) => CSharpProjectFiles.IsSource(path);
 
     private CSharpLanguageServer? CSharpServerFor(string path) => csharpEnabled && csharpServer is { } server &&
         CSharpFolderFor(path) is { } root && CSharpProjectAllowed(root) ? server : null;
@@ -114,9 +115,9 @@ public partial class MainWindow
         TryLoadDefaultCSharpProject(server);
         try
         {
-            var tokens = await server.AnalyzeAsync(path, document.Text, version, cancellation);
+            var tokens = (await server.AnalyzeAsync(path, document.Text, version, cancellation)).ToViewport();
             if (!IsCurrent()) return;
-            var diagnostics = await server.DiagnosticsAsync(path, document.Text, version, cancellation);
+            var diagnostics = (await server.DiagnosticsAsync(path, document.Text, version, cancellation)).ToViewport();
             if (!IsCurrent()) return;
             // Publish one set of annotations for the current buffer, not a tokens-only frame.
             view.ShowCSharp(tokens, diagnostics);
@@ -126,7 +127,7 @@ public partial class MainWindow
                 if (!IsCurrent()) return null;
                 try
                 {
-                    var hover = await server.HoverAsync(path, document.Text, offset, token);
+                    var hover = (await server.HoverAsync(path, document.Text, offset, token)).ToViewport();
                     return IsCurrent() ? hover : null;
                 }
                 catch (Exception error) when (GoError(error)) { return null; }

@@ -26,11 +26,13 @@ public interface IAsyncSourceAnalysisExtension
     Task<SourceAnalysis?> AnalyzeAsync(IExtensionDocument document, CancellationToken cancellation);
 }
 
-public enum SourceHighlightKind { Key, QuotedValue, PlainValue, Alias, Comment, Heading, Link, Emphasis, Code, Markup, Keyword }
+public enum SourceHighlightKind { Key, QuotedValue, PlainValue, Alias, Comment, Heading, Link, Emphasis, Code, Markup, Keyword, Type }
 
 // Offsets and lengths are UTF-16 code units in the supplied snapshot. A diagnostic may mark an insertion point.
 public readonly record struct SourceHighlight(int Start, int Length, SourceHighlightKind Kind);
 public readonly record struct SourceDiagnostic(int Start, int Length, string Message, bool IsError = false);
+// Hover text for a symbol, as a language server reports it, with no documentation link.
+public readonly record struct SourceSymbolHover(int Start, int Length, string Title, string Signature, string Description);
 public sealed record SourceDocumentation(string Name, string Description, Uri Link, string LinkLabel);
 public readonly record struct SourceHover(int Start, int Length, SourceDocumentation Documentation);
 

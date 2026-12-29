@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Core/Builder.Core.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Api/Builder.Extensions.Api.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.CSharp/Builder.Extensions.CSharp.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Compose/Builder.Extensions.Compose.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Json/Builder.Extensions.Json.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Lsp/Builder.Extensions.Lsp.csproj" /></ItemGroup>

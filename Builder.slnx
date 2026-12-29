@@ -2,6 +2,7 @@
   <Project Path="apps/windows/Builder.Windows/Builder.Windows.csproj" />
   <Project Path="src/Builder.Core/Builder.Core.csproj" />
   <Project Path="src/Builder.Extensions.Api/Builder.Extensions.Api.csproj" />
+  <Project Path="src/Builder.Extensions.CSharp/Builder.Extensions.CSharp.csproj" />
   <Project Path="src/Builder.Extensions.Compose/Builder.Extensions.Compose.csproj" />
   <Project Path="src/Builder.Extensions.Json/Builder.Extensions.Json.csproj" />
   <Project Path="src/Builder.Extensions.Lsp/Builder.Extensions.Lsp.csproj" />

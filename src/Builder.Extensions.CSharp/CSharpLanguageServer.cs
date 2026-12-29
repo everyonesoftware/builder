@@ -1,11 +1,13 @@
 using System.Diagnostics;
-using System.IO;
 using System.Text.Json;
+using Builder.Extensions.Api;
 using Builder.Extensions.Lsp;
+using static Builder.Extensions.Lsp.LspEditorPayload;
 using static Builder.Extensions.Lsp.LspJson;
-using static Builder.Windows.Extensions.GoLspPayload;
+using Launch = System.Func<System.Diagnostics.ProcessStartInfo, System.Action<string, System.Text.Json.JsonElement>,
+    System.Func<string, System.Text.Json.JsonElement, (bool Supported, object? Result)>, Builder.Extensions.Lsp.IGuardedLspClientTransport>;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.CSharp;
 
 internal sealed record CSharpLanguageLocation(string Path, int Line, int Column);
 
@@ -13,13 +15,10 @@ internal sealed record CSharpLanguageLocation(string Path, int Line, int Column)
 internal sealed class CSharpLanguageServer : IDisposable
 {
     internal const int MaxSourceLength = 1024 * 1024;
-    private readonly string executable, root, rootPrefix, rootUri;
-    private readonly MsBuildLocalFile.Identity identity;
-    private readonly Func<bool> canStart;
-    private readonly Func<bool> canUse;
-    private readonly Func<IDisposable>? lockDurablePolicy;
-    private readonly Func<Stream, Stream>? wrapOutput;
-    private readonly object launchLock;
+    private readonly string executable, rootUri;
+    private readonly IExtensionWorkspace workspace;
+    private readonly IExtensionGrant grant;
+    private readonly Launch launch;
     private readonly object sync = new();
     private readonly SemaphoreSlim documentOrder = new(1);
     private readonly SemaphoreSlim projectOrder = new(1);
@@ -28,24 +27,19 @@ internal sealed class CSharpLanguageServer : IDisposable
     private readonly TaskCompletionSource configurationRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource? projectLoaded;
     private Task<Session>? startup;
-    private WindowsLspTransport? transport;
+    private IGuardedLspClientTransport? transport;
     private IDisposable? rootPins;
     private int wireVersion;
 
-    internal CSharpLanguageServer(string executable, string root, MsBuildLocalFile.Identity identity,
-        Func<bool> canStart, object launchLock, Func<bool>? canUse = null, Func<IDisposable>? lockDurablePolicy = null,
-        Func<Stream, Stream>? wrapOutput = null)
+    // The host supplies the executable it installed, the folder, the user's permission and the process.
+    internal CSharpLanguageServer(string executable, IExtensionWorkspace workspace, IExtensionGrant grant, Launch launch)
     {
-        this.executable = RequireLocal(executable);
-        this.root = Path.TrimEndingDirectorySeparator(RequireLocal(root));
-        rootPrefix = this.root + Path.DirectorySeparatorChar;
-        rootUri = new Uri(this.root).AbsoluteUri;
-        this.identity = identity;
-        this.canStart = canStart;
-        this.canUse = canUse ?? canStart;
-        this.lockDurablePolicy = lockDurablePolicy;
-        this.launchLock = launchLock;
-        this.wrapOutput = wrapOutput;
+        this.executable = Path.IsPathFullyQualified(executable)
+            ? executable : throw new ArgumentException("A fully qualified local path is required.", nameof(executable));
+        this.workspace = workspace;
+        this.grant = grant;
+        this.launch = launch;
+        rootUri = new Uri(workspace.Root).AbsoluteUri;
     }
 
     // Roslyn may initially return partial semantic tokens and refresh them after compilation.
@@ -90,10 +84,10 @@ internal sealed class CSharpLanguageServer : IDisposable
     // Completion means Roslyn finished initial loading, not that every project evaluated successfully.
     internal async Task OpenProjectAsync(string path, CancellationToken cancellation)
     {
-        var file = LocalPath(path);
-        var extension = file is null ? "" : Path.GetExtension(file).ToLowerInvariant();
-        if (file is null || extension is not (".csproj" or ".sln" or ".slnx"))
+        var file = workspace.Resolve(path);
+        if (file is null || !CSharpProjectFiles.IsProjectOrSolution(file))
             throw new ArgumentException("Choose a C# project or solution in the approved folder.", nameof(path));
+        var extension = Path.GetExtension(file).ToLowerInvariant();
         using var budget = Budget(cancellation, 60);
         var ct = budget.Token;
         await projectOrder.WaitAsync(ct).ConfigureAwait(false);
@@ -103,10 +97,7 @@ internal sealed class CSharpLanguageServer : IDisposable
                 throw new IOException("The approved C# language server is not running.");
             // Roslyn reopens this path independently. Keep its whole parent chain
             // and the exact file immutable until Roslyn acknowledges loading it.
-            var parent = Path.GetDirectoryName(file)!;
-            var parentId = MsBuildLocalFile.DirectoryIdentity(parent) ?? throw new IOException("The C# project directory is unavailable.");
-            using var projectPins = MsBuildLocalFile.PinDirectoryPath(parent, parentId);
-            using var entry = MsBuildLocalFile.TryOpen(file, out _, ignoreCase: false, pin: true, reportSharingViolation: true) ??
+            using var entry = workspace.HoldFile(file) ??
                 throw new IOException("The C# project or solution is not a regular local file.");
             var uri = new Uri(file).AbsoluteUri;
             var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -137,19 +128,19 @@ internal sealed class CSharpLanguageServer : IDisposable
         finally { projectOrder.Release(); }
     }
 
-    internal Task<HighlightSpan[]> AnalyzeAsync(string path, string source, int version, CancellationToken cancellation) =>
+    internal Task<SourceHighlight[]> AnalyzeAsync(string path, string source, int version, CancellationToken cancellation) =>
         DocumentRequestAsync(path, source, version, null, "textDocument/semanticTokens/full",
             (result, snapshot, session, ct) => Highlights(result, snapshot.Positions, session.Legend, ct), [], cancellation);
 
     internal Task<SourceDiagnostic[]> DiagnosticsAsync(string path, string source, int version, CancellationToken cancellation) =>
         DocumentRequestAsync(path, source, version, null, "textDocument/diagnostic",
             (result, snapshot, _, _) => String(result, "kind") == "full" && TryProperty(result, "items", out var items) && items.ValueKind == JsonValueKind.Array
-                ? GoLspPayload.Diagnostics(JsonSerializer.SerializeToElement(items.EnumerateArray()
+                ? LspEditorPayload.Diagnostics(JsonSerializer.SerializeToElement(items.EnumerateArray()
                     .Where(item => !TryInt(item, "severity", out var severity) || severity is 1 or 2).Take(1024).ToArray()), snapshot.Positions) : [], [], cancellation);
 
-    internal Task<DocumentationSpan?> HoverAsync(string path, string source, int offset, CancellationToken cancellation) =>
+    internal Task<SourceSymbolHover?> HoverAsync(string path, string source, int offset, CancellationToken cancellation) =>
         DocumentRequestAsync(path, source, null, offset, "textDocument/hover",
-            (result, snapshot, _, _) => Hover(result, snapshot.Positions, snapshot.Source, offset), null, cancellation);
+            (result, snapshot, _, _) => Hover(result, snapshot.Positions, snapshot.Source, offset, "C#"), null, cancellation);
 
     internal Task<CSharpLanguageLocation[]> DefinitionAsync(string path, string source, int offset, CancellationToken cancellation) =>
         DocumentRequestAsync(path, source, null, offset, "textDocument/definition", (result, _, _, ct) => Locations(result, ct), [], cancellation);
@@ -179,7 +170,7 @@ internal sealed class CSharpLanguageServer : IDisposable
             var releaseOrder = true;
             try
             {
-                if (await StartedSessionAsync(ct).ConfigureAwait(false) is not { DocumentSymbols: true } started || !canUse()) return default;
+                if (await StartedSessionAsync(ct).ConfigureAwait(false) is not { DocumentSymbols: true } started || !grant.IsGranted) return default;
                 session = started;
                 Snapshot? previous;
                 lock (sync)
@@ -224,7 +215,7 @@ internal sealed class CSharpLanguageServer : IDisposable
             try
             {
                 ct.ThrowIfCancellationRequested();
-                if (!canUse()) return default;
+                if (!grant.IsGranted) return default;
                 lock (sync) return result.ValueKind != JsonValueKind.Undefined && IsCurrent(session, snapshot) &&
                     documents[file].Version == snapshot.Version ? (result, snapshot.Source) : default;
             }
@@ -239,22 +230,10 @@ internal sealed class CSharpLanguageServer : IDisposable
 
     private async Task<(JsonElement Response, string? Text)> DiskSymbolsAsync(Session session, string file, CancellationToken cancellation)
     {
-        var parent = Path.GetDirectoryName(file)!;
-        if (MsBuildLocalFile.DirectoryIdentity(parent) is not { } parentIdentity) return default;
-        IDisposable pins;
-        try { pins = MsBuildLocalFile.PinDirectoryPath(parent, parentIdentity); }
-        catch (IOException) { return default; }
-        using (pins)
-        using (var safeFile = MsBuildLocalFile.TryOpen(file, out _, ignoreCase: false, pin: true))
+        using (var held = workspace.HoldSource(file, MaxSourceLength, cancellation))
         {
-            if (safeFile is null || safeFile.Length > 4L * MaxSourceLength + 4) return default;
-            string text;
-            try
-            {
-                text = Builder.Core.TextDocument.Read(safeFile, cancellation).Text;
-                if (text.Length > MaxSourceLength) return default;
-            }
-            catch (InvalidDataException) { return default; }
+            if (held is null) return default;
+            var text = held.Text;
 
             // A project can cache an older SourceText for a closed file even while this handle is pinned.
             // Give Roslyn the verified text as a temporary overlay, with documentOrder held until it closes.
@@ -298,7 +277,7 @@ internal sealed class CSharpLanguageServer : IDisposable
                 }
             }
             cancellation.ThrowIfCancellationRequested();
-            return result.ValueKind != JsonValueKind.Undefined && !session.Rpc.IsStopped && canUse() ? (result, text) : default;
+            return result.ValueKind != JsonValueKind.Undefined && !session.Rpc.IsStopped && grant.IsGranted ? (result, text) : default;
 
             async Task StopAndDrainAsync()
             {
@@ -321,17 +300,13 @@ internal sealed class CSharpLanguageServer : IDisposable
     private ValueTask? DispatchApprovedFrame(Session session, CancellationToken responseCancellation, CancellationToken callerCancellation,
         Func<ValueTask> write)
     {
-        lock (launchLock)
+        ValueTask? written = null;
+        grant.TryUse(() =>
         {
-            if (callerCancellation.IsCancellationRequested || responseCancellation.IsCancellationRequested || session.Rpc.IsStopped)
-                return null;
-            IDisposable? policy;
-            try { policy = lockDurablePolicy?.Invoke(); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
-            using (policy)
-                return canUse() && !callerCancellation.IsCancellationRequested && !responseCancellation.IsCancellationRequested && !session.Rpc.IsStopped
-                    ? write() : null;
-        }
+            if (!callerCancellation.IsCancellationRequested && !responseCancellation.IsCancellationRequested && !session.Rpc.IsStopped)
+                written = write();
+        });
+        return written;
     }
 
     private async Task<T> DocumentRequestAsync<T>(string path, string source, int? version, int? offset, string method,
@@ -354,7 +329,7 @@ internal sealed class CSharpLanguageServer : IDisposable
             await documentOrder.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                if (await StartedSessionAsync(ct).ConfigureAwait(false) is not { } started || !canUse()) return empty;
+                if (await StartedSessionAsync(ct).ConfigureAwait(false) is not { } started || !grant.IsGranted) return empty;
                 session = started;
                 Snapshot? previous;
                 lock (sync) documents.TryGetValue(file, out previous);
@@ -369,8 +344,7 @@ internal sealed class CSharpLanguageServer : IDisposable
                     if (previous is not null && (newVersion < previous.Version || (newVersion == previous.Version && previous.Source != source))) return empty;
                     if (previous is null)
                     {
-                        using var safeFile = await Task.Run(() => MsBuildLocalFile.TryOpen(file, out _, ignoreCase: false), ct).ConfigureAwait(false);
-                        if (safeFile is null) return empty;
+                        if (!await Task.Run(() => workspace.IsRegularFile(file), ct).ConfigureAwait(false)) return empty;
                     }
                     snapshot = previous is not null && previous.Source == source ? previous with { Version = newVersion } :
                         new(file, new Uri(file).AbsoluteUri, source, newVersion, checked(++wireVersion), Positions(source));
@@ -428,7 +402,7 @@ internal sealed class CSharpLanguageServer : IDisposable
             await documentOrder.WaitAsync(lifetime.Token).ConfigureAwait(false);
             try
             {
-                WindowsLspTransport? rpc;
+                IGuardedLspClientTransport? rpc;
                 Snapshot snapshot;
                 lock (sync)
                 {
@@ -459,25 +433,26 @@ internal sealed class CSharpLanguageServer : IDisposable
 
     private async Task<Session> StartAsync()
     {
-        WindowsLspTransport rpc;
+        IGuardedLspClientTransport? started = null;
         var start = StartInfo();
-        lock (launchLock)
-        lock (sync)
+        if (!grant.TryStart(() =>
         {
-            lifetime.Token.ThrowIfCancellationRequested();
-            using var policy = lockDurablePolicy?.Invoke();
-            if (!canStart()) throw new IOException("C# folder approval was revoked before startup.");
-            rootPins = MsBuildLocalFile.PinDirectoryPath(root, identity);
-            try { rpc = transport = new(start, Notification, ClientRequest, guardedDispatch: true, wrapOutput); }
-            catch { rootPins.Dispose(); rootPins = null; throw; }
-        }
+            lock (sync)
+            {
+                lifetime.Token.ThrowIfCancellationRequested();
+                rootPins = workspace.HoldRoot();
+                try { started = transport = launch(start, Notification, ClientRequest); }
+                catch { rootPins.Dispose(); rootPins = null; throw; }
+            }
+        })) throw new IOException("C# folder approval was revoked before startup.");
+        var rpc = started!;
         using var budget = Budget(CancellationToken.None, 20);
         try
         {
             var request = await rpc.BeginRequestAsync("initialize", new
             {
                 processId = Environment.ProcessId, rootUri,
-                workspaceFolders = new[] { new { uri = rootUri, name = Path.GetFileName(root) } },
+                workspaceFolders = new[] { new { uri = rootUri, name = Path.GetFileName(workspace.Root) } },
                 initializationOptions = new { autoLoadProjects = 0 },
                 capabilities = new
                 {
@@ -583,7 +558,7 @@ internal sealed class CSharpLanguageServer : IDisposable
         return budget;
     }
 
-    private static async Task WaitForAsync(WindowsLspTransport rpc, Task signal, CancellationToken cancellation)
+    private static async Task WaitForAsync(IGuardedLspClientTransport rpc, Task signal, CancellationToken cancellation)
     {
         await Task.WhenAny(signal, rpc.Completion).WaitAsync(cancellation).ConfigureAwait(false);
         if (!signal.IsCompletedSuccessfully || rpc.IsStopped) throw new IOException("The C# language server connection closed.");
@@ -614,32 +589,10 @@ internal sealed class CSharpLanguageServer : IDisposable
         // The pinned Roslyn server percent-encodes the drive colon in result URIs.
         var decoded = Uri.UnescapeDataString(uri.AbsolutePath);
         if (decoded.StartsWith('/')) decoded = decoded[1..];
-        if (LocalDocument(decoded) is not { } file) return null;
-        using var stream = MsBuildLocalFile.TryOpen(file, out _, ignoreCase: false);
-        return stream is null ? null : new(file, line, column);
+        return LocalDocument(decoded) is { } file && workspace.IsRegularFile(file) ? new(file, line, column) : null;
     }
 
-    private string? LocalDocument(string path) => LocalPath(path) is { } full &&
-        Path.GetExtension(full).Equals(".cs", StringComparison.OrdinalIgnoreCase) ? full : null;
-
-    private string? LocalPath(string path)
-    {
-        if (!MsBuildLocalFile.IsLocalPath(path)) return null;
-        try
-        {
-            var full = NormalizeDrive(Path.GetFullPath(path));
-            if (full.StartsWith(rootPrefix, StringComparison.Ordinal)) return full;
-            if (!full.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) ||
-                MsBuildLocalFile.DirectoryIdentity(full[..root.Length]) != identity) return null;
-            // Only canonicalize the approved root. Case-sensitive child names are distinct.
-            return rootPrefix + full[rootPrefix.Length..];
-        }
-        catch (ArgumentException) { return null; }
-    }
-
-    private static string NormalizeDrive(string path) => char.ToUpperInvariant(path[0]) + path[1..];
-    private static string RequireLocal(string path) => MsBuildLocalFile.IsLocalPath(path)
-        ? NormalizeDrive(Path.GetFullPath(path)) : throw new ArgumentException("A fully qualified local path is required.", nameof(path));
+    private string? LocalDocument(string path) => workspace.Resolve(path) is { } full && CSharpProjectFiles.IsSource(full) ? full : null;
 
     private static LfLspPositions Positions(string source)
     {
@@ -673,6 +626,6 @@ internal sealed class CSharpLanguageServer : IDisposable
         }
     }
 
-    private sealed record Session(WindowsLspTransport Rpc, string[] Legend, bool DocumentSymbols);
+    private sealed record Session(IGuardedLspClientTransport Rpc, string[] Legend, bool DocumentSymbols);
     private sealed record Snapshot(string Path, string Uri, string Source, int Version, int WireVersion, LfLspPositions Positions);
 }

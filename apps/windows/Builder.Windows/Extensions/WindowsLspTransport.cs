@@ -7,7 +7,7 @@ using static Builder.Extensions.Lsp.LspJson;
 
 namespace Builder.Windows.Extensions;
 
-internal sealed class WindowsLspTransport : ILspClientTransport
+internal sealed class WindowsLspTransport : IGuardedLspClientTransport
 {
     private readonly ExtensionProcess process;
     private readonly LspConnection wire;
@@ -45,7 +45,7 @@ internal sealed class WindowsLspTransport : ILspClientTransport
     public Task NotifyAsync(string method, object parameters) =>
         SendAsync(new { jsonrpc = "2.0", method, @params = parameters });
 
-    internal Task<bool> TryNotifyAsync(string method, object parameters, Func<Func<ValueTask>, ValueTask?> dispatch) =>
+    public Task<bool> TryNotifyAsync(string method, object parameters, Func<Func<ValueTask>, ValueTask?> dispatch) =>
         SendAsync(new { jsonrpc = "2.0", method, @params = parameters }, dispatch);
 
     // Finish the write before the caller releases its document-order gate, but let
@@ -53,7 +53,7 @@ internal sealed class WindowsLspTransport : ILspClientTransport
     public async Task<Task<JsonElement>> BeginRequestAsync(string method, object parameters, CancellationToken cancellation) =>
         (await BeginRequestCoreAsync(method, parameters, cancellation, null).ConfigureAwait(false))!;
 
-    internal Task<Task<JsonElement>?> TryBeginRequestAsync(string method, object parameters, CancellationToken cancellation,
+    public Task<Task<JsonElement>?> TryBeginRequestAsync(string method, object parameters, CancellationToken cancellation,
         Func<Func<ValueTask>, ValueTask?> dispatch) => BeginRequestCoreAsync(method, parameters, cancellation, dispatch);
 
     private async Task<Task<JsonElement>?> BeginRequestCoreAsync(string method, object parameters, CancellationToken cancellation,
