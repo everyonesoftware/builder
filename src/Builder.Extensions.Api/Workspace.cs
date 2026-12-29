@@ -14,6 +14,12 @@ public interface IExtensionWorkspace
 
     bool IsRegularFile(string path);
 
+    /// <summary>
+    /// Lists the folder's files that <paramref name="include"/> accepts, without following redirections or
+    /// entering directories that <paramref name="skipDirectory"/> accepts. Both are given names, not paths.
+    /// </summary>
+    WorkspaceFiles ListFiles(Func<string, bool> include, Func<string, bool> skipDirectory, int maxEntries, CancellationToken cancellation);
+
     /// <summary>Keeps the folder from being renamed or replaced until disposed.</summary>
     IDisposable HoldRoot();
 
@@ -23,6 +29,10 @@ public interface IExtensionWorkspace
     /// <summary>Holds a file and reads it. Returns null if it can't be verified or is longer than <paramref name="maxLength"/>.</summary>
     IHeldSource? HoldSource(string path, int maxLength, CancellationToken cancellation);
 }
+
+/// <param name="Paths">Full paths in ordinal order.</param>
+/// <param name="Complete">False if something couldn't be listed or there were too many entries.</param>
+public sealed record WorkspaceFiles(IReadOnlyList<string> Paths, bool Complete);
 
 /// <summary>The text of a file that stays unchanged on disk until disposed.</summary>
 public interface IHeldSource : IDisposable

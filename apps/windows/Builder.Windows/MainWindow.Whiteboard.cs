@@ -1,7 +1,9 @@
-using System.Text.Json;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
-using Builder.Extensions.Lsp;
+using Builder.Core;
+using Builder.Extensions.Api;
+using Builder.Extensions.CSharp;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
@@ -14,6 +16,9 @@ public partial class MainWindow
     public FrameworkElement? WhiteboardTabActions => (FrameworkElement?)GetValue(WhiteboardTabActionsProperty);
 
     private MsBuildLocalFile.Identity? whiteboardFolderIdentity;
+    private ICodeStructureProvider? codeStructure;
+    private IExtensionWorkspace? codeStructureFolder;
+    private (string, MsBuildLocalFile.Identity, ExtensionMode)? codeStructureKey;
     private ProjectWhiteboardView? ActiveWhiteboard => DocumentTabs.Items.OfType<TabItem>()
         .Select(tab => tab.Content).OfType<ProjectWhiteboardView>().FirstOrDefault();
 
@@ -22,22 +27,21 @@ public partial class MainWindow
         if (DocumentTabs.Items.OfType<TabItem>().FirstOrDefault(tab => tab.Content is ProjectWhiteboardView) is { } existing)
         {
             OpenToolTab(existing);
-            ((ProjectWhiteboardView)existing.Content).RefreshFileSymbols();
             return;
         }
 
-        var view = new ProjectWhiteboardView { DocumentSymbols = QueryWhiteboardSymbolsAsync };
+        var view = new ProjectWhiteboardView();
         var tab = new TabItem
         {
             Header = "Project Whiteboard", HeaderTemplate = (DataTemplate)FindResource("DocumentTabHeader"), Content = view,
         };
         view.Navigating += () => { if (tab.IsSelected) RememberNavigationOrigin(tab); };
-        view.SourceRequested += async (source, graph, token) =>
+        view.SourceRequested += async (source, token) =>
         {
-            if (!tab.IsSelected) return;
+            if (!tab.IsSelected || codeStructureFolder is not { } folder) return;
             try
             {
-                var snapshot = await Task.Run(() => graph.Workspace.ReadSource(source, token), token);
+                var snapshot = await Task.Run(() => ReadWhiteboardSource(folder, source.Path, token), token);
                 if (!StillCurrent()) return;
                 var destination = source.Path;
                 if (fileTabs.TryGetValue(destination, out var exact))
@@ -59,13 +63,6 @@ public partial class MainWindow
                         break;
                     }
                 }
-                var buffer = fileTabs.TryGetValue(destination, out var existing) &&
-                    existing.Content is FileDocumentView { Document: { } loaded } ? loaded : null;
-                if (source.LiveText is { } mapped && mapped != (buffer?.Text ?? snapshot.Text))
-                {
-                    view.ShowSourceError();
-                    return;
-                }
                 await OpenFileAsync(destination, sourceLine: source.Line, sourceColumn: source.Column, verifiedSearchDocument: snapshot);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -73,61 +70,82 @@ public partial class MainWindow
             {
                 if (StillCurrent()) view.ShowSourceError();
             }
-            // A source-index upgrade does not invalidate a verified manifest from the same overview.
             bool StillCurrent() => !token.IsCancellationRequested && tab.IsSelected;
         };
         OpenToolTab(tab);
         RefreshWhiteboardScope();
     }
 
-    private void RefreshWhiteboardScope(bool resumeReload = false)
+    private static TextDocument ReadWhiteboardSource(IExtensionWorkspace folder, string path, CancellationToken token)
     {
+        using var root = folder.HoldRoot();
+        var parent = Path.GetDirectoryName(path)!;
+        if (folder.Resolve(path) != path || MsBuildLocalFile.DirectoryIdentity(parent) is not { } identity)
+            throw new IOException("This file is no longer in the folder.");
+        using var pin = MsBuildLocalFile.PinDirectoryPath(parent, identity);
+        using var stream = MsBuildLocalFile.TryOpen(path, out _, ignoreCase: false);
+        if (stream is null) throw new IOException("This file is no longer a regular file.");
+        return TextDocument.Read(stream, token);
+    }
+
+    // The model is built as soon as the folder is approved, so it is ready before the board is opened.
+    private void UpdateCodeStructure()
+    {
+        var wanted = workspacePath is { } root && csharpEnabled && appliedWorkspaceExtensionRoot == root &&
+            whiteboardFolderIdentity is { } identity && appliedWorkspaceExtensionIdentity == identity && CSharpProjectAllowed(root) &&
+            // "Always enabled" waits until the folder has C# in it, or the user asks to see it.
+            (ModeFor(WorkspaceLanguage.CSharp) != ExtensionMode.AlwaysEnabled || codeStructure is not null || ActiveWhiteboard is not null ||
+                workspaceExtensionMatches.ContainsKey(WorkspaceLanguage.CSharp))
+            ? (root, identity, ModeFor(WorkspaceLanguage.CSharp)) : ((string, MsBuildLocalFile.Identity, ExtensionMode)?)null;
+        if (wanted == codeStructureKey) return;
+        codeStructure?.Dispose();
+        codeStructure = null;
+        codeStructureFolder = null;
+        codeStructureKey = wanted;
+        if (wanted is not var (folderRoot, folderIdentity, mode)) return;
+
+        var approval = WorkspaceExtensionApprovalPath(folderIdentity, WorkspaceLanguage.CSharp);
+        bool Authorized() => DurableCSharpMode() == mode &&
+            (mode != ExtensionMode.FolderApproval || HasWorkspaceExtensionApproval(folderRoot, approval));
+        codeStructureFolder = new LocalExtensionWorkspace(folderRoot, folderIdentity);
+        codeStructure = new CSharpCodeStructure();
+        codeStructure.Start(codeStructureFolder, new ExtensionGrant(Authorized, goLaunchPolicyLock, lockDurablePolicy: LockExtensionModeStore));
+        foreach (var (path, tab) in fileTabs)
+            if (tab.Content is FileDocumentView { IsDirty: true, AnalysisDocument: { } document })
+                codeStructure.DocumentChanged(path, document.Text);
+    }
+
+    private void CloseCodeStructure()
+    {
+        codeStructure?.Dispose();
+        codeStructure = null;
+        codeStructureFolder = null;
+        codeStructureKey = null;
+    }
+
+    private void RefreshWhiteboardScope()
+    {
+        UpdateCodeStructure();
         if (ActiveWhiteboard is not { } board) return;
-        var block = WhiteboardLanguageServerBlock(out var pendingReload);
-        if (board.SetFolder(workspacePath, whiteboardFolderIdentity, block, pendingReload || (resumeReload && block is null)))
+        var name = workspacePath is { } root ? Path.GetFileName(root) is { Length: > 0 } leaf ? leaf : root : "";
+        if (board.SetSource(codeStructure, name, WhiteboardBlock()))
             RemoveNavigationStops(stop => stop.Tab.Content is ProjectWhiteboardView);
     }
 
-    private string? WhiteboardLanguageServerBlock(out bool pendingReload)
+    private string? WhiteboardBlock()
     {
-        pendingReload = false;
-        if (workspacePath is not { } root) return null;
+        if (workspacePath is not { } root) return "Open a folder to map its code.";
         if (!csharpEnabled) return "Enable C#/.NET in View → Extensions to use Project Whiteboard.";
         if (appliedWorkspaceExtensionRoot != root || appliedWorkspaceExtensionIdentity != whiteboardFolderIdentity)
-            return "Waiting for the folder’s language server…";
-        if (!CSharpProjectAllowed(root)) return "Open the folder’s Extensions menu and approve C#/.NET to use Project Whiteboard.";
-        if (roslynExecutable is null) return "Open View → Extensions → Set up C#/.NET to install the language server.";
-        if (csharpServerProblem is { } problem) return problem;
-        pendingReload = csharpProjectReloading;
-        if (csharpProjectLoad is not null || pendingReload) return "Waiting for the C# language server to load the project…";
-        if (csharpProjectPath is not null && csharpServer is { } server)
-            return server.SupportsDocumentSymbols switch
-            {
-                true => null,
-                false => "The C# language server does not support document symbols.",
-                _ => "Waiting for the C# language server to initialize…",
-            };
-        return "Choose View → Load C# Project or Solution to use Project Whiteboard.";
-    }
-
-    private async Task<(LspDocumentSymbol[] Symbols, string? LiveText)?> QueryWhiteboardSymbolsAsync(string path, CancellationToken token)
-    {
-        if (WhiteboardLanguageServerBlock(out _) is not null || CSharpServerFor(path) is not { SupportsDocumentSymbols: true } server) return null;
-        string? CurrentText() => fileTabs.TryGetValue(path, out var tab) && tab.Content is FileDocumentView { AnalysisDocument: { } source }
-            ? source.Text : null;
-        var liveText = CurrentText();
-        var (response, analyzedText) = await server.WhiteboardDocumentSnapshotAsync(path, liveText, null, token);
-        token.ThrowIfCancellationRequested();
-        if (server != CSharpServerFor(path) || WhiteboardLanguageServerBlock(out _) is not null || liveText != CurrentText() ||
-            response.ValueKind != JsonValueKind.Array || analyzedText is null) return null;
-        return (LspDocumentSymbols.Decode(response, new Uri(path).AbsoluteUri, token), analyzedText);
+            return "Waiting for the folder’s extensions…";
+        return codeStructure is null ? "Open the folder’s Extensions menu and approve C#/.NET to use Project Whiteboard." : null;
     }
 
     private void OnWorkspaceInventoryChanged(ExplorerFolder folder, WorkspaceChanges changes)
     {
         if ((changes & WorkspaceChanges.Extensions) != 0) QueueWorkspaceExtensionRefresh(folder);
         if (folder != workspaceFolder) return;
-        if ((changes & WorkspaceChanges.Whiteboard) != 0) ActiveWhiteboard?.RefreshFromDisk();
+        if ((changes & WorkspaceChanges.Whiteboard) != 0) codeStructure?.FilesChanged([]);
         if ((changes & WorkspaceChanges.CSharpProject) != 0) QueueCSharpProjectRefresh();
     }
 }

@@ -40,6 +40,47 @@ internal sealed class LocalExtensionWorkspace : IExtensionWorkspace
         return stream is not null;
     }
 
+    public WorkspaceFiles ListFiles(Func<string, bool> include, Func<string, bool> skipDirectory, int maxEntries,
+        CancellationToken cancellation)
+    {
+        var found = new List<string>();
+        var pending = new Stack<(string Path, MsBuildLocalFile.Identity Identity)>();
+        pending.Push((Root, identity));
+        var seen = 0;
+        var complete = true;
+        while (pending.TryPop(out var directory))
+        {
+            cancellation.ThrowIfCancellationRequested();
+            try
+            {
+                using var pin = MsBuildLocalFile.PinDirectoryPath(directory.Path, directory.Identity);
+                foreach (var entry in new DirectoryInfo(directory.Path).EnumerateFileSystemInfos("*", new EnumerationOptions
+                {
+                    AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Offline | FileAttributes.Device,
+                    IgnoreInaccessible = false,
+                }))
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    if (++seen > maxEntries) return Result(false);
+                    if (entry is not DirectoryInfo)
+                    {
+                        if (include(entry.Name)) found.Add(entry.FullName);
+                    }
+                    else if (!skipDirectory(entry.Name) && MsBuildLocalFile.DirectoryIdentity(entry.FullName) is { } child)
+                        pending.Push((entry.FullName, child));
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { complete = false; }
+        }
+        return Result(complete);
+
+        WorkspaceFiles Result(bool all)
+        {
+            found.Sort(StringComparer.Ordinal);
+            return new(found, all);
+        }
+    }
+
     public IDisposable HoldRoot() => MsBuildLocalFile.PinDirectoryPath(Root, identity);
 
     public IDisposable? HoldFile(string path) => Hold(path, reportSharingViolation: true);

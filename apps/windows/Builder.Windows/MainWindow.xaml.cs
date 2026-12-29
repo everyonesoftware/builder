@@ -512,6 +512,7 @@ public partial class MainWindow : Window
         ReleaseCSharpProject();
         workspaceFolder?.Dispose();
         workspaceFolder = null;
+        CloseCodeStructure();
         foreach (var tab in pendingFiles.Keys.ToArray()) CancelFileOpen(tab);
         StopRequest(ref aboutRequest);
         base.OnClosed(e);

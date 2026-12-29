@@ -96,6 +96,8 @@ public partial class MainWindow
 
     private async void AnalyzeCSharp(string path, TabItem tab, FileDocumentView view)
     {
+        if (IsCSharp(path) && view.AnalysisDocument is { } buffer)
+            codeStructure?.DocumentChanged(path, view.IsDirty ? buffer.Text : null);
         if (!csharpEnabled || !IsCSharp(path) || view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab) ||
             CSharpFolderFor(path) is not { } root || !CSharpProjectAllowed(root)) return;
         if (csharpServer is null) RestoreCSharpFolder(documentDemand: true);
@@ -121,7 +123,6 @@ public partial class MainWindow
             if (!IsCurrent()) return;
             // Publish one set of annotations for the current buffer, not a tokens-only frame.
             view.ShowCSharp(tokens, diagnostics);
-            ActiveWhiteboard?.RefreshFileSymbols(path);
             view.Viewport.SetHoverProvider(async (offset, token) =>
             {
                 if (!IsCurrent()) return null;

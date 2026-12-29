@@ -8,7 +8,8 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using Builder.Extensions.Lsp;
+using Builder.Extensions.Api;
+using Builder.Extensions.CSharp;
 using Builder.Windows;
 using Builder.Windows.Extensions;
 
@@ -46,9 +47,10 @@ internal static class WhiteboardChecks
                         "Whiteboard directs the user to approve C#/.NET");
                     var mode = (ComboBox)window.FindName("CSharpExtensionMode");
                     mode.SelectedIndex = 2;
-                    PumpUntil(() => Descendants(board).OfType<TextBlock>().Any(t => t.Text.Contains("Set up C#/.NET", StringComparison.Ordinal)),
-                        "Whiteboard explains missing setup after approval changes");
-                    Require(board.Graph is null, "Whiteboard must not expose cards when Roslyn is missing");
+                    PumpUntil(() => board.Graph?.Children(WhiteboardGraph.Root).Any(n => n.Name == "Sample") == true,
+                        "approval builds the map without needing the language server to be installed");
+                    mode.SelectedIndex = 0;
+                    PumpUntil(() => board.Graph is null, "disabling C#/.NET discards the map");
                 }
                 finally { window.Close(); }
             }
@@ -58,7 +60,7 @@ internal static class WhiteboardChecks
         thread.Start();
         thread.Join();
         failure?.Throw();
-        Console.WriteLine("PASS Whiteboard hides all cards and shows guidance before C# approval and setup");
+        Console.WriteLine("PASS Whiteboard maps a folder only while C#/.NET is approved, with or without Roslyn");
     }
 
     internal static void CheckRendering(string root)
@@ -81,6 +83,7 @@ internal static class WhiteboardChecks
         Write("Not.Tests/Not.Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><IsTestProject>false</IsTestProject></PropertyGroup></Project>");
         Write("Tools.Tests/Tools.Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"/>");
         Write("App/Entry.cs", "// This comment keeps the declaration at a nonzero offset.\nclass Entry { void Run() { } }");
+        Write("App/Shapes.cs", "namespace App.Shapes { interface IShape { } class Shape : IShape { } class Circle : Shape { public int Radius; public Circle(int r) { } } }");
         Write("App/Parts/Feature.cs", "partial class Feature { }");
         Write("App/Other/Feature.cs", "partial class Feature { }");
         Write("App/NoTypes.cs", "// No declarations");
@@ -92,7 +95,6 @@ internal static class WhiteboardChecks
         Write("App/BrokenNested/BrokenNested.csproj", "<Project>");
         Write("App/BrokenNested/OwnedByBroken.cs", "class OwnedByBroken { }");
         var entryPath = Path.Combine(workspace.FullName, "App", "Entry.cs");
-        var symbolQueries = new List<string>();
         ExceptionDispatchInfo? failure = null;
         var thread = new Thread(() =>
         {
@@ -109,21 +111,13 @@ internal static class WhiteboardChecks
                     var tabs = (TabControl)window.FindName("DocumentTabs");
                     PumpUntil(() => tabs.SelectedItem is TabItem { Header: "Project Whiteboard" }, "whiteboard tab opens");
                     var board = (ProjectWhiteboardView)((TabItem)tabs.SelectedItem).Content;
-                    // Mount the real view in the shell, but supply readiness and symbols here, not by
-                    // approving a workspace or launching a server. The approval and live fixtures cover that wiring.
-                    board.DocumentSymbols = (path, token) =>
-                    {
-                        token.ThrowIfCancellationRequested();
-                        symbolQueries.Add(path);
-                        LspDocumentSymbol[] symbols = Path.GetFileName(path) switch
-                        {
-                            "Entry.cs" => [new("Entry", null, 5, 1, 6, [new("Run()", null, 6, 1, 19, [])])],
-                            "External.cs" => [new("External", null, 5, 1, 6, [])],
-                            _ => [],
-                        };
-                        return Task.FromResult<(LspDocumentSymbol[], string?)?>((symbols, null));
-                    };
-                    board.SetFolder(workspace.FullName, MsBuildLocalFile.DirectoryIdentity(workspace.FullName), blocked: null);
+                    // Mount the real view in the shell with the real model, but without approving a workspace.
+                    // The approval and live fixtures cover that wiring.
+                    var folder = new LocalExtensionWorkspace(workspace.FullName, MsBuildLocalFile.DirectoryIdentity(workspace.FullName)!.Value);
+                    typeof(MainWindow).GetField("codeStructureFolder", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, folder);
+                    using var model = new CSharpCodeStructure();
+                    model.Start(folder, new ExtensionGrant(() => true, new object()));
+                    board.SetSource(model, "Map", blocked: null);
                     double layoutWidth = 625;
                     var shell = (FrameworkElement)window.Content;
                     void LayoutShell(double width)
@@ -180,8 +174,8 @@ internal static class WhiteboardChecks
                     var libOverview = overview.Children(WhiteboardGraph.Root).Single(n => n.Name == "Lib");
                     Require(overview.Nodes.Values.All(n => n.Kind is MapKind.Workspace or MapKind.Project) &&
                         overview.Edges.SequenceEqual([new MapEdge(appOverview.Id, libOverview.Id, "References")]),
-                        "the first Whiteboard view publishes only projects and declared references without reading source");
-                    Require(Find("Lib, Project").IsEnabled, "the project cards are usable while source is locked");
+                        "the first Whiteboard view shows only projects and declared references");
+                    Require(Find("Lib, C# project").IsEnabled, "the project cards are usable while source is locked");
                     var regularIcon = CheckProjectCard("App", "C# project");
                     var testIcon = CheckProjectCard("Empty", "C# test project");
                     Require(!ReferenceEquals(regularIcon, testIcon), "regular and test project icons have distinct artwork");
@@ -191,30 +185,28 @@ internal static class WhiteboardChecks
 
                     ImageSource CheckProjectCard(string name, string type)
                     {
-                        var card = Find(name + ", Project");
+                        var card = Find(name + ", " + type);
                         Require(card.Content is Panel content && content.Children.OfType<TextBlock>().Select(t => t.Text).SequenceEqual([name]),
                             "overview project cards show only the project name as text");
                         Require(AutomationProperties.GetHelpText(card).Contains(type, StringComparison.Ordinal), "the project type is announced without an on-card label");
                         return ((Panel)card.Content).Children.OfType<Image>().Single().Source;
                     }
-                    Require(symbolQueries.Count == 0 && overview.LockedPaths.Count == 0,
-                        "overview neither requests symbols nor opens the locked source file");
                     Require(overview.Notice?.StartsWith("Partial map", StringComparison.Ordinal) == true &&
                         !overview.Nodes.Values.Any(n => n.Name is "BrokenNested" or "Example.Package"),
                         "malformed manifests are omitted with a coverage notice, and packages are not cards");
                     lockedSource.Dispose();
-                    Click("App, Project");
+                    Click("App, C# project");
                     CheckOverviewDrag();
                     var background = Descendants(board).OfType<Canvas>().Single(c => c.ClipToBounds);
                     var overviewCamera = Camera();
                     Require(board.CaptureNavigationState()?.Scene.Selected == appOverview.Id &&
-                        Find("Empty, Project").Opacity < 1, "selecting a project highlights it and dims unrelated cards");
+                        Find("Empty, C# test project").Opacity < 1, "selecting a project highlights it and dims unrelated cards");
                     background.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
                     { RoutedEvent = UIElement.MouseLeftButtonDownEvent });
                     background.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
                     { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
                     Require(board.CaptureNavigationState()?.Scene.Selected is null &&
-                        AutomationProperties.GetItemStatus(Find("App, Project")) == "" && Find("Empty, Project").Opacity == 1,
+                        AutomationProperties.GetItemStatus(Find("App, C# project")) == "" && Find("Empty, C# test project").Opacity == 1,
                         "clicking the Whiteboard background clears selection and restores unrelated cards");
                     Require(board.Scope == WhiteboardGraph.Root && Camera() == overviewCamera,
                         "clicking the background leaves the scope and camera unchanged");
@@ -223,8 +215,8 @@ internal static class WhiteboardChecks
                     {
                         var preview = typeof(ProjectWhiteboardView).GetMethod("PreviewCard", BindingFlags.Instance | BindingFlags.NonPublic)!;
                         var redraw = typeof(ProjectWhiteboardView).GetMethod("RedrawMovedBoard", BindingFlags.Instance | BindingFlags.NonPublic)!;
-                        var appBox = Bounds("App, Project");
-                        var libBox = Bounds("Lib, Project");
+                        var appBox = Bounds("App, C# project");
+                        var libBox = Bounds("Lib, C# project");
                         var polylines = Descendants(board).OfType<System.Windows.Shapes.Polyline>().ToArray();
                         var stem = polylines.Single(line => line.Points.Count == 2);
                         var arrow = polylines.Single(line => line.Points.Count == 3);
@@ -279,23 +271,18 @@ internal static class WhiteboardChecks
                         }
                     }
 
-                    Click("App, Project");
+                    Click("App, C# project");
                     Click("Zoom in");
                     var parentCamera = Camera();
                     Click("Open App");
                     Require(board.Scope == appOverview.Id, "drill-down enters the project without waiting for source analysis");
                     Click("Return to the previous view");
-                    var rootCard = Find("App, Project");
+                    var rootCard = Find("App, C# project");
                     Require(Camera() == parentCamera, "Up restores the zoom and pan after the loading status changes the canvas height");
-                    PumpUntil(() => board.Graph!.Children(appOverview.Id).Any(n => n.Name == "Entry.cs"), "drilling in indexes the newly unlocked source");
-                    Require(board.Scope == WhiteboardGraph.Root && ReferenceEquals(Find("App, Project"), rootCard) &&
-                        overview.Children(appOverview.Id).Count == 0,
-                        "a completed source pass does not redraw the returned-to overview or mutate its snapshot");
+                    var entryId = appOverview.Id + ":type:global::Entry`0";
                     Require(board.Graph!.Children(libOverview.Id).Count == 0 &&
-                        !board.Graph.Nodes.Values.Any(n => n.Name is "OtherProjectType" or "OwnedByNested.cs"),
-                        "opening App skips source belonging to referenced or nested projects");
-                    Require(!board.Graph.Nodes.Values.Any(n => n.Name is "BrokenNested" or "OwnedByBroken.cs"),
-                        "an unreadable nested manifest still prevents its source from leaking into the parent project");
+                        !board.Graph.Nodes.Values.Any(n => n.Name is "OwnedByNested" or "OwnedByBroken" or "MustNotAppear" or "External"),
+                        "returning to the overview doesn't add other projects' declarations");
                     void Layout() => LayoutShell(layoutWidth);
                     Button Find(string label)
                     {
@@ -323,175 +310,111 @@ internal static class WhiteboardChecks
                     static double PortDistance(Point p, Rect r) => r.Contains(p)
                         ? Math.Min(Math.Min(p.X - r.Left, r.Right - p.X), Math.Min(p.Y - r.Top, r.Bottom - p.Y))
                         : (p - new Point(Math.Clamp(p.X, r.Left, r.Right), Math.Clamp(p.Y, r.Top, r.Bottom))).Length;
+                    Click("App, C# project");
+                    Click("Open App");
+                    PumpUntil(() => board.Graph!.Nodes.ContainsKey(entryId), "unlocking the source adds it without a file change notification");
                     var appGraph = board.Graph!;
-                    var files = appGraph.Children(appOverview.Id);
-                    var entry = files.Single(n => n.Name == "Entry.cs");
-                    Require(files.All(n => n.Kind == MapKind.File) &&
-                        files.Count(n => n.Name == "Feature.cs") == 2 && files.Any(n => n.Name == "NoTypes.cs") &&
-                        !files.Any(n => n.Name == "NotSource.cs") && symbolQueries.Count == 0,
-                        "project drill-down lists distinct, in-scope source files without symbol requests");
-                    var reference = Actions("App, Project").Single(action => AutomationProperties.GetName(action).StartsWith("References · ", StringComparison.Ordinal));
-                    reference.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, reference));
+                    var inApp = appGraph.Children(appOverview.Id);
+                    Require(inApp.Count(n => n.Name == "Feature") == 1 && inApp.Any(n => n is { Name: "App.Shapes", Label: "Namespace", Kind: MapKind.Group }) &&
+                        !appGraph.Nodes.Values.Any(n => n.Name is "OwnedByNested" or "OwnedByBroken" or "MustNotAppear" or "External"),
+                        "a project holds its namespaces and types, merges partial types and skips nested projects and build output");
+                    var space = inApp.Single(n => n.Name == "App.Shapes");
+                    var shapes = appGraph.Children(space.Id);
+                    string Id(string name) => shapes.Single(n => n.Name == name).Id;
+                    Require(appGraph.Edges.Contains(new MapEdge(Id("Circle"), Id("Shape"), "Inherits")) &&
+                        appGraph.Edges.Contains(new MapEdge(Id("Shape"), Id("IShape"), "Implements")),
+                        "declared base types and interfaces are linked");
+                    Require(appGraph.Children(Id("Circle")).Select(n => (n.Name, n.Label)).Order().SequenceEqual(
+                        [("Circle(int)", "Constructor"), ("Radius", "Field")]), "types hold their members");
+                    var reference = Actions("Entry, Class");
+                    Require(reference.Any(a => AutomationProperties.GetName(a) == "Open source: Entry.cs"), "a type offers its source");
+                    Click("App.Shapes, Namespace");
+                    Click("Open App.Shapes");
+                    Require(Find("Circle, Class").IsEnabled && Find("IShape, Interface").IsEnabled, "namespaces can be drilled into");
+                    Click("Return to the previous view");
+                    Click("Return to the previous view");
+                    var follow = Actions("App, C# project").Single(action => AutomationProperties.GetName(action).StartsWith("References · ", StringComparison.Ordinal));
+                    follow.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, follow));
                     Require(board.CaptureNavigationState()!.Scene.Selected == libOverview.Id,
                         "following the declared connection selects the referenced project");
                     Click("Open Lib");
-                    PumpUntil(() => board.Graph!.Children(board.Scope).Any(n => n.Name == "External.cs"), "Lib file discovery completes");
-                    Require(board.Graph!.Children(appOverview.Id).Count == 0, "Lib does not show App source files");
+                    PumpUntil(() => board.Graph!.Children(board.Scope).Any(n => n.Name == "External"), "Lib loads its declarations");
+                    Require(board.Graph!.Children(appOverview.Id).Count == 0, "Lib does not show App declarations");
                     Click("Return to the previous view");
-                    Click("Empty, Project");
+                    Click("Empty, C# test project");
                     Click("Open Empty");
-                    PumpUntil(() => Descendants(board).OfType<TextBlock>().Any(t => t.Text.Contains("No source files found in this project.", StringComparison.Ordinal)),
+                    PumpUntil(() => Descendants(board).OfType<TextBlock>().Any(t => t.Text.Contains("No declarations found here.", StringComparison.Ordinal)),
                         "empty projects have a labeled empty scene");
                     Click("Return to the previous view");
                     layoutWidth = 1185;
-                    Click("App, Project");
+                    Click("App, C# project");
                     Click("Open App");
-                    Require(ReferenceEquals(board.Graph, appGraph), "reopening App reuses its file inventory");
-                    Click("NoTypes.cs, File");
-                    Click("Open NoTypes.cs");
-                    Require(Descendants(board).OfType<TextBlock>().Any(t => t.Text.StartsWith("The language server returned no symbols", StringComparison.Ordinal)),
-                        "a declaration-free file has a labeled empty view");
-                    var emptyCanvas = Descendants(board).OfType<Canvas>().Single(c => c.ClipToBounds);
-                    Require(CardActions(emptyCanvas).Single(action => AutomationProperties.GetName(action) == "Open source: NoTypes.cs").IsEnabled,
-                        "the empty file can be opened from its canvas context menu");
-                    Click("Return to the previous view");
-                    Click("Entry.cs, File");
-                    Click("Open Entry.cs");
-                    Require(symbolQueries.SequenceEqual([Path.Combine(workspace.FullName, "App", "NoTypes.cs"), entryPath]) &&
-                        board.Graph!.Edges.SequenceEqual(overview.Edges) &&
-                        board.Graph.Children(board.Scope).Single() is { Name: "Entry", Kind: MapKind.Type, Source: { Line: 2, Column: 7 } },
-                        "only file activation requests document symbols, maps their positions, and does not infer semantic edges");
-                    Click("Entry, Type");
+                    Click("Entry, Class");
                     Click("Open Entry");
-                    Require(Find("Run(), Function").IsEnabled, "nested document symbols can be drilled into");
-                    Click("Return to the previous view");
-                    Click("Entry, Type");
+                    Require(Find("Run(), Method").IsEnabled, "members can be drilled into");
                     Click("Zoom in");
                     var beforeUp = Camera();
                     Click("Return to the previous view");
                     Require(board.Scope == appOverview.Id, "Up restores the parent project");
                     layoutWidth = 1050;
                     Require(PressMouseButton(Find("Zoom in"), MouseButton.XButton1), "Back undoes explicit Up");
-                    PumpUntil(() => board.Scope == entry.Id && board.Graph!.Children(entry.Id).Any(n => n.Name == "Entry"),
-                        "Back restores the child and its symbols");
+                    PumpUntil(() => board.Scope == entryId, "Back restores the type");
                     Layout();
                     Require(Camera() == beforeUp, "Back restores the child camera");
-                    Require(PressMouseButton(Find("Entry, Type"), MouseButton.XButton2) && board.Scope == appOverview.Id,
+                    Require(PressMouseButton(Find("Run(), Method"), MouseButton.XButton2) && board.Scope == appOverview.Id,
                         "Forward redoes the explicit Up");
 
-                    CheckDiskRefresh();
+                    CheckModelRefresh();
                     CheckBackgroundRefresh();
 
-                    void CheckDiskRefresh()
+                    void CheckModelRefresh()
                     {
-                        // Drive the real disk refresh handler, without a workspace session that would
-                        // replace the fixture's simulated readiness on extension inventory updates.
-                        Click("Entry.cs, File");
+                        Click("Entry, Class");
+                        Click("Open Entry");
+                        Click("Run(), Method");
                         Click("Zoom in");
-                        var liveScene = board.CaptureNavigationState()!.Scene;
+                        var scene = board.CaptureNavigationState()!.Scene;
                         Write("AAA/Added.csproj", "<Project />");
                         Write("App/Live.cs", "class Live { }");
-                        board.RefreshFromDisk();
+                        model.FilesChanged([]);
                         PumpUntil(() => board.Graph!.Children(WhiteboardGraph.Root).Any(n => n.Name == "Added") &&
-                            board.Graph.Children(appOverview.Id).Any(n => n.Name == "Live.cs"), "refresh discovers new manifests and files");
+                            board.Graph.Children(appOverview.Id).Any(n => n.Name == "Live"), "changes add new projects and types");
                         Layout();
-                        Require(board.CaptureNavigationState()!.Scene == liveScene && board.Graph!.Nodes.ContainsKey(entry.Id),
-                            "an earlier project and new file preserve the selected file ID, project scope and camera");
-                        Click("Open Entry.cs");
-                        Click("Entry, Type");
-                        Click("Zoom in");
-                        var fileScene = board.CaptureNavigationState()!.Scene;
-                        var queryCount = symbolQueries.Count;
-                        File.Delete(Path.Combine(workspace.FullName, "AAA", "Added.csproj"));
-                        board.RefreshFromDisk();
-                        PumpUntil(() => symbolQueries.Count > queryCount && board.Graph!.Children(entry.Id).Any(n => n.Name == "Entry") &&
-                            !board.Graph.Children(WhiteboardGraph.Root).Any(n => n.Name == "Added"), "refresh re-requests the active file's symbols");
-                        Layout();
-                        Require(board.CaptureNavigationState()!.Scene == fileScene,
-                            "symbol refresh retains the file view, selected declaration, and camera");
+                        Require(board.CaptureNavigationState()!.Scene == scene, "a model change keeps the scope, selection and camera");
 
-                        var addedManifest = Path.Combine(workspace.FullName, "AAA", "Added.csproj");
+                        model.DocumentChanged(entryPath, "class Entry { void Run() { } void Unsaved() { } }");
+                        PumpUntil(() => board.Graph!.Children(entryId).Any(n => n.Name == "Unsaved()"), "unsaved text is mapped");
+                        model.DocumentChanged(entryPath, null);
+                        PumpUntil(() => !board.Graph!.Children(entryId).Any(n => n.Name == "Unsaved()"), "discarding the text returns to the file");
+
                         var appManifest = Path.Combine(workspace.FullName, "App", "App.csproj");
                         using (File.Open(appManifest, FileMode.Open, FileAccess.Read, FileShare.None))
+                        using (File.Open(entryPath, FileMode.Open, FileAccess.Read, FileShare.None))
                         {
-                            File.WriteAllText(addedManifest, "<Project />");
-                            board.RefreshFromDisk();
-                            PumpUntil(() => board.Graph!.LockedPaths.Contains(appManifest) &&
-                                board.Graph.Children(WhiteboardGraph.Root).Any(n => n.Name == "Added"),
-                                "a locked manifest does not block unrelated changes");
-                            Require(board.CaptureNavigationState()!.Scene == fileScene,
-                                "a cached manifest keeps the active file view during a sharing lock");
+                            Write("App/WhileLocked.cs", "class WhileLocked { }");
+                            model.FilesChanged([]);
+                            PumpUntil(() => board.Graph!.Children(appOverview.Id).Any(n => n.Name == "WhileLocked"),
+                                "locked files do not block unrelated changes");
+                            Require(board.CaptureNavigationState()!.Scene == scene, "the last text read is kept while a file is locked");
                         }
-                        PumpUntil(() => !board.Graph!.LockedPaths.Contains(appManifest), "a refresh retries after a read-only lock is released");
 
-                        Click("Open Entry");
-                        Click("Run(), Function");
-                        Click("Zoom in");
-                        var lockedScene = board.CaptureNavigationState()!;
-                        queryCount = symbolQueries.Count;
-                        using (File.Open(entryPath, FileMode.Open, FileAccess.Read, FileShare.None))
-                        {
-                            board.RefreshFromDisk();
-                            var held = Task.Delay(TimeSpan.FromSeconds(2));
-                            PumpUntil(() => held.IsCompleted || board.Scope != lockedScene.Scene.Scope,
-                                "drive the real refresh while the current declaration file is locked");
-                            Require(board.CaptureNavigationState()!.Scene == lockedScene.Scene,
-                                "a sharing violation must not fall back from the active declaration to its project");
-                        }
-                        PumpUntil(() => symbolQueries.Count > queryCount, "refresh re-queries the unlocked file without a watcher event");
-                        Layout();
-                        Require(board.CaptureNavigationState()!.Scene == lockedScene.Scene,
-                            "retry retains the nested scope, selection and camera");
-
-                        using (File.Open(entryPath, FileMode.Open, FileAccess.Read, FileShare.None))
-                        {
-                            var identity = MsBuildLocalFile.DirectoryIdentity(workspace.FullName);
-                            board.SetFolder(workspace.FullName, identity, "Waiting for the language server", automaticReload: true);
-                            Require(board.Graph is null, "reload hides all cards until the server is ready");
-                            board.SetFolder(workspace.FullName, identity, null, automaticReload: true);
-                            PumpUntil(() => board.Graph?.LockedPaths.Contains(entryPath) == true,
-                                "server ready publishes available cards even while the active source stays locked");
-                            Require(board.Scope == appOverview.Id && Find("Live.cs, File").IsEnabled,
-                                "unrelated file cards are usable during the retry");
-                        }
-                        PumpUntil(() => board.Scope == lockedScene.Scene.Scope, "unlock restores the nested scene after reload");
-                        Click("Return to the previous view");
-                        Click("Return to the previous view");
-                        Require(board.Scope == appOverview.Id, "return to the project to select a file");
-                        Click("Entry.cs, File");
-                        var selectedFile = board.CaptureNavigationState()!.Scene;
-                        using (File.Open(entryPath, FileMode.Open, FileAccess.Read, FileShare.None))
-                        {
-                            board.RefreshFromDisk();
-                            var held = Task.Delay(TimeSpan.FromSeconds(2));
-                            PumpUntil(() => held.IsCompleted || board.CaptureNavigationState()!.Scene.Selected != selectedFile.Selected,
-                                "drive refresh while a selected file card is locked");
-                            Require(board.CaptureNavigationState()!.Scene == selectedFile, "a lock preserves selection on a file card");
-                        }
-                        Click("Open Entry.cs");
                         File.Delete(entryPath);
-                        board.RefreshFromDisk();
-                        PumpUntil(() => board.Scope == appOverview.Id && !board.Graph!.Nodes.ContainsKey(entry.Id),
-                            "deleting the current file falls back to the project");
-                        Layout();
-                        Require(board.CaptureNavigationState()!.Scene.Selected is null && Find("Live.cs, File").IsEnabled,
-                            "the vanished selection clears and surviving cards are visible");
+                        model.FilesChanged([]);
+                        PumpUntil(() => board.Scope == appOverview.Id && !board.Graph!.Nodes.ContainsKey(entryId),
+                            "deleting the current type falls back to the project");
                         File.Delete(appManifest);
-                        board.RefreshFromDisk();
+                        model.FilesChanged([]);
                         PumpUntil(() => board.Scope == WhiteboardGraph.Root && !board.Graph!.Nodes.ContainsKey(appOverview.Id),
                             "deleting the current project falls back to the overview");
-                        // Source activation runs the shell's genuine language gate again and clears
-                        // the test-only ready view, so exercise that routed action last.
-                        Click("Lib, Project");
+                        // Source activation switches tabs, which runs the shell's genuine gate again, so do it last.
+                        Click("Lib, C# project");
                         Click("Open Lib");
-                        PumpUntil(() => board.Graph!.Children(board.Scope).Any(n => n.Name == "External.cs"), "Lib files reappear after refresh");
-                        Click("External.cs, File");
-                        Click("Open External.cs");
-                        Click("External, Type");
+                        PumpUntil(() => board.Graph!.Children(board.Scope).Any(n => n.Name == "External"), "Lib declarations reappear");
+                        Click("External, Class");
                         Click("Open source: External.cs");
                         PumpUntil(() => tabs.SelectedItem is TabItem { Header: "External.cs", Content: FileDocumentView { Document: not null } view } &&
                             view.Viewport.CaretOffset == externalText.LastIndexOf("External", StringComparison.Ordinal),
-                            "the symbol context menu opens the editor at the exact declaration offset");
+                            "the context menu opens the editor at the exact declaration offset");
                         Layout();
                         Require(!Descendants(tabs).Contains(board.TabActions), "a source tab does not reserve Whiteboard toolbar space");
                     }
@@ -499,17 +422,17 @@ internal static class WhiteboardChecks
                     void CheckBackgroundRefresh()
                     {
                         // A standalone tab host can leave the view alive in the background without
-                        // overriding MainWindow's real language gate during a tab switch.
+                        // overriding MainWindow's real gate during a tab switch.
                         using var backgroundBoard = new ProjectWhiteboardView();
                         var boardTab = new TabItem { Header = "Board", Content = backgroundBoard };
                         var otherTab = new TabItem { Header = "Other", Content = new TextBlock { Text = "Other document" } };
                         var host = new TabControl { Items = { boardTab, otherTab }, SelectedItem = otherTab };
-                        backgroundBoard.SetFolder(workspace.FullName, MsBuildLocalFile.DirectoryIdentity(workspace.FullName), blocked: null);
-                        PumpUntil(() => backgroundBoard.Graph is not null, "the background map discovers manifests");
+                        backgroundBoard.SetSource(model, "Map", blocked: null);
+                        PumpUntil(() => backgroundBoard.Graph is not null, "the background map reads the model");
                         var moved = Directory.CreateDirectory(Path.Combine(root, "Moved"));
                         File.WriteAllText(Path.Combine(moved.FullName, "Moved.csproj"), "<Project />");
                         Directory.Move(moved.FullName, Path.Combine(workspace.FullName, moved.Name));
-                        backgroundBoard.RefreshFromDisk();
+                        model.FilesChanged([]);
                         PumpUntil(() => backgroundBoard.Graph!.Children(WhiteboardGraph.Root).Any(n => n.Name == "Moved"),
                             "a background refresh discovers a directory moved into the workspace");
                         Require(ReferenceEquals(host.SelectedItem, otherTab), "refresh does not activate the background tab");
@@ -517,20 +440,23 @@ internal static class WhiteboardChecks
                         host.Measure(new(900, 650));
                         host.Arrange(new(0, 0, 900, 650));
                         host.UpdateLayout();
-                        Require(Descendants(backgroundBoard).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Moved, Project"),
+                        Require(Descendants(backgroundBoard).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Moved, C# project"),
                             "the refreshed card appears when returning to the board");
                     }
 
                     var retired = Directory.CreateDirectory(Path.Combine(root, "Retired")).FullName;
                     File.WriteAllText(Path.Combine(retired, "Retired.csproj"), "<Project />");
                     var original = MsBuildLocalFile.DirectoryIdentity(retired)!.Value;
-                    var retiredOverview = WhiteboardIndex.ScanProjects(new(retired, original), default);
+                    using var replaced = new CSharpCodeStructure();
+                    var bound = new LocalExtensionWorkspace(retired, original);
                     Directory.Move(retired, retired + "-original");
                     Directory.CreateDirectory(retired);
-                    Require(RefusesChangedPath(() => WhiteboardIndex.ScanProjects(new(retired, original), default)),
-                        "scan rejects a replacement workspace at the same path");
-                    Require(RefusesChangedPath(() => retiredOverview.IndexProject(retiredOverview.Graph.Children(WhiteboardGraph.Root).Single().Id, default)),
-                        "deferred file discovery rejects a workspace replaced after project discovery");
+                    File.WriteAllText(Path.Combine(retired, "Other.csproj"), "<Project />");
+                    replaced.Start(bound, new ExtensionGrant(() => true, new object()));
+                    var listing = replaced.ListGroupsAsync(default);
+                    PumpUntil(() => listing.IsCompleted, "a replaced folder is checked");
+                    Require(listing.GetAwaiter().GetResult() is { Groups.Count: 0, Notice: not null },
+                        "a replacement folder at the same path is not mapped");
                 }
                 finally { window.Close(); }
             }
@@ -565,11 +491,13 @@ internal static class WhiteboardChecks
                 var board = (ProjectWhiteboardView)((TabItem)tabs.SelectedItem).Content;
                 // Offline capture of the real manifests and in-scope files. Production readiness and
                 // document symbols are exercised separately by --whiteboard-approval and --whiteboard-live.
-                board.DocumentSymbols = null;
-                board.SetFolder(repo, MsBuildLocalFile.DirectoryIdentity(repo) ?? throw new IOException("Cannot open the checkout directory."), blocked: null);
+                using var model = new CSharpCodeStructure();
+                model.Start(new LocalExtensionWorkspace(repo, MsBuildLocalFile.DirectoryIdentity(repo) ?? throw new IOException("Cannot open the checkout directory.")),
+                    new ExtensionGrant(() => true, new object()));
+                board.SetSource(model, "builder", blocked: null);
                 PumpUntil(() => board.Graph is not null, "real Builder project discovery completes", 90000);
                 var overviewTime = timer.Elapsed;
-                Require(board.Graph!.Nodes.Values.All(n => n.Kind is MapKind.Workspace or MapKind.Project), "overview does not index real Builder source");
+                Require(board.Graph!.Nodes.Values.All(n => n.Kind is MapKind.Workspace or MapKind.Project), "the overview shows only projects");
                 Directory.CreateDirectory(captures);
                 Capture("whiteboard-overview-compact.png");
                 CheckOverviewFit(board, shell, minimumZoom: .85);
@@ -581,37 +509,28 @@ internal static class WhiteboardChecks
                 PumpUntil(() => board.Graph is not null, "reindex publishes for the wide overview", 90000);
                 Capture("whiteboard-overview.png");
                 CheckOverviewFit(board, shell, minimumZoom: .95);
-                Click("Builder.Core, Project");
+                Click("Builder.Core, C# project");
                 Click("Zoom out");
                 var parentCamera = board.CaptureNavigationState()!.Scene;
                 var parentCards = OverviewPositions();
                 timer.Restart();
                 Click("Open Builder.Core");
-                PumpUntil(() => board.Graph!.Children(board.Scope).Any(n => n.Kind == MapKind.File), "real Builder.Core file discovery completes", 90000);
+                PumpUntil(() => board.Graph!.Children(board.Scope).Count != 0, "real Builder.Core declarations load", 90000);
                 var coreTime = timer.Elapsed;
-                Require(board.Graph!.Nodes.Values.All(n => n.Kind is MapKind.Workspace or MapKind.Project or MapKind.File) &&
-                    board.Graph.Edges.All(e => e.Verb == "References"), "the offline capture does not infer code structure or relationships");
-                Require(board.Graph.Children(board.Graph.Nodes.Values.Single(n => n.Kind == MapKind.Project && n.Name == "Builder.Windows").Id).Count == 0,
-                    "opening Builder.Core does not discover Builder.Windows source files");
-                Capture("whiteboard-core-files.png");
+                Capture("whiteboard-core.png");
                 (width, height) = (1270, 730);
                 Click("Return to the previous view");
                 Layout();
                 Require(board.CaptureNavigationState()!.Scene == parentCamera && OverviewPositions().SequenceEqual(parentCards),
                     "returning after resize preserves the overview camera and card positions");
                 (width, height) = (1440, 760);
-                Click("Builder.Windows.Tests, Project");
-                Click("Open Builder.Windows.Tests");
-                PumpUntil(() => board.Graph!.Children(board.Scope).Any(n => n.Kind == MapKind.File), "real Builder.Windows.Tests file discovery completes", 90000);
-                Capture("whiteboard-windows-tests.png");
-                Click("Return to the previous view");
                 timer.Restart();
-                Click("Builder.Windows, Project");
-                Click("Open Builder.Windows");
-                PumpUntil(() => board.Graph!.Children(board.Scope).Any(n => n.Kind == MapKind.File), "real Builder.Windows file discovery completes", 90000);
+                Click("Builder, C# project");
+                Click("Open Builder");
+                PumpUntil(() => board.Graph!.Children(board.Scope).Count != 0, "real Builder.Windows declarations load", 90000);
                 var windowsTime = timer.Elapsed;
-                Capture("whiteboard-windows-files.png");
-                Console.WriteLine($"PASS offline Builder checkout: overview {overviewTime.TotalMilliseconds:F0} ms; Builder.Core files {coreTime.TotalSeconds:F2}s; Builder.Windows files {windowsTime.TotalSeconds:F2}s. Use --whiteboard-live for Roslyn coverage.");
+                Capture("whiteboard-windows.png");
+                Console.WriteLine($"PASS offline Builder checkout: overview {overviewTime.TotalMilliseconds:F0} ms; Builder.Core {coreTime.TotalSeconds:F2}s; Builder.Windows {windowsTime.TotalSeconds:F2}s.");
 
                 (string Name, double X, double Y)[] OverviewPositions() => Descendants(board).OfType<Button>()
                     .Where(button => VisualTreeHelper.GetParent(button) is Canvas)

@@ -50,7 +50,7 @@ public partial class MainWindow
     private bool CanQueryCSharp() => DocumentTabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { AnalysisDocument: not null } }
         && IsCSharp(path) && CSharpServerFor(path) is not null;
 
-    private void RefreshCSharpProjectCommands(bool resumeWhiteboardReload = false)
+    private void RefreshCSharpProjectCommands()
     {
         LoadCSharpProjectItem.IsEnabled = csharpEnabled && csharpProjectLoad is null &&
             appliedWorkspaceExtensionRoot is { } root && roslynExecutable is not null && CSharpProjectAllowed(root);
@@ -58,7 +58,7 @@ public partial class MainWindow
         var enabled = CanQueryCSharp();
         GoToCSharpDefinitionItem.IsEnabled = FindCSharpReferencesItem.IsEnabled = ShowCSharpInfoItem.IsEnabled =
             ShowCSharpDiagnosticsItem.IsEnabled = enabled;
-        RefreshWhiteboardScope(resumeWhiteboardReload);
+        RefreshWhiteboardScope();
     }
 
     private async void PickCSharpProject(object sender, RoutedEventArgs e)
@@ -91,13 +91,7 @@ public partial class MainWindow
         // A picker choice wins over a refresh that may have started behind the dialog.
         // Choosing the same entry intentionally reloads its on-disk project membership.
         if (explicitLoad) csharpProjectRefresh.Stop();
-        else if (csharpProjectPath == path)
-        {
-            // Release publishes command and board state synchronously. Block the old board
-            // first, without treating a watcher reload of this project as a new selection.
-            csharpProjectReloading = true;
-            RefreshWhiteboardScope();
-        }
+        else if (csharpProjectPath == path) csharpProjectReloading = true;
         if (csharpProjectPath is not null || csharpProjectLoad is not null)
             ReleaseCSharpProject(preserveSelection: true, automaticReload: !explicitLoad);
         else if (explicitLoad) EndCSharpProjectReload();
@@ -186,9 +180,8 @@ public partial class MainWindow
             if (!token.IsCancellationRequested)
             {
                 StopRequest(ref csharpProjectLoad);
-                var resumeWhiteboardReload = csharpProjectReloading && csharpProjectPath == path;
-                if (resumeWhiteboardReload) csharpProjectReloading = false;
-                RefreshCSharpProjectCommands(resumeWhiteboardReload);
+                if (csharpProjectReloading && csharpProjectPath == path) csharpProjectReloading = false;
+                RefreshCSharpProjectCommands();
             }
         }
         return CSharpProjectLoadResult.Failed;

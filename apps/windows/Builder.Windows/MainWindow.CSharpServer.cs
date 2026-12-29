@@ -194,6 +194,7 @@ public partial class MainWindow
 
     private async void CloseCSharpFile(string path)
     {
+        if (IsCSharp(path)) codeStructure?.DocumentChanged(path, null);
         if (csharpServer is not { } server || !IsCSharp(path) || CSharpFolderFor(path) is null) return;
         try { await server.CloseAsync(path); }
         catch (Exception error) when (GoError(error)) { System.Diagnostics.Debug.WriteLine(error); }

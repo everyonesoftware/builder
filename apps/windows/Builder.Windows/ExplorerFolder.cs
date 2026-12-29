@@ -3,6 +3,8 @@ using System.IO;
 using System.Windows.Threading;
 using Builder.Core;
 
+using Builder.Extensions.CSharp;
+
 namespace Builder.Windows;
 
 [Flags]
@@ -129,7 +131,7 @@ internal sealed class ExplorerFolder : IDisposable
     private WorkspaceChanges Classify(string path, bool structural, bool directoryChange)
     {
         var relative = Path.GetRelativePath(root.Path, path);
-        var changes = WhiteboardIndex.AffectsMap(relative, structural) ? WorkspaceChanges.Whiteboard : 0;
+        var changes = CSharpProjectFiles.AffectsStructure(relative, structural) ? WorkspaceChanges.Whiteboard : 0;
         if (structural && AffectsInventory(path)) changes |= WorkspaceChanges.Extensions;
         if (AffectsCSharpProject(relative, structural, directoryChange)) changes |= WorkspaceChanges.CSharpProject;
         return changes;
