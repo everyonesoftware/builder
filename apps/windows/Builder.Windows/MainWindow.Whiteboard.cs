@@ -111,7 +111,8 @@ public partial class MainWindow
         codeStructureFolder = new LocalExtensionWorkspace(folderRoot, folderIdentity);
         codeStructure = csharp.CreateCodeStructure();
         codeStructure.Start(codeStructureFolder,
-            new ExtensionGrant(Authorized, goLaunchPolicyLock, lockDurablePolicy: LockExtensionModeStore),
+            new ExtensionGrant(Authorized, goLaunchPolicyLock,
+                lockDurablePolicy: LockExtensionModeStore),
             CodeStructureCacheFile(folderRoot));
         foreach (var (path, tab) in fileTabs)
             if (tab.Content is FileDocumentView { IsDirty: true, AnalysisDocument: { } document })
@@ -119,8 +120,11 @@ public partial class MainWindow
     }
 
     // One file for each folder. The extension checks what it holds against the folder itself.
-    private string CodeStructureCacheFile(string root) => Path.Combine(csharpSettingsDirectory, "CodeStructure",
-        csharp.Id + "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root))) + ".json");
+    private string CodeStructureCacheFile(string root)
+    {
+        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root)));
+        return Path.Combine(csharpSettingsDirectory, "CodeStructure", $"{csharp.Id}-{key}.json");
+    }
 
     private void CloseCodeStructure()
     {

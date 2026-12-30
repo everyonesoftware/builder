@@ -151,7 +151,8 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
         {
             if (queued || folder is null || disposed.IsCancellationRequested) return;
             queued = true;
-            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ready = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
             latest = ready.Task;
             work = work.ContinueWith(_ => Work(ready), CancellationToken.None,
                 TaskContinuationOptions.None, TaskScheduler.Default);
@@ -177,7 +178,8 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
     private static void WarmUp(CancellationToken token)
     {
         var tree = CSharpSyntaxTree.ParseText(
-            "namespace N { class C : System.IDisposable { int f; void M(int a) { } } enum E { V } }",
+            "namespace N { class C : System.IDisposable { int f; void M(int a) { } } "
+                + "enum E { V } }",
             Parsing, cancellationToken: CancellationToken.None);
         var count = 0;
         var partial = false;
@@ -322,8 +324,13 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
             foreach (var source in sources.Where(source => Owner(source, directory, projectDirectories) == directory))
             {
                 token.ThrowIfCancellationRequested();
-                if (paths.Count == MaxSourcesPerProject || sourceCount == MaxSources) { partial = true; break; }
-                if (Read(source, edits, fetched, dirty, ref locked, ref partial, token) is not { } current)
+                if (paths.Count == MaxSourcesPerProject || sourceCount == MaxSources)
+                {
+                    partial = true;
+                    break;
+                }
+                if (Read(source, edits, fetched, dirty, ref locked, ref partial, token)
+                    is not { } current)
                     continue;
                 paths.Add(source);
                 inputs.Add(source + "|" + current.Hash);
@@ -331,7 +338,7 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
                 sourceCount++;
             }
             var id = project.Group.Id;
-            // Unchanged files declare what they did before, so parsing and binding them is wasted work.
+            // Unchanged files declare what they did before; don't parse and bind them again.
             var known = declared.TryGetValue(id, out var last) && !last.Partial &&
                 last.Inputs.SequenceEqual(inputs) ? last.Project
                 : stored.TryGetValue(id, out var saved) && saved.Inputs.SequenceEqual(inputs)
@@ -442,14 +449,15 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
         }
     }
 
-    // Reading is most of the work when the declarations are cached, so it's done in parallel up front.
-    private IReadOnlyDictionary<string, string> Fetch(string[] sources, Dictionary<string, string> edits,
-        HashSet<string> dirty, HashSet<string> projectDirectories, CancellationToken token)
+    // Reading is most of the work when declarations are cached, so do it in parallel up front.
+    private IReadOnlyDictionary<string, string> Fetch(string[] sources,
+        Dictionary<string, string> edits, HashSet<string> dirty, HashSet<string> projectDirectories, CancellationToken token)
     {
         var fetched = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         var wanted = sources.Where(path => !edits.ContainsKey(path) &&
             (dirty.Contains(path) || !read.ContainsKey(path)) &&
-            projectDirectories.Any(directory => Owner(path, directory, projectDirectories) == directory))
+            projectDirectories.Any(directory =>
+                Owner(path, directory, projectDirectories) == directory))
             .Take(MaxSources).ToArray();
         if (wanted.Length < 2) return fetched;
         try
@@ -500,8 +508,8 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
     // Cached projects weren't parsed. Doing it while idle keeps the first edit quick.
     private void ParseAhead(CancellationToken token)
     {
-        foreach (var path in read.Where(pair => pair.Value.Tree is null && pair.Value.Hash.Length != 0)
-            .Select(pair => pair.Key).ToArray())
+        var unparsed = read.Where(pair => pair.Value.Tree is null && pair.Value.Hash.Length != 0);
+        foreach (var path in unparsed.Select(pair => pair.Key).ToArray())
         {
             lock (gate) if (queued || token.IsCancellationRequested) return;
             Parse(path, CancellationToken.None);
@@ -521,7 +529,8 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
             foreach (var (id, project) in cache.Projects) empty[id] = project;
         }
         // A missing or damaged cache only costs the time to read the source again.
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        catch (Exception error)
+            when (error is IOException or UnauthorizedAccessException or JsonException) { }
         return empty;
     }
 
