@@ -180,7 +180,7 @@ public partial class MainWindow : Window
             CloseRustFile(path, closing: true);
             if (IsGo(path)) UpdateWorkspaceGoIdle();
             CloseCSharpFile(path);
-            if (IsCSharp(path)) UpdateCSharpIdle();
+            if (csharp.Supports(path)) UpdateCSharpIdle();
         }
         if (tab.Content is TerminalSessionView terminal) terminal.Stop();
         if (tab.Content is WorkspaceSearchView search) search.DisposeSearch();
@@ -445,7 +445,7 @@ public partial class MainWindow : Window
                 pendingFiles.Remove(tab);
                 request.Cancellation.Dispose();
                 if (IsGo(path) && view.AnalysisDocument is null) UpdateWorkspaceGoIdle();
-                if (IsCSharp(path) && view.AnalysisDocument is null) UpdateCSharpIdle();
+                if (csharp.Supports(path) && view.AnalysisDocument is null) UpdateCSharpIdle();
             }
         }
     }

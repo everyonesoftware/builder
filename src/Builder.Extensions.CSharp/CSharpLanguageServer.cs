@@ -4,21 +4,17 @@ using Builder.Extensions.Api;
 using Builder.Extensions.Lsp;
 using static Builder.Extensions.Lsp.LspEditorPayload;
 using static Builder.Extensions.Lsp.LspJson;
-using Launch = System.Func<System.Diagnostics.ProcessStartInfo, System.Action<string, System.Text.Json.JsonElement>,
-    System.Func<string, System.Text.Json.JsonElement, (bool Supported, object? Result)>, Builder.Extensions.Lsp.IGuardedLspClientTransport>;
 
 namespace Builder.Extensions.CSharp;
 
-internal sealed record CSharpLanguageLocation(string Path, int Line, int Column);
-
 // One approved folder and one worker. Only RunApprovedSessionAsync can start it.
-internal sealed class CSharpLanguageServer : IDisposable
+internal sealed class CSharpLanguageServer : ILanguageServer
 {
     internal const int MaxSourceLength = 1024 * 1024;
     private readonly string executable, rootUri;
     private readonly IExtensionWorkspace workspace;
     private readonly IExtensionGrant grant;
-    private readonly Launch launch;
+    private readonly LspLauncher launch;
     private readonly object sync = new();
     private readonly SemaphoreSlim documentOrder = new(1);
     private readonly SemaphoreSlim projectOrder = new(1);
@@ -32,7 +28,7 @@ internal sealed class CSharpLanguageServer : IDisposable
     private int wireVersion;
 
     // The host supplies the executable it installed, the folder, the user's permission and the process.
-    internal CSharpLanguageServer(string executable, IExtensionWorkspace workspace, IExtensionGrant grant, Launch launch)
+    internal CSharpLanguageServer(string executable, IExtensionWorkspace workspace, IExtensionGrant grant, LspLauncher launch)
     {
         this.executable = Path.IsPathFullyQualified(executable)
             ? executable : throw new ArgumentException("A fully qualified local path is required.", nameof(executable));
@@ -44,7 +40,7 @@ internal sealed class CSharpLanguageServer : IDisposable
 
     // Roslyn may initially return partial semantic tokens and refresh them after compilation.
     // Subscribers must post work, never block the stdio read pump.
-    internal event Action? SemanticTokensRefreshRequested;
+    public event Action? SemanticTokensRefreshRequested;
 
     internal bool? SupportsDocumentSymbols
     {
@@ -54,7 +50,7 @@ internal sealed class CSharpLanguageServer : IDisposable
         }
     }
 
-    internal async Task RunApprovedSessionAsync()
+    public async Task RunApprovedSessionAsync()
     {
         Task<Session> initial;
         lock (sync)
@@ -82,7 +78,7 @@ internal sealed class CSharpLanguageServer : IDisposable
     // This intentionally opens only a caller-selected entry point. Project/solution imports,
     // references, design-time targets and analyzers remain trusted code, not sandboxed.
     // Completion means Roslyn finished initial loading, not that every project evaluated successfully.
-    internal async Task OpenProjectAsync(string path, CancellationToken cancellation)
+    public async Task OpenProjectAsync(string path, CancellationToken cancellation)
     {
         var file = workspace.Resolve(path);
         if (file is null || !CSharpProjectFiles.IsProjectOrSolution(file))
@@ -128,24 +124,24 @@ internal sealed class CSharpLanguageServer : IDisposable
         finally { projectOrder.Release(); }
     }
 
-    internal Task<SourceHighlight[]> AnalyzeAsync(string path, string source, int version, CancellationToken cancellation) =>
+    public Task<SourceHighlight[]> AnalyzeAsync(string path, string source, int version, CancellationToken cancellation) =>
         DocumentRequestAsync(path, source, version, null, "textDocument/semanticTokens/full",
             (result, snapshot, session, ct) => Highlights(result, snapshot.Positions, session.Legend, ct), [], cancellation);
 
-    internal Task<SourceDiagnostic[]> DiagnosticsAsync(string path, string source, int version, CancellationToken cancellation) =>
+    public Task<SourceDiagnostic[]> DiagnosticsAsync(string path, string source, int version, CancellationToken cancellation) =>
         DocumentRequestAsync(path, source, version, null, "textDocument/diagnostic",
             (result, snapshot, _, _) => String(result, "kind") == "full" && TryProperty(result, "items", out var items) && items.ValueKind == JsonValueKind.Array
                 ? LspEditorPayload.Diagnostics(JsonSerializer.SerializeToElement(items.EnumerateArray()
                     .Where(item => !TryInt(item, "severity", out var severity) || severity is 1 or 2).Take(1024).ToArray()), snapshot.Positions) : [], [], cancellation);
 
-    internal Task<SourceSymbolHover?> HoverAsync(string path, string source, int offset, CancellationToken cancellation) =>
+    public Task<SourceSymbolHover?> HoverAsync(string path, string source, int offset, CancellationToken cancellation) =>
         DocumentRequestAsync(path, source, null, offset, "textDocument/hover",
             (result, snapshot, _, _) => Hover(result, snapshot.Positions, snapshot.Source, offset, "C#"), null, cancellation);
 
-    internal Task<CSharpLanguageLocation[]> DefinitionAsync(string path, string source, int offset, CancellationToken cancellation) =>
+    public Task<CodeLocation[]> DefinitionAsync(string path, string source, int offset, CancellationToken cancellation) =>
         DocumentRequestAsync(path, source, null, offset, "textDocument/definition", (result, _, _, ct) => Locations(result, ct), [], cancellation);
 
-    internal Task<CSharpLanguageLocation[]> ReferencesAsync(string path, string source, int offset, CancellationToken cancellation) =>
+    public Task<CodeLocation[]> ReferencesAsync(string path, string source, int offset, CancellationToken cancellation) =>
         DocumentRequestAsync(path, source, null, offset, "textDocument/references", (result, _, _, ct) => Locations(result, ct), [], cancellation);
 
     internal async Task<JsonElement> WhiteboardDocumentSymbolsAsync(string path, string? source, int? version, CancellationToken cancellation) =>
@@ -392,7 +388,7 @@ internal sealed class CSharpLanguageServer : IDisposable
         }
     }
 
-    internal Task CloseAsync(string path) => CloseAsync(path, null);
+    public Task CloseAsync(string path) => CloseAsync(path, null);
 
     private async Task CloseAsync(string path, int? version)
     {
@@ -564,11 +560,11 @@ internal sealed class CSharpLanguageServer : IDisposable
         if (!signal.IsCompletedSuccessfully || rpc.IsStopped) throw new IOException("The C# language server connection closed.");
     }
 
-    private CSharpLanguageLocation[] Locations(JsonElement result, CancellationToken cancellation)
+    private CodeLocation[] Locations(JsonElement result, CancellationToken cancellation)
     {
         if (result.ValueKind == JsonValueKind.Object) return Location(result) is { } only ? [only] : [];
         if (result.ValueKind != JsonValueKind.Array) return [];
-        var locations = new HashSet<CSharpLanguageLocation>();
+        var locations = new HashSet<CodeLocation>();
         foreach (var entry in result.EnumerateArray().Take(1024))
         {
             cancellation.ThrowIfCancellationRequested();
@@ -577,19 +573,19 @@ internal sealed class CSharpLanguageServer : IDisposable
         return [.. locations];
     }
 
-    private CSharpLanguageLocation? Location(JsonElement value)
+    private CodeLocation? Location(JsonElement value)
     {
         var isLink = String(value, "targetUri") is not null;
         var address = String(value, isLink ? "targetUri" : "uri");
         if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || !uri.IsFile || uri.Host.Length != 0 ||
             uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
             !TryProperty(value, isLink ? "targetSelectionRange" : "range", out var range) ||
-            !TryProperty(range, "start", out var start) || !TryInt(start, "line", out var line) || line < 0 ||
-            !TryInt(start, "character", out var column) || column < 0) return null;
+            !TryProperty(range, "start", out var start) || !TryInt(start, "line", out var line) || line is < 0 or int.MaxValue ||
+            !TryInt(start, "character", out var column) || column is < 0 or int.MaxValue) return null;
         // The pinned Roslyn server percent-encodes the drive colon in result URIs.
         var decoded = Uri.UnescapeDataString(uri.AbsolutePath);
         if (decoded.StartsWith('/')) decoded = decoded[1..];
-        return LocalDocument(decoded) is { } file && workspace.IsRegularFile(file) ? new(file, line, column) : null;
+        return LocalDocument(decoded) is { } file && workspace.IsRegularFile(file) ? new(file, line + 1, column + 1) : null;
     }
 
     private string? LocalDocument(string path) => workspace.Resolve(path) is { } full && CSharpProjectFiles.IsSource(full) ? full : null;

@@ -16,11 +16,11 @@ namespace Builder.Windows;
 public partial class MainWindow
 {
     private const string WorkspaceGoTrustHint = "Go runs your Go toolchain. Only enable it in folders you trust.";
-    private const string WorkspaceCSharpTrustHint = "Roslyn evaluates MSBuild projects and can run project code. Only enable C#/.NET in folders you trust.";
-    // Identifiers of the extensions the app still describes itself. The rest arrive in BuiltInExtensions.
+    // Identifiers of the extensions the app names itself. The rest arrive in BuiltInExtensions.
     private static class WorkspaceLanguage
     {
-        internal const string Json = "Json", MsBuild = "MsBuild", CSharp = "CSharp", PowerShell = "PowerShell",
+        internal const string Json = "Json", MsBuild = "MsBuild",
+            CSharp = Builder.Extensions.CSharp.CSharpExtension.ExtensionId, PowerShell = "PowerShell",
             WebScript = "WebScript", Go = "Go", Rust = "Rust";
     }
     private enum ExtensionScanStatus { Complete, Incomplete, Capped }
@@ -62,13 +62,16 @@ public partial class MainWindow
 
     private void InitializeWorkspaceExtensions(string settingsDirectory)
     {
+        CSharpExtensionName.Text = csharp.Name;
+        CSharpExtensionSummary.Text = csharp.Summary;
+        CSharpExtensionSummary.ToolTip = csharp.Summary;
         workspaceLanguages =
         [
             .. BuiltInExtensions.Documents.Select(extension => new WorkspaceLanguageInfo(extension.Id, extension.Name,
                 AddExtensionPageRow(extension), extension.Supports,
                 (path, tab, view) => AnalyzeDocument(extension, path, tab, view), view => ClearDocumentAnalysis(extension, view))),
             new(WorkspaceLanguage.MsBuild, "MSBuild", MsBuildExtensionIcon, MsBuildAnalysis.Supports, AnalyzeMsBuild, view => view.ShowMsBuild(null)),
-            new(WorkspaceLanguage.CSharp, "C#/.NET", CSharpExtensionIcon, MatchesCSharpWorkspace, AnalyzeCSharp, ClearCSharp),
+            new(csharp.Id, csharp.Name, CSharpExtensionIcon, csharp.MatchesFolder, AnalyzeCSharp, ClearCSharp),
             new(WorkspaceLanguage.PowerShell, "PowerShell", PowerShellExtensionIcon, PowerShellLanguageServer.Supports, AnalyzePowerShell, ClearPowerShellView),
             new(WorkspaceLanguage.WebScript, "TypeScript / JavaScript", WebScriptExtensionIcon, path => WebScriptAnalysis.GrammarFor(path) is not null,
                 AnalyzeStandaloneSyntax, view => view.ShowSyntax(null)),
@@ -196,7 +199,7 @@ public partial class MainWindow
 
     private static string ApprovalKind(string language) => language switch
     {
-        WorkspaceLanguage.CSharp => "CSharpRoslyn",
+        WorkspaceLanguage.CSharp => BuiltInExtensions.CSharp.ApprovalKey,
         WorkspaceLanguage.PowerShell => "PowerShellEditorServices",
         _ => language.ToString()
     };
@@ -513,7 +516,7 @@ public partial class MainWindow
         if (extensions.Any(entry => entry.Language == WorkspaceLanguage.Go) && !WorkspaceExtensionApproved(WorkspaceLanguage.Go))
             masterAction += $". {WorkspaceGoTrustHint}";
         if (extensions.Any(entry => entry.Language == WorkspaceLanguage.CSharp) && !WorkspaceExtensionApproved(WorkspaceLanguage.CSharp))
-            masterAction += $". {WorkspaceCSharpTrustHint}";
+            masterAction += $". {csharp.TrustHint}";
         if (extensions.Any(entry => entry.Language == WorkspaceLanguage.PowerShell) && !WorkspaceExtensionApproved(WorkspaceLanguage.PowerShell))
             masterAction += $". {WorkspacePowerShellTrustHint}";
         if (extensions.Any(entry => entry.Language == WorkspaceLanguage.Rust) && !WorkspaceExtensionApproved(WorkspaceLanguage.Rust))
@@ -558,7 +561,7 @@ public partial class MainWindow
         var trust = extension.Language switch
         {
             WorkspaceLanguage.Go => WorkspaceGoTrustHint,
-            WorkspaceLanguage.CSharp => WorkspaceCSharpTrustHint,
+            WorkspaceLanguage.CSharp => csharp.TrustHint,
             WorkspaceLanguage.PowerShell => WorkspacePowerShellTrustHint,
             WorkspaceLanguage.Rust => WorkspaceRustTrustHint,
             _ => null
@@ -728,7 +731,7 @@ public partial class MainWindow
     {
         foreach (var (path, tab) in fileTabs.ToArray())
         {
-            if (!(extension.Language switch { WorkspaceLanguage.CSharp => IsCSharp(path), WorkspaceLanguage.Rust => IsRust(path), _ => extension.Matches(path) }) ||
+            if (!(extension.Language switch { WorkspaceLanguage.CSharp => csharp.Supports(path), WorkspaceLanguage.Rust => IsRust(path), _ => extension.Matches(path) }) ||
                 scope is not null && !IsInExtensionFolder(scope, path) || except is not null && IsInExtensionFolder(except, path) ||
                 tab.Content is not FileDocumentView { AnalysisDocument: not null } view) continue;
             CancelAnalysis(tab);

@@ -56,7 +56,7 @@ internal static class RoslynLanguageServerChecks
         var token = deadline.Token;
         var launchLock = new object();
         var launched = 0;
-        using (var denied = CSharpHost.Create(Path.Combine(root, "nonexistent.exe"), root, identity,
+        using (var denied = CreateServer(Path.Combine(root, "nonexistent.exe"), root, identity,
             () => { Require(Monitor.IsEntered(launchLock), "Final launch predicate runs under the policy lock"); Interlocked.Increment(ref launched); return false; }, launchLock))
         {
             Require((await denied.AnalyzeAsync(path, source, 1, token)).Length == 0 && launched == 0,
@@ -69,7 +69,7 @@ internal static class RoslynLanguageServerChecks
             Require(launched == 1, "Denied startup checks policy once and before process creation");
         }
 
-        using (var unrestored = CSharpHost.Create(executable, root, identity, () => true, launchLock))
+        using (var unrestored = CreateServer(executable, root, identity, () => true, launchLock))
         {
             var loading = unrestored.RunApprovedSessionAsync();
             try
@@ -105,7 +105,7 @@ internal static class RoslynLanguageServerChecks
         HeldProjectFrame? output = null;
         var policyPath = Path.Combine(outside, "policy.lock");
         IDisposable LockPolicy() => File.Open(policyPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        using var server = CSharpHost.Create(executable, root, identity, () => true, launchLock, () =>
+        using var server = CreateServer(executable, root, identity, () => true, launchLock, () =>
         {
             if (checkProjectPins && !pinsChecked)
             {
@@ -167,10 +167,10 @@ internal static class RoslynLanguageServerChecks
                 info.Value.Signature.Contains("B.F()", StringComparison.Ordinal),
                 "Plain-text hover resolves across source files at the exact UTF-16 range");
             var definitions = await server.DefinitionAsync(path, source, at, token);
-            Require(definitions is [{ Path: var definition, Line: 0, Column: 38 }] && definition == other,
+            Require(definitions is [{ Path: var definition, Line: 1, Column: 39 }] && definition == other,
                 "Source definition decodes Roslyn's percent-encoded drive URI and excludes external paths");
             var references = await server.ReferencesAsync(path, source, at, token);
-            Require(references is [{ Path: var reference, Line: 2, Column: var column }] && reference == path && column == expectedColumn,
+            Require(references is [{ Path: var reference, Line: 3, Column: var column }] && reference == path && column == expectedColumn + 1,
                 "References use standard LSP locations and exclude the declaration");
             var changed = source.Replace("Missing", "1", StringComparison.Ordinal).Replace("class A", "class DraftA", StringComparison.Ordinal);
             var fixedDiagnostics = await server.DiagnosticsAsync(path, changed, 2, token);
@@ -256,6 +256,12 @@ internal static class RoslynLanguageServerChecks
             await running.WaitAsync(token);
         }
     }
+
+    // The host's own path to the registered extension, typed so the checks can reach the Whiteboard queries.
+    private static CSharpLanguageServer CreateServer(string executable, string root, MsBuildLocalFile.Identity identity,
+        Func<bool> canStart, object launchLock, Func<bool>? canUse = null, Func<IDisposable>? lockDurablePolicy = null,
+        Func<Stream, Stream>? wrapOutput = null) => (CSharpLanguageServer)LanguageServerHost.Create(Builder.Windows.BuiltInExtensions.CSharp,
+            executable, root, identity, canStart, launchLock, canUse, lockDurablePolicy, wrapOutput);
 
     private static JsonElement Symbol(JsonElement symbols, string name)
     {

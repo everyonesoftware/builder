@@ -2,11 +2,8 @@ using System.Globalization;
 
 namespace Builder.Extensions.Api;
 
-/// <summary>
-/// What an extension that analyzes one document at a time tells the host about itself. The host lists it,
-/// keeps its settings and approvals, and asks it for an analyzer when a matching file needs one.
-/// </summary>
-public interface IDocumentExtension
+/// <summary>What every registered extension tells the host about itself.</summary>
+public interface IExtension
 {
     /// <summary>A permanent identifier. Saved settings and folder approvals are filed under it.</summary>
     string Id { get; }
@@ -16,9 +13,17 @@ public interface IDocumentExtension
     /// <summary>One sentence on what the extension does.</summary>
     string Summary { get; }
 
-    ExtensionIcon Icon { get; }
-
+    /// <summary>Whether this is a file the extension analyzes.</summary>
     bool Supports(string filePath);
+}
+
+/// <summary>
+/// An extension that analyzes one document at a time. The host lists it, keeps its settings and approvals,
+/// and asks it for an analyzer when a matching file needs one.
+/// </summary>
+public interface IDocumentExtension : IExtension
+{
+    ExtensionIcon Icon { get; }
 
     /// <summary>The host doesn't send longer documents, in UTF-16 code units.</summary>
     int MaxSourceLength => int.MaxValue;

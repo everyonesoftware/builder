@@ -25,8 +25,7 @@ public partial class MainWindow
     private static string ExtensionModeKey(string language) => language switch
     {
         WorkspaceLanguage.WebScript => "web-script",
-        // Legacy C# modes controlled an inert parser, not MSBuild execution.
-        WorkspaceLanguage.CSharp => "csharp-roslyn",
+        WorkspaceLanguage.CSharp => BuiltInExtensions.CSharp.ModeKey,
         WorkspaceLanguage.PowerShell => "powershell-editor-services",
         _ => language.ToString().ToLowerInvariant()
     };
@@ -219,7 +218,7 @@ public partial class MainWindow
             SyncExtensionModeControls();
             var names = string.Join(", ", new[] { alwaysGo ? "Go" : null, alwaysCSharp ? "C#/.NET" : null, alwaysPowerShell ? "PowerShell" : null, alwaysRust ? "Rust" : null }.OfType<string>());
             var consequences = (alwaysGo ? "Go runs your Go toolchain. Standalone Go files still require separate approval.\n\n" : "") +
-                (alwaysCSharp ? $"{WorkspaceCSharpTrustHint}\n\n" : "") +
+                (alwaysCSharp ? $"{csharp.TrustHint}\n\n" : "") +
                 (alwaysPowerShell ? $"{WorkspacePowerShellTrustHint} Standalone files still require separate approval.\n\n" : "") +
                 (alwaysRust ? $"{WorkspaceRustTrustHint} Standalone Rust files still require separate approval.\n\n" : "");
             var confirm = alwaysGo ? ConfirmAlwaysEnabledGo : alwaysCSharp ? ConfirmAlwaysEnabledCSharp : alwaysPowerShell ? ConfirmAlwaysEnabledPowerShell : ConfirmAlwaysEnabledRust;

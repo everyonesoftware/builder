@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Controls;
 using Builder.Core;
 using Builder.Extensions.Api;
-using Builder.Extensions.CSharp;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
@@ -108,7 +107,7 @@ public partial class MainWindow
         bool Authorized() => DurableCSharpMode() == mode &&
             (mode != ExtensionMode.FolderApproval || HasApprovalFile(folderRoot, approval));
         codeStructureFolder = new LocalExtensionWorkspace(folderRoot, folderIdentity);
-        codeStructure = new CSharpCodeStructure();
+        codeStructure = csharp.CreateCodeStructure();
         codeStructure.Start(codeStructureFolder, new ExtensionGrant(Authorized, goLaunchPolicyLock, lockDurablePolicy: LockExtensionModeStore));
         foreach (var (path, tab) in fileTabs)
             if (tab.Content is FileDocumentView { IsDirty: true, AnalysisDocument: { } document })

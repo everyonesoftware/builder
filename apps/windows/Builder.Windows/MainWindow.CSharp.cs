@@ -1,13 +1,15 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
-using Builder.Extensions.CSharp;
+using Builder.Extensions.Lsp;
 using Builder.Windows.Extensions;
+using Builder.Extensions.Api;
 
 namespace Builder.Windows;
 
 public partial class MainWindow
 {
+    private static ILanguageServerExtension csharp => BuiltInExtensions.CSharp;
     private bool csharpEnabled => ExtensionEnabled(WorkspaceLanguage.CSharp);
     private string csharpSettingsDirectory = "";
     private string? roslynExecutable;
@@ -89,20 +91,18 @@ public partial class MainWindow
         RenderWorkspaceExtensions();
     }
 
-    private static bool IsCSharp(string path) => CSharpProjectFiles.IsSource(path);
-
-    private CSharpLanguageServer? CSharpServerFor(string path) => csharpEnabled && csharpServer is { } server &&
+    private ILanguageServer? CSharpServerFor(string path) => csharpEnabled && csharpServer is { } server &&
         CSharpFolderFor(path) is { } root && CSharpProjectAllowed(root) ? server : null;
 
     private async void AnalyzeCSharp(string path, TabItem tab, FileDocumentView view)
     {
-        if (IsCSharp(path) && view.AnalysisDocument is { } buffer)
+        if (csharp.Supports(path) && view.AnalysisDocument is { } buffer)
             codeStructure?.DocumentChanged(path, view.IsDirty ? buffer.Text : null);
-        if (!csharpEnabled || !IsCSharp(path) || view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab) ||
+        if (!csharpEnabled || !csharp.Supports(path) || view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab) ||
             CSharpFolderFor(path) is not { } root || !CSharpProjectAllowed(root)) return;
         if (csharpServer is null) RestoreCSharpFolder(documentDemand: true);
         if (csharpServer is not { } server) return;
-        if (document.Text.Length > CSharpLanguageServer.MaxSourceLength)
+        if (document.Text.Length > csharp.MaxSourceLength)
         {
             CloseCSharpFile(path);
             ClearCSharp(view);

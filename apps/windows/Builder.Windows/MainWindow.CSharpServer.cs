@@ -1,13 +1,13 @@
 using System.IO;
 using System.Windows.Threading;
-using Builder.Extensions.CSharp;
+using Builder.Extensions.Api;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
 
 public partial class MainWindow
 {
-    private CSharpLanguageServer? csharpServer;
+    private ILanguageServer? csharpServer;
     private volatile CSharpFolderGrant? csharpGrant;
     private readonly DispatcherTimer csharpIdle = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
     private string? csharpServerProblem;
@@ -16,8 +16,6 @@ public partial class MainWindow
     {
         public volatile bool WarmupRejected;
     }
-
-    private static bool MatchesCSharpWorkspace(string path) => CSharpProjectFiles.Matches(path);
 
     private string? CSharpFolderFor(string path) => appliedWorkspaceExtensionRoot is { } root &&
         appliedWorkspaceExtensionFolder is { } folder && workspaceFolder == folder &&
@@ -36,7 +34,7 @@ public partial class MainWindow
         appliedWorkspaceExtensionFolder is { WatchersReady: true } folder && workspaceFolder == folder &&
         workspaceExtensionScanStatus == ExtensionScanStatus.Complete && workspaceExtensionRevision == folder.InventoryRevision &&
         !workspaceExtensionMatches.ContainsKey(WorkspaceLanguage.CSharp) &&
-        !fileTabs.Any(entry => IsCSharp(entry.Key) && IsInExtensionFolder(root, entry.Key) &&
+        !fileTabs.Any(entry => csharp.Supports(entry.Key) && IsInExtensionFolder(root, entry.Key) &&
             (entry.Value.Content is FileDocumentView { AnalysisDocument: not null } || pendingFiles.ContainsKey(entry.Value)));
 
     private void UpdateCSharpIdle()
@@ -64,7 +62,7 @@ public partial class MainWindow
         var currentInventory = workspaceExtensionRevision == folder.InventoryRevision;
         var evidence = mode == ExtensionMode.AlwaysEnabled && !documentDemand
             ? folder.Children.Select(node => node.Entry).FirstOrDefault(entry => entry is { IsFolder: false } &&
-                MatchesCSharpWorkspace(entry.Path) && IsRegularExtensionFile(entry.Path))?.Path : null;
+                csharp.MatchesFolder(entry.Path) && IsRegularExtensionFile(entry.Path))?.Path : null;
         if (mode == ExtensionMode.AlwaysEnabled && !documentDemand)
         {
             if (useInventory && currentInventory)
@@ -84,7 +82,7 @@ public partial class MainWindow
         var revision = folder.InventoryRevision;
         bool Authorized() => ReferenceEquals(csharpGrant, grant) && DurableCSharpMode() == mode &&
             (mode != ExtensionMode.FolderApproval || HasApprovalFile(root, approval));
-        var server = CSharpHost.Create(executable, root, identity, () =>
+        var server = LanguageServerHost.Create(csharp, executable, root, identity, () =>
         {
             if (!Authorized()) return false;
             if (mode != ExtensionMode.AlwaysEnabled || documentDemand || evidence is not null &&
@@ -111,7 +109,7 @@ public partial class MainWindow
             revision == folder.InventoryRevision;
     }
 
-    private void TryLoadDefaultCSharpProject(CSharpLanguageServer server)
+    private void TryLoadDefaultCSharpProject(ILanguageServer server)
     {
         if (!csharpAutomaticProjectAttempted && csharpProjectLoad is null && csharpProjectPath is null &&
             appliedWorkspaceExtensionFolder is { } folder && (csharpSelectedProject ?? PickDefaultCSharpProject(folder)) is { } entry)
@@ -128,12 +126,12 @@ public partial class MainWindow
     {
         var candidates = folder.Children.Select(node => node.Entry).Where(entry => entry is { IsFolder: false })
             .Select(entry => entry!.Path).Where(IsRegularExtensionFile).ToArray();
-        return CSharpProjectFiles.PickDefault(candidates);
+        return csharp.PickDefaultProject(candidates);
     }
 
     private bool csharpServerFailed;
 
-    private async Task ObserveCSharpServerAsync(CSharpLanguageServer server, CSharpFolderGrant grant)
+    private async Task ObserveCSharpServerAsync(ILanguageServer server, CSharpFolderGrant grant)
     {
         try { await server.RunApprovedSessionAsync(); }
         catch (Exception error) when (GoError(error)) { System.Diagnostics.Debug.WriteLine(error); }
@@ -194,8 +192,8 @@ public partial class MainWindow
 
     private async void CloseCSharpFile(string path)
     {
-        if (IsCSharp(path)) codeStructure?.DocumentChanged(path, null);
-        if (csharpServer is not { } server || !IsCSharp(path) || CSharpFolderFor(path) is null) return;
+        if (csharp.Supports(path)) codeStructure?.DocumentChanged(path, null);
+        if (csharpServer is not { } server || !csharp.Supports(path) || CSharpFolderFor(path) is null) return;
         try { await server.CloseAsync(path); }
         catch (Exception error) when (GoError(error)) { System.Diagnostics.Debug.WriteLine(error); }
     }

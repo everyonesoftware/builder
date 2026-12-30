@@ -737,7 +737,7 @@
                                            Source="{StaticResource CSharpArtwork}"/>
                                         <StackPanel VerticalAlignment="Center">
                                             <WrapPanel ClipToBounds="True">
-                                                <TextBlock Text="C#/.NET" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                <TextBlock x:Name="CSharpExtensionName" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
                                                            TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                                            MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
                                                            AutomationProperties.HeadingLevel="Level2"/>
@@ -746,7 +746,7 @@
                                                     <TextBlock Text="Built in" FontSize="11"/>
                                                 </Border>
                                             </WrapPanel>
-                                            <TextBlock Text="Highlighting, diagnostics, and navigation from the Roslyn Language Server." TextTrimming="CharacterEllipsis" ToolTip="Highlighting, diagnostics, and navigation from the Roslyn Language Server."
+                                            <TextBlock x:Name="CSharpExtensionSummary" TextTrimming="CharacterEllipsis"
                                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </DockPanel>

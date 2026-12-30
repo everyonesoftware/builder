@@ -4,11 +4,17 @@ Builder-facing extensions use this API, not the editor, Builder.Core, or another
 
 ## Registering an extension
 
-An extension that analyzes one document at a time implements `IDocumentExtension`: its identifier, name, summary, icon, which files it supports, and how to create an analyzer. The identifier is permanent, because saved settings and folder approvals are filed under it. The host draws the Extensions page row and folder switch from that description, and applies the user's mode and approval before asking for an analyzer.
+Every extension implements `IExtension`: its identifier, name, summary and which files it analyzes.
+
+An extension that analyzes one document at a time implements `IDocumentExtension`, which adds an icon and how to create an analyzer. The identifier is permanent, because saved settings and folder approvals are filed under it. The host draws the Extensions page row and folder switch from that description, and applies the user's mode and approval before asking for an analyzer.
 
 An extension that needs its own process names a `WorkerArgument`. The host starts itself again with that argument as a contained process, and calls `RunWorkerAsync` there.
 
-JSON, Markdown and Docker Compose register this way; `BuiltInExtensions` in Builder.Windows is the one place that names them. The other extensions are still described by the app. Smart indentation for JSON is also still in the app.
+JSON, Markdown and Docker Compose register this way; `BuiltInExtensions` in Builder.Windows is the one place that names them. Smart indentation for JSON is still in the app.
+
+An extension with a language server for a whole folder implements `ILanguageServerExtension`, from `Builder.Extensions.Lsp`: the names its settings and approvals are saved under, its trust warning, which project files it loads, which changes matter to it, and how to create an `ILanguageServer` and a code structure. The host installs the server, supplies the folder and permission, and starts its process. `ILanguageServer` itself is in this API and says nothing about LSP.
+
+C#/.NET registers this way. The app still installs Roslyn, draws the Extensions page row and its actions, words its C# menus and messages, and does C# smart indentation. The remaining extensions are still described by the app.
 
 `ISourceAnalysisExtension` is the first capability. Builder.Windows implements `IExtensionDocument` and hands the extension a read-only snapshot of the current buffer. The extension returns UTF-16 annotations; the host decides what to apply and how to display it. The host owns extension registration, consent, cancellation, settings, and UI. A document snapshot does not grant workspace or process access through Builder.
 

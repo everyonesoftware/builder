@@ -11,7 +11,7 @@ public partial class MainWindow
     private WorkspaceLanguageInfo[] LanguagesFor(string? path) => path is null ? [] :
         workspaceLanguages.Where(language => language.Language switch
         {
-            WorkspaceLanguage.CSharp => IsCSharp(path),
+            WorkspaceLanguage.CSharp => csharp.Supports(path),
             WorkspaceLanguage.Rust => IsRust(path),
             _ => language.Matches(path)
         }).ToArray();

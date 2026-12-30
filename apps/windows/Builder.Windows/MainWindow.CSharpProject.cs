@@ -4,7 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
-using Builder.Extensions.CSharp;
+using Builder.Extensions.Api;
 using Builder.Windows.Extensions;
 using Microsoft.Win32;
 
@@ -48,7 +48,7 @@ public partial class MainWindow
     }
 
     private bool CanQueryCSharp() => DocumentTabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { AnalysisDocument: not null } }
-        && IsCSharp(path) && CSharpServerFor(path) is not null;
+        && csharp.Supports(path) && CSharpServerFor(path) is not null;
 
     private void RefreshCSharpProjectCommands()
     {
@@ -65,7 +65,7 @@ public partial class MainWindow
     {
         var picker = new OpenFileDialog
         {
-            Title = "Load C# Project or Solution", Filter = "C# project or solution|*.csproj;*.sln;*.slnx",
+            Title = "Load C# Project or Solution", Filter = "C# project or solution|" + string.Join(';', csharp.ProjectFilePatterns),
             InitialDirectory = (csharpProjectPath is { } current ? Path.GetDirectoryName(current) : workspacePath) ?? ""
         };
         if (picker.ShowDialog(this) != true) return;
@@ -140,7 +140,7 @@ public partial class MainWindow
         csharpProjectRefresh.Start();
     }
 
-    private async Task<CSharpProjectLoadResult> LoadRoslynProjectAsync(CSharpLanguageServer server, string path, bool explicitLoad, bool refreshing = false)
+    private async Task<CSharpProjectLoadResult> LoadRoslynProjectAsync(ILanguageServer server, string path, bool explicitLoad, bool refreshing = false)
     {
         if (csharpProjectLoad is not null || CSharpFolderFor(path) is not { } root || !CSharpProjectAllowed(root) ||
             string.Equals(csharpProjectPath, path, StringComparison.Ordinal)) return CSharpProjectLoadResult.Failed;
@@ -225,7 +225,7 @@ public partial class MainWindow
 
     private void ConfigureCSharpSource(string path, FileDocumentView view)
     {
-        if (!IsCSharp(path)) return;
+        if (!csharp.Supports(path)) return;
         var viewport = view.Viewport;
         int? contextOffset = null;
         OpenContext("Go to Definition", CSharpProjectAction.Definition, "F12");
@@ -310,7 +310,7 @@ public partial class MainWindow
         }
     }
 
-    private async Task<CSharpProjectResult> QueryRoslynAsync(CSharpLanguageServer server, string path, string text, int offset,
+    private async Task<CSharpProjectResult> QueryRoslynAsync(ILanguageServer server, string path, string text, int offset,
         CSharpProjectAction action, CancellationToken token)
     {
         // A command can arrive before debounced paint analysis publishes the open/edit.
@@ -329,7 +329,7 @@ public partial class MainWindow
         var locations = action == CSharpProjectAction.Definition ? await server.DefinitionAsync(path, text, offset, token)
             : await server.ReferencesAsync(path, text, offset, token);
         return new(locations.Length == 0 ? "No source locations found in this folder." : null,
-            locations.Select(location => new CSharpProjectLocation(location.Path, location.Line + 1, location.Column + 1,
+            locations.Select(location => new CSharpProjectLocation(location.Path, location.Line, location.Column,
                 Path.GetFileName(location.Path))).ToArray());
     }
 

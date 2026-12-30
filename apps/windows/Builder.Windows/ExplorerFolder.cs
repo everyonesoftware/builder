@@ -3,7 +3,6 @@ using System.IO;
 using System.Windows.Threading;
 using Builder.Core;
 
-using Builder.Extensions.CSharp;
 
 namespace Builder.Windows;
 
@@ -131,28 +130,10 @@ internal sealed class ExplorerFolder : IDisposable
     private WorkspaceChanges Classify(string path, bool structural, bool directoryChange)
     {
         var relative = Path.GetRelativePath(root.Path, path);
-        var changes = CSharpProjectFiles.AffectsStructure(relative, structural) ? WorkspaceChanges.Whiteboard : 0;
+        var changes = BuiltInExtensions.CSharp.AffectsCodeStructure(relative, structural) ? WorkspaceChanges.Whiteboard : 0;
         if (structural && AffectsInventory(path)) changes |= WorkspaceChanges.Extensions;
-        if (AffectsCSharpProject(relative, structural, directoryChange)) changes |= WorkspaceChanges.CSharpProject;
+        if (BuiltInExtensions.CSharp.AffectsProject(relative, structural, directoryChange)) changes |= WorkspaceChanges.CSharpProject;
         return changes;
-    }
-
-    private static bool AffectsCSharpProject(string relative, bool structural, bool directoryChange)
-    {
-        var parts = relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        if (parts.Any(part => part.ToLowerInvariant() is ".git" or ".vs")) return false;
-        var extension = Path.GetExtension(parts[^1]).ToLowerInvariant();
-        // Filter common SDK output, not user folders that can contain included source such as TestResults.
-        var name = parts[^1].ToLowerInvariant();
-        var sdkOutput = parts.Any(part => part.Equals("obj", StringComparison.OrdinalIgnoreCase) || part.Equals("bin", StringComparison.OrdinalIgnoreCase));
-        if (name.EndsWith("_wpftmp.csproj", StringComparison.Ordinal) || sdkOutput &&
-            (name.EndsWith(".g.cs", StringComparison.Ordinal) || name.EndsWith(".g.i.cs", StringComparison.Ordinal) ||
-                name.EndsWith(".assemblyinfo.cs", StringComparison.Ordinal) || name.EndsWith(".assemblyattributes.cs", StringComparison.Ordinal) ||
-                name.EndsWith(".nuget.g.props", StringComparison.Ordinal) || name.EndsWith(".nuget.g.targets", StringComparison.Ordinal))) return false;
-        // A newly visible or renamed directory can contain source without per-file notifications.
-        // Don't guess that a vanished note or other unrelated file was a directory.
-        return (directoryChange && !sdkOutput) || (structural && extension == ".cs") || extension is
-            ".csproj" or ".sln" or ".slnx" or ".props" or ".targets" or ".projitems" or ".shproj";
     }
 
     private bool AffectsInventory(string path)
