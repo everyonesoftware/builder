@@ -3,6 +3,7 @@ namespace Builder.Extensions.Api;
 /// <summary>
 /// One folder the user has approved, as an extension sees it. The host verifies identity and rejects
 /// redirected files. This is a source-level boundary, not a sandbox for the tools an extension starts.
+/// Members may be called from several threads at once.
 /// </summary>
 public interface IExtensionWorkspace
 {

@@ -1,4 +1,6 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using Builder.Core;
@@ -108,11 +110,17 @@ public partial class MainWindow
             (mode != ExtensionMode.FolderApproval || HasApprovalFile(folderRoot, approval));
         codeStructureFolder = new LocalExtensionWorkspace(folderRoot, folderIdentity);
         codeStructure = csharp.CreateCodeStructure();
-        codeStructure.Start(codeStructureFolder, new ExtensionGrant(Authorized, goLaunchPolicyLock, lockDurablePolicy: LockExtensionModeStore));
+        codeStructure.Start(codeStructureFolder,
+            new ExtensionGrant(Authorized, goLaunchPolicyLock, lockDurablePolicy: LockExtensionModeStore),
+            CodeStructureCacheFile(folderRoot));
         foreach (var (path, tab) in fileTabs)
             if (tab.Content is FileDocumentView { IsDirty: true, AnalysisDocument: { } document })
                 codeStructure.DocumentChanged(path, document.Text);
     }
+
+    // One file for each folder. The extension checks what it holds against the folder itself.
+    private string CodeStructureCacheFile(string root) => Path.Combine(csharpSettingsDirectory, "CodeStructure",
+        csharp.Id + "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root))) + ".json");
 
     private void CloseCodeStructure()
     {

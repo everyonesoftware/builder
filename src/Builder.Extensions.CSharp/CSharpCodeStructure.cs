@@ -1,3 +1,7 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Builder.Extensions.Api;
@@ -15,30 +19,53 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
 {
     private const int MaxEntries = 40000, MaxProjects = 96, MaxSourcesPerProject = 2000, MaxSources = 8000, MaxFileLength = 512 * 1024;
     private const int MaxItems = 60000;
+    private const long MaxCacheLength = 64 * 1024 * 1024;
     private static readonly CSharpParseOptions Parsing = new(LanguageVersion.Preview, DocumentationMode.None);
+    // What a file declares depends on the code reading it, so a rebuilt extension starts over.
+    private static readonly string CacheVersion =
+        typeof(CSharpCodeStructure).Module.ModuleVersionId + " " +
+        typeof(CSharpSyntaxTree).Module.ModuleVersionId;
+    private static readonly JsonSerializerOptions CacheFormat = new()
+        { RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true };
 
     private readonly object gate = new();
     private readonly CancellationTokenSource disposed = new();
     private readonly Dictionary<string, string> unsaved = new(StringComparer.Ordinal);
     // Only the build task touches these, and builds never overlap.
-    private readonly Dictionary<string, (string Text, SyntaxTree? Tree)> read = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Source> read = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Declared> declared = new(StringComparer.Ordinal);
+    // The declarations of files as saved on disk, which outlive the session in the cache file.
+    private Dictionary<string, Cached>? stored;
+    private bool storedChanged;
+    private string? cacheFile;
     private WorkspaceFiles? listing;
     // What the next build has to look at: the whole folder, or just these files.
     private readonly HashSet<string> changed = new(StringComparer.Ordinal);
     private bool rescan = true;
     private IExtensionWorkspace? folder;
     private IExtensionGrant? grant;
-    private Task latest = Task.CompletedTask;
+    // What callers wait for, and the work queue, which goes on to save the cache after that.
+    private Task latest = Task.CompletedTask, work = Task.CompletedTask;
     private bool queued;
     private int retrySeconds = 1;
     private volatile Model model = Model.Empty;
 
     public event Action? ModelChanged;
 
+    // How many times a project's declarations were worked out from its source.
+    internal int Declarations { get; private set; }
+
+    // Completes once there is nothing left to do, including what callers don't wait for.
+    internal Task Settled { get { lock (gate) return work; } }
+
     private sealed record Project(CodeGroup Group, List<CodeGroup> Namespaces, List<CodeItem> Items, List<CodeLink> Links);
-    // A project's declarations, and the parsed files they came from.
-    private sealed record Declared(SyntaxTree[] Trees, Project Project, bool Partial);
+    // A file's text as last read, a hash of it, and the parsed form once something has needed it.
+    private sealed record Source(string Text, string Hash, SyntaxTree? Tree = null);
+    // A project's declarations, and the path and content of each file they came from.
+    private sealed record Declared(string[] Inputs, Project Project, bool Partial);
+    private sealed record Cached(string[] Inputs, List<CodeGroup> Namespaces, List<CodeItem> Items,
+        List<CodeLink> Links);
+    private sealed record Cache(string Version, Dictionary<string, Cached> Projects);
     private sealed record Model(CodeGroupDetail Top, IReadOnlyDictionary<string, Project> Projects)
     {
         internal static readonly Model Empty = new(new([], [], [], null), new Dictionary<string, Project>());
@@ -52,8 +79,9 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
             a.Notice == b.Notice && a.Groups.SequenceEqual(b.Groups) && a.Links.SequenceEqual(b.Links);
     }
 
-    public void Start(IExtensionWorkspace folder, IExtensionGrant grant)
+    public void Start(IExtensionWorkspace folder, IExtensionGrant grant, string? cacheFile = null)
     {
+        this.cacheFile = cacheFile;
         this.folder = folder;
         this.grant = grant;
         Invalidate();
@@ -123,8 +151,39 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
         {
             if (queued || folder is null || disposed.IsCancellationRequested) return;
             queued = true;
-            latest = latest.ContinueWith(_ => Update(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            latest = ready.Task;
+            work = work.ContinueWith(_ => Work(ready), CancellationToken.None,
+                TaskContinuationOptions.None, TaskScheduler.Default);
         }
+    }
+
+    private void Work(TaskCompletionSource ready)
+    {
+        try { Update(); }
+        catch (Exception error)
+        {
+            ready.SetException(error);
+            return;
+        }
+        ready.SetResult();
+        if (disposed.IsCancellationRequested || !grant!.IsGranted) return;
+        SaveCache();
+        ParseAhead(disposed.Token);
+        if (Declarations == 0) WarmUp(disposed.Token);
+    }
+
+    // The first binding in a process is slow. A start from the cache hasn't done one yet.
+    private static void WarmUp(CancellationToken token)
+    {
+        var tree = CSharpSyntaxTree.ParseText(
+            "namespace N { class C : System.IDisposable { int f; void M(int a) { } } enum E { V } }",
+            Parsing, cancellationToken: CancellationToken.None);
+        var count = 0;
+        var partial = false;
+        var project = new Project(new("warm", null, "warm", "", ""), [], [], []);
+        if (!token.IsCancellationRequested)
+            Declare(project, [tree], ref count, ref partial, CancellationToken.None);
     }
 
     private void Update()
@@ -232,6 +291,8 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
         // A discovered manifest is a source ownership boundary even when it cannot produce a group.
         var projectDirectories = manifests.Select(path => Path.GetDirectoryName(path)!).ToHashSet(StringComparer.Ordinal);
         var sources = listing.Paths.Where(CSharpProjectFiles.IsSource).ToArray();
+        var fetched = Fetch(sources, edits, dirty, projectDirectories, token);
+        stored ??= LoadCache();
         var projects = new Dictionary<string, Project>(StringComparer.Ordinal);
         var links = new List<CodeLink>();
         int sourceCount = 0, itemCount = 0;
@@ -255,28 +316,47 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
                 continue;
             }
             var directory = Path.GetDirectoryName(path)!;
-            var trees = new List<SyntaxTree>();
+            var paths = new List<string>();
+            var inputs = new List<string>();
+            var onDisk = true;
             foreach (var source in sources.Where(source => Owner(source, directory, projectDirectories) == directory))
             {
                 token.ThrowIfCancellationRequested();
-                if (trees.Count == MaxSourcesPerProject || sourceCount == MaxSources) { partial = true; break; }
-                if (Tree(source, edits, dirty, ref locked, ref partial, token) is not { } tree)
+                if (paths.Count == MaxSourcesPerProject || sourceCount == MaxSources) { partial = true; break; }
+                if (Read(source, edits, fetched, dirty, ref locked, ref partial, token) is not { } current)
                     continue;
-                trees.Add(tree);
+                paths.Add(source);
+                inputs.Add(source + "|" + current.Hash);
+                onDisk &= !edits.ContainsKey(source);
                 sourceCount++;
             }
-            // Unchanged files declare what they did before, so binding them again is wasted work.
-            if (declared.TryGetValue(project.Group.Id, out var last) && !last.Partial &&
-                itemCount + last.Project.Items.Count <= MaxItems && last.Trees.SequenceEqual(trees))
-            {
-                projects[project.Group.Id] = last.Project with { Group = project.Group };
-                itemCount += last.Project.Items.Count;
-                continue;
-            }
+            var id = project.Group.Id;
+            // Unchanged files declare what they did before, so parsing and binding them is wasted work.
+            var known = declared.TryGetValue(id, out var last) && !last.Partial &&
+                last.Inputs.SequenceEqual(inputs) ? last.Project
+                : stored.TryGetValue(id, out var saved) && saved.Inputs.SequenceEqual(inputs)
+                    ? new Project(project.Group, saved.Namespaces, saved.Items, saved.Links) : null;
             var truncated = false;
-            Declare(project, trees, ref itemCount, ref truncated, token);
-            partial |= truncated;
-            declared[project.Group.Id] = new([.. trees], project, truncated);
+            if (known is not null && itemCount + known.Items.Count <= MaxItems)
+            {
+                project = known with { Group = project.Group };
+                projects[id] = project;
+                itemCount += project.Items.Count;
+            }
+            else
+            {
+                var trees = paths.Select(path => Parse(path, token)).ToList();
+                Declare(project, trees, ref itemCount, ref truncated, token);
+                Declarations++;
+                partial |= truncated;
+            }
+            declared[id] = new([.. inputs], project, truncated);
+            if (onDisk && !truncated &&
+                !(stored.TryGetValue(id, out var kept) && kept.Inputs.SequenceEqual(inputs)))
+            {
+                stored[id] = new([.. inputs], project.Namespaces, project.Items, project.Links);
+                storedChanged = true;
+            }
         }
 
         var groups = projects.Values.Select(project => project.Group).ToArray();
@@ -284,6 +364,8 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
             : partial ? "Partial map: some files, references, or scan limits prevented complete coverage." : null;
         foreach (var gone in declared.Keys.Except(projects.Keys, StringComparer.Ordinal).ToArray())
             declared.Remove(gone);
+        foreach (var gone in stored.Keys.Except(projects.Keys, StringComparer.Ordinal).ToArray())
+            storedChanged |= stored.Remove(gone);
         return new(new(groups, [], links.Distinct().ToArray(), notice), projects);
     }
 
@@ -346,7 +428,7 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
             read.Remove(path);
             return null;
         }
-        read[path] = (text, null);
+        read[path] = new(text, "");
         try
         {
             using var reader = XmlReader.Create(new StringReader(text),
@@ -360,23 +442,106 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
         }
     }
 
-    private SyntaxTree? Tree(string path, Dictionary<string, string> edits, HashSet<string> dirty,
-        ref bool locked, ref bool partial, CancellationToken token)
+    // Reading is most of the work when the declarations are cached, so it's done in parallel up front.
+    private IReadOnlyDictionary<string, string> Fetch(string[] sources, Dictionary<string, string> edits,
+        HashSet<string> dirty, HashSet<string> projectDirectories, CancellationToken token)
     {
-        var cached = read.TryGetValue(path, out var saved) && saved.Tree is not null;
+        var fetched = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        var wanted = sources.Where(path => !edits.ContainsKey(path) &&
+            (dirty.Contains(path) || !read.ContainsKey(path)) &&
+            projectDirectories.Any(directory => Owner(path, directory, projectDirectories) == directory))
+            .Take(MaxSources).ToArray();
+        if (wanted.Length < 2) return fetched;
+        try
+        {
+            Parallel.ForEach(wanted, new ParallelOptions { CancellationToken = token }, path =>
+            {
+                using var source = folder!.HoldSource(path, MaxFileLength, token);
+                if (source is not null) fetched[path] = source.Text;
+            });
+        }
+        // Report a failure the same way as when one file is read at a time.
+        catch (AggregateException error) when (error.InnerExceptions is [var first, ..])
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(first);
+        }
+        return fetched;
+    }
+
+    private Source? Read(string path, Dictionary<string, string> edits,
+        IReadOnlyDictionary<string, string> fetched, HashSet<string> dirty, ref bool locked,
+        ref bool partial, CancellationToken token)
+    {
+        var cached = read.TryGetValue(path, out var saved) && saved.Hash.Length != 0;
         if (!edits.TryGetValue(path, out var text))
         {
-            if (cached && !dirty.Contains(path)) return saved.Tree;
-            if ((text = Text(path, ref locked, ref partial, token)) is null)
+            if (cached && !dirty.Contains(path)) return saved;
+            if (!fetched.TryGetValue(path, out text) &&
+                (text = Text(path, ref locked, ref partial, token)) is null)
             {
                 read.Remove(path);
                 return null;
             }
         }
-        if (cached && saved.Text == text) return saved.Tree;
-        var tree = CSharpSyntaxTree.ParseText(text, Parsing, path, cancellationToken: token);
-        read[path] = (text, tree);
+        if (cached && saved!.Text == text) return saved;
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(text)));
+        return read[path] = new(text, hash);
+    }
+
+    private SyntaxTree Parse(string path, CancellationToken token)
+    {
+        var source = read[path];
+        if (source.Tree is { } parsed) return parsed;
+        var tree = CSharpSyntaxTree.ParseText(source.Text, Parsing, path, cancellationToken: token);
+        read[path] = source with { Tree = tree };
         return tree;
+    }
+
+    // Cached projects weren't parsed. Doing it while idle keeps the first edit quick.
+    private void ParseAhead(CancellationToken token)
+    {
+        foreach (var path in read.Where(pair => pair.Value.Tree is null && pair.Value.Hash.Length != 0)
+            .Select(pair => pair.Key).ToArray())
+        {
+            lock (gate) if (queued || token.IsCancellationRequested) return;
+            Parse(path, CancellationToken.None);
+        }
+    }
+
+    private Dictionary<string, Cached> LoadCache()
+    {
+        var empty = new Dictionary<string, Cached>(StringComparer.Ordinal);
+        if (cacheFile is null) return empty;
+        try
+        {
+            using var file = File.OpenRead(cacheFile);
+            if (file.Length > MaxCacheLength) return empty;
+            var cache = JsonSerializer.Deserialize<Cache>(file, CacheFormat);
+            if (cache?.Version != CacheVersion) return empty;
+            foreach (var (id, project) in cache.Projects) empty[id] = project;
+        }
+        // A missing or damaged cache only costs the time to read the source again.
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        return empty;
+    }
+
+    private void SaveCache()
+    {
+        if (cacheFile is null || stored is null || !storedChanged || !grant!.IsGranted) return;
+        var temporary = cacheFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(cacheFile)!);
+            using (var file = File.Create(temporary))
+                JsonSerializer.Serialize(file, new Cache(CacheVersion, stored), CacheFormat);
+            File.Move(temporary, cacheFile, overwrite: true);
+            storedChanged = false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(temporary); }
+            catch (Exception other) when (other is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     private static string? Property(XElement? xml, string name) => xml?.Elements()

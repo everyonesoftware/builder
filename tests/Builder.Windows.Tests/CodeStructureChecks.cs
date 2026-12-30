@@ -10,6 +10,8 @@ internal static class CodeStructureChecks
     internal static void Run(string root)
     {
         CheckUpdates(Directory.CreateDirectory(Path.Combine(root, "structure")).FullName);
+        CheckCache(Directory.CreateDirectory(Path.Combine(root, "cached")).FullName,
+            Path.Combine(root, "cache", "model.json"));
         CheckWatcher(Directory.CreateDirectory(Path.Combine(root, "watched")).FullName);
         Console.WriteLine("PASS C# code structure updates only what changed, and never goes stale");
     }
@@ -98,6 +100,60 @@ internal static class CodeStructureChecks
         Notify("A/A.csproj");
         var top = structure.ListGroupsAsync(default).GetAwaiter().GetResult();
         Require(top.Links.Count == 1, "a changed project file");
+    }
+
+    // A later session starts from the cache, but shows only what the folder holds now.
+    private static void CheckCache(string folder, string cacheFile)
+    {
+        var source = Path.Combine(folder, "One.cs");
+        var manifest = Path.Combine(folder, "App.csproj");
+        File.WriteAllText(manifest, "<Project />");
+        File.WriteAllText(source, "class One { }");
+        File.WriteAllText(Path.Combine(folder, "Two.cs"), "class Two { }");
+        var space = new LocalExtensionWorkspace(folder,
+            MsBuildLocalFile.DirectoryIdentity(folder)!.Value);
+
+        (string Types, int Declarations) Load(string? unsaved = null)
+        {
+            using var structure = new CSharpCodeStructure();
+            structure.Start(space, new ExtensionGrant(() => true, new object()), cacheFile);
+            if (unsaved is not null) structure.DocumentChanged(source, unsaved);
+            var detail = structure.DescribeGroupAsync("project:" + manifest, default)
+                .GetAwaiter().GetResult()!;
+            structure.Settled.GetAwaiter().GetResult();
+            return (string.Join(" ", detail.Items.Where(item => item.Shape == CodeItemShape.Type)
+                .Select(item => item.Name).Order(StringComparer.Ordinal)), structure.Declarations);
+        }
+        void Expect((string, int) got, string types, int declarations, string what) =>
+            Require(got == (types, declarations),
+                $"{what}: expected {(types, declarations)}, got {got}");
+
+        Expect(Load(), "One Two", 1, "no cache yet");
+        Expect(Load(), "One Two", 0, "an unchanged folder");
+
+        // The same length and time as before, so only the content tells.
+        var written = File.GetLastWriteTimeUtc(source);
+        File.WriteAllText(source, "class Uno { }");
+        File.SetLastWriteTimeUtc(source, written);
+        Expect(Load(), "Two Uno", 1, "a file changed between sessions");
+
+        Expect(Load("class Unsaved { }"), "Two Unsaved", 1, "unsaved text");
+        Require(!File.ReadAllText(cacheFile).Contains("Unsaved"), "unsaved text is not cached");
+        Expect(Load(), "Two Uno", 0, "the saved files are still cached");
+
+        File.Delete(Path.Combine(folder, "Two.cs"));
+        Expect(Load(), "Uno", 1, "a file deleted between sessions");
+
+        foreach (var damaged in new[] { "", "null", "{\"Version\":", "{\"Projects\":null}" })
+        {
+            File.WriteAllText(cacheFile, damaged);
+            Expect(Load(), "Uno", 1, $"a damaged cache '{damaged}'");
+        }
+        Expect(Load(), "Uno", 0, "a rewritten cache");
+        var other = File.ReadAllText(cacheFile)
+            .Replace("\"Version\":\"", "\"Version\":\"older ");
+        File.WriteAllText(cacheFile, other);
+        Expect(Load(), "Uno", 1, "a cache from another build of the extension");
     }
 
     // The app's folder watcher says which files changed.

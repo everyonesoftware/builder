@@ -7,7 +7,11 @@ namespace Builder.Extensions.Api;
 public interface ICodeStructureProvider : IDisposable
 {
     /// <summary>Starts building the model in the background. The folder and permission apply until disposal.</summary>
-    void Start(IExtensionWorkspace folder, IExtensionGrant grant);
+    /// <param name="cacheFile">
+    /// Where the extension may keep what it read, to start faster next time, or null. The extension owns the
+    /// format and must check it against the folder, so that a cached model is never stale or required.
+    /// </param>
+    void Start(IExtensionWorkspace folder, IExtensionGrant grant, string? cacheFile = null);
 
     /// <summary>Files changed on disk. An empty list means anything in the folder may have changed.</summary>
     void FilesChanged(IReadOnlyList<string> paths);

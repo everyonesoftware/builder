@@ -12,6 +12,8 @@ The host supplies the rest through the shared contracts, and the adapter never t
 
 Builder.Windows still owns installing and verifying Roslyn, settings and approval, the C# menus and the results panel.
 
+The code structure behind Project Whiteboard is read from source without running anything. The host also gives it a cache file for each folder, under Builder's settings in `CodeStructure`. It keeps the names and positions of declarations with a hash of each file they came from, and reuses them only while those hashes match. Deleting it is safe.
+
 Loading a project lets Roslyn evaluate it, which can run its code. The workspace contract is a source-level boundary, not a sandbox.
 
 Run the live checks with `Builder.Windows.Tests.dll --roslyn-live`.
