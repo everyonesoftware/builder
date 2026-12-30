@@ -2284,7 +2284,7 @@ internal static partial class DocumentViews
         var cases = new (string Extension, string File, string Icon, string Toggle)[]
         {
             ("Json", "settings.json", "JsonExtensionIcon", "JsonExtensionMode"),
-            ("Markdown", "README.md", "MarkdownIconGeometry", "MarkdownExtensionMode"),
+            ("Markdown", "README.md", "MarkdownExtensionIcon", "MarkdownExtensionMode"),
             ("MsBuild", "project.csproj", "MsBuildExtensionIcon", "MsBuildExtensionMode"),
             ("CSharp", "Program.cs", "CSharpExtensionIcon", "CSharpExtensionMode"),
             ("PowerShell", "setup.ps1", "PowerShellExtensionIcon", "PowerShellExtensionMode"),
@@ -2334,7 +2334,19 @@ internal static partial class DocumentViews
         var document = window.OpenStartupPath(Path.Combine(folder.FullName, cases[0].File));
         WaitFor(window, () => document.IsCompleted);
         document.GetAwaiter().GetResult();
+        var language = (Button)((FileDocumentView)((TabControl)window.FindName("DocumentTabs")).SelectedContent).FindName("LanguageSelector");
+        if (language.Content as string != "JSON (off)")
+            throw new InvalidOperationException($"An unapproved JSON file must name its extension as off, not {language.Content}.");
+        MainWindow.NewFileCommand.Execute(null, window);
+        var untitled = (FileDocumentView)((TabControl)window.FindName("DocumentTabs")).SelectedContent;
+        if (((Button)untitled.FindName("LanguageSelector")).Content as string != "Plain text")
+            throw new InvalidOperationException("An untitled document is plain text.");
+        CloseTab(window, (TabItem)((TabControl)window.FindName("DocumentTabs")).SelectedItem);
         OpenWorkspaceExtensionFlyout(window);
+        var launcher = (Button)window.FindName("WorkspaceExtensionsLauncher");
+        if (launcher.TranslatePoint(new Point(), surface).Y > 1 || Math.Abs(launcher.ActualHeight - 48) > 1 || Math.Abs(launcher.ActualWidth - 46) > 1 ||
+            launcher.TranslatePoint(new Point(launcher.ActualWidth, 0), surface).X > surface.ActualWidth - 130)
+            throw new InvalidOperationException("The Extensions button must match the window buttons and leave room for them.");
         var rows = VisibleWorkspaceExtensionRows(window).ToArray();
         if (rows.Length != cases.Length) throw new InvalidOperationException("Every discovered extension should have a visible row.");
         foreach (var width in new[] { 1000, 600 })
@@ -2410,7 +2422,7 @@ internal static partial class DocumentViews
     {
         var tab = (TabItem)window.FindName("ExtensionsTab");
         var page = (FrameworkElement)tab.Content;
-        var icon = (System.Windows.Shapes.Path)window.FindName("MarkdownIconGeometry");
+        var icon = (System.Windows.Shapes.Path)window.FindName("MarkdownExtensionIcon");
         // The selected tab's content can be presented before its Window ancestor is available.
         tab.Content = null;
         const int width = 600, height = 360;

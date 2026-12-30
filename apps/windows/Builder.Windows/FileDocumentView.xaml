@@ -9,6 +9,9 @@
                        AutomationProperties.AutomationId="DocumentBreadcrumb"/>
         </Border>
         <DockPanel DockPanel.Dock="Bottom" Margin="14,3,10,2">
+            <Button x:Name="LanguageSelector" DockPanel.Dock="Right" Visibility="Collapsed" Padding="7,2" Margin="6,0,0,0"
+                    Click="OpenLanguageSelector" ToolTip="Extensions for this document"
+                    AutomationProperties.AutomationId="LanguageSelector"/>
             <Button x:Name="OpenFileFind" DockPanel.Dock="Right" Visibility="Collapsed" Padding="7,2"
                     Click="ShowFileFindClick" ToolTip="Find in this file (Ctrl+F)" Content="Find…"/>
             <Button x:Name="GoFileSetup" DockPanel.Dock="Right" Visibility="Collapsed" Padding="7,2"

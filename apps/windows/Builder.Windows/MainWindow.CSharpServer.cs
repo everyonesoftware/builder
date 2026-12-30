@@ -60,7 +60,7 @@ public partial class MainWindow
             workspaceFolder != folder || appliedWorkspaceExtensionIdentity is not { } identity) return;
         var mode = ModeFor(WorkspaceLanguage.CSharp);
         var approval = WorkspaceExtensionApprovalPath(identity, WorkspaceLanguage.CSharp);
-        if (DurableCSharpMode() != mode || mode == ExtensionMode.FolderApproval && !HasWorkspaceExtensionApproval(root, approval)) return;
+        if (DurableCSharpMode() != mode || mode == ExtensionMode.FolderApproval && !HasApprovalFile(root, approval)) return;
         var currentInventory = workspaceExtensionRevision == folder.InventoryRevision;
         var evidence = mode == ExtensionMode.AlwaysEnabled && !documentDemand
             ? folder.Children.Select(node => node.Entry).FirstOrDefault(entry => entry is { IsFolder: false } &&
@@ -83,7 +83,7 @@ public partial class MainWindow
         var grant = new CSharpFolderGrant();
         var revision = folder.InventoryRevision;
         bool Authorized() => ReferenceEquals(csharpGrant, grant) && DurableCSharpMode() == mode &&
-            (mode != ExtensionMode.FolderApproval || HasWorkspaceExtensionApproval(root, approval));
+            (mode != ExtensionMode.FolderApproval || HasApprovalFile(root, approval));
         var server = CSharpHost.Create(executable, root, identity, () =>
         {
             if (!Authorized()) return false;

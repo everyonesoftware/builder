@@ -6,7 +6,8 @@
         Title="Builder" Width="1100" Height="720" MinWidth="600" MinHeight="360"
         Icon="Assets/Builder.ico" Background="Transparent" UseLayoutRounding="True">
     <shell:WindowChrome.WindowChrome>
-        <shell:WindowChrome CaptionHeight="43" GlassFrameThickness="0,48,0,0" ResizeBorderThickness="5"/>
+        <shell:WindowChrome CaptionHeight="43" GlassFrameThickness="0,0,0,1" ResizeBorderThickness="5"
+                            UseAeroCaptionButtons="False"/>
     </shell:WindowChrome.WindowChrome>
     <Window.Resources>
       <ResourceDictionary>
@@ -175,27 +176,6 @@
                 <TextBlock Text="{Binding}" MaxWidth="180" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
             </DockPanel>
         </DataTemplate>
-        <DrawingImage x:Key="JsonBracePair">
-            <DrawingImage.Drawing>
-                <DrawingGroup>
-                    <GeometryDrawing Brush="#20323C">
-                        <GeometryDrawing.Geometry>
-                            <RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/>
-                        </GeometryDrawing.Geometry>
-                    </GeometryDrawing>
-                    <GeometryDrawing Geometry="M20 11 H18 C15 11 14 12.5 14 15 V19 C14 21.9 12.6 24 10 24 C12.6 24 14 26.1 14 29 V33 C14 35.5 15 37 18 37 H20">
-                        <GeometryDrawing.Pen>
-                            <Pen Brush="#92E2D2" Thickness="3.5" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/>
-                        </GeometryDrawing.Pen>
-                    </GeometryDrawing>
-                    <GeometryDrawing Geometry="M28 11 H30 C33 11 34 12.5 34 15 V19 C34 21.9 35.4 24 38 24 C35.4 24 34 26.1 34 29 V33 C34 35.5 33 37 30 37 H28">
-                        <GeometryDrawing.Pen>
-                            <Pen Brush="#C6F4E9" Thickness="3.5" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/>
-                        </GeometryDrawing.Pen>
-                    </GeometryDrawing>
-                </DrawingGroup>
-            </DrawingImage.Drawing>
-        </DrawingImage>
         <!-- Outlines from the Go project’s go-logo-white.svg; use Builder’s theme foreground. -->
         <GeometryGroup x:Key="WorkspaceGoMark" FillRule="Nonzero">
             <PathGeometry Figures="M16.2 24.1c-.4 0-.5-.2-.3-.5l2.1-2.7c.2-.3.7-.5 1.1-.5h35.7c.4 0 .5.3.3.6l-1.7 2.6c-.2.3-.7.6-1 .6z M1.1 33.3c-.4 0-.5-.2-.3-.5l2.1-2.7c.2-.3.7-.5 1.1-.5h45.6c.4 0 .6.3.5.6l-.8 2.4c-.1.4-.5.6-.9.6z M25.3 42.5c-.4 0-.5-.3-.3-.6l1.4-2.5c.2-.3.6-.6 1-.6h20c.4 0 .6.3.6.7l-.2 2.4c0 .4-.4.7-.7.7z"/>
@@ -222,6 +202,91 @@
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- Square and borderless until focused, like the window buttons beside it. -->
+        <Style x:Key="TitleBarButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderThickness="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="#26808080"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="#45808080"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="WindowButtonStyle" TargetType="Button">
+            <Setter Property="Width" Value="46"/>
+            <Setter Property="Height" Value="48"/>
+            <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="10"/>
+            <!-- Like the buttons Windows draws, these never take the focus from the document. -->
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+            <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderThickness="1">
+                            <ContentPresenter x:Name="Glyph" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsActive, RelativeSource={RelativeSource AncestorType=Window}}" Value="False">
+                                <Setter TargetName="Glyph" Property="Opacity" Value="0.45"/>
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="#26808080"/>
+                            </Trigger>
+                            <Trigger Property="Tag" Value="Hover">
+                                <Setter TargetName="Surface" Property="Background" Value="#26808080"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="#45808080"/>
+                            </Trigger>
+                            <Trigger Property="Tag" Value="Pressed">
+                                <Setter TargetName="Surface" Property="Background" Value="#45808080"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CloseWindowButtonStyle" TargetType="Button" BasedOn="{StaticResource WindowButtonStyle}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderThickness="1">
+                            <ContentPresenter x:Name="Glyph" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsActive, RelativeSource={RelativeSource AncestorType=Window}}" Value="False">
+                                <Setter TargetName="Glyph" Property="Opacity" Value="0.45"/>
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="#C42B1C"/>
+                                <Setter TargetName="Glyph" Property="TextElement.Foreground" Value="White"/>
+                                <Setter TargetName="Glyph" Property="Opacity" Value="1"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Surface" Property="Opacity" Value="0.85"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -292,7 +357,7 @@
             <RowDefinition/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <Grid Height="48">
+        <Grid x:Name="TitleBar" Height="48" Background="{DynamicResource SolidBackgroundFillColorTertiaryBrush}">
             <Border IsHitTestVisible="False" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"/>
             <StackPanel HorizontalAlignment="Left" Orientation="Horizontal" Margin="12,0,0,0" VerticalAlignment="Center">
                 <Image Source="{Binding Icon, RelativeSource={RelativeSource AncestorType=Window}}"
@@ -343,6 +408,39 @@
                         </MenuItem>
                     </MenuItem>
                 </Menu>
+            </StackPanel>
+            <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+                <Button x:Name="MinimizeWindowButton" Style="{StaticResource WindowButtonStyle}" Content="&#xE921;" Click="MinimizeWindowClick"
+                        ToolTip="Minimize" AutomationProperties.Name="Minimize" AutomationProperties.AutomationId="MinimizeWindowButton"/>
+                <Button x:Name="MaximizeWindowButton" Style="{StaticResource WindowButtonStyle}" Content="&#xE922;" Click="MaximizeWindowClick"
+                        AutomationProperties.AutomationId="MaximizeWindowButton"/>
+                <Button x:Name="CloseWindowButton" Style="{StaticResource CloseWindowButtonStyle}" Content="&#xE8BB;" Click="CloseWindowClick"
+                        ToolTip="Close" AutomationProperties.Name="Close" AutomationProperties.AutomationId="CloseWindowButton"/>
+            </StackPanel>
+            <StackPanel x:Name="WorkspaceExtensionButtons" Orientation="Horizontal" HorizontalAlignment="Right"
+                        Margin="0,0,138,0" AutomationProperties.AutomationId="WorkspaceExtensionButtons">
+                <Button x:Name="WorkspaceExtensionsLauncher" AutomationProperties.AutomationId="WorkspaceExtensionsLauncher"
+                        AutomationProperties.Name="Workspace extensions" ToolTip="Workspace extensions"
+                        Width="46" Height="48" Style="{StaticResource TitleBarButtonStyle}"
+                        Click="ToggleWorkspaceExtensionPopup" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                    <Grid Width="22" Height="20" IsHitTestVisible="False">
+                        <Path Data="M4 4 h5.5 a2.5 2.5 0 1 1 5 0 H20 v5.5 a2.5 2.5 0 1 1 0 5 V20 h-5.5 a2.5 2.5 0 1 0-5 0 H4 v-5.5 a2.5 2.5 0 1 0 0-5 Z"
+                              Width="13" Height="13" Stretch="Uniform" StrokeThickness="1"
+                              Stroke="{DynamicResource TextFillColorPrimaryBrush}"/>
+                        <Border x:Name="WorkspaceExtensionScanBadge" Visibility="Collapsed" Width="12" Height="12" CornerRadius="6"
+                                HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
+                            <Grid Width="10" Height="10">
+                                <Ellipse Opacity="0.45" StrokeThickness="1.2" Stroke="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                                <Path x:Name="WorkspaceExtensionScanArc" Data="M 5 0.6 A 4.4 4.4 0 0 1 9.4 5"
+                                      Stroke="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" StrokeThickness="1.2"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" RenderTransformOrigin="0.5,0.5">
+                                    <Path.RenderTransform><RotateTransform/></Path.RenderTransform>
+                                </Path>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Button>
             </StackPanel>
         </Grid>
         <Grid Grid.Row="1" Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
@@ -604,58 +702,6 @@
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
-                            <Border x:Name="JsonExtensionRow" Style="{StaticResource ExtensionModeRow}">
-                                <Grid>
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
-
-                                    <DockPanel Margin="0,0,8,0" Grid.Column="0" VerticalAlignment="Center">
-                                        <Image DockPanel.Dock="Left" x:Name="JsonExtensionIcon" Style="{StaticResource ExtensionIcon}"
-                                           Source="{StaticResource JsonBracePair}"/>
-                                        <StackPanel VerticalAlignment="Center">
-                                            <WrapPanel ClipToBounds="True">
-                                                <TextBlock x:Name="JsonExtensionName" Text="JSON" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
-                                                           MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
-                                                           AutomationProperties.HeadingLevel="Level2"/>
-                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
-                                                        Margin="6,0,0,0" VerticalAlignment="Center">
-                                                    <TextBlock x:Name="JsonExtensionBadge" Text="Built in" FontSize="11"/>
-                                                </Border>
-                                            </WrapPanel>
-                                            <TextBlock Text="Syntax highlighting and line-by-line diagnostics." TextTrimming="CharacterEllipsis" ToolTip="Syntax highlighting and line-by-line diagnostics."
-                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
-                                        </StackPanel>
-                                    </DockPanel>
-                                    <ComboBox Grid.Column="1" x:Name="JsonExtensionMode" AutomationProperties.Name="JSON mode"
-                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
-                                </Grid>
-                            </Border>
-                            <Border x:Name="MarkdownExtensionRow" Style="{StaticResource ExtensionModeRow}">
-                                <Grid>
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
-
-                                    <DockPanel Margin="0,0,8,0" Grid.Column="0" VerticalAlignment="Center">
-                                        <Path DockPanel.Dock="Left" x:Name="MarkdownIconGeometry" Width="36" Height="36" Margin="0,0,12,0"
-                                          VerticalAlignment="Center" Stretch="Uniform" Fill="{DynamicResource TextFillColorPrimaryBrush}"/>
-                                        <StackPanel VerticalAlignment="Center">
-                                            <WrapPanel ClipToBounds="True">
-                                                <TextBlock Text="Markdown" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
-                                                           MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
-                                                           AutomationProperties.HeadingLevel="Level2"/>
-                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
-                                                        Margin="6,0,0,0" VerticalAlignment="Center">
-                                                    <TextBlock Text="Built in" FontSize="11"/>
-                                                </Border>
-                                            </WrapPanel>
-                                            <TextBlock Text="Highlighting, formatting hints, and a GitHub-style preview." TextTrimming="CharacterEllipsis" ToolTip="Highlighting, formatting hints, and a GitHub-style preview."
-                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
-                                        </StackPanel>
-                                    </DockPanel>
-                                    <ComboBox Grid.Column="1" x:Name="MarkdownExtensionMode" AutomationProperties.Name="Markdown mode"
-                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
-                                </Grid>
-                            </Border>
                             <Border x:Name="MsBuildExtensionRow" Style="{StaticResource ExtensionModeRow}">
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
@@ -758,32 +804,6 @@
                                             </ContextMenu>
                                         </Button.ContextMenu>
                                     </Button>
-                                </Grid>
-                            </Border>
-                            <Border x:Name="ComposeExtensionRow" Style="{StaticResource ExtensionModeRow}">
-                                <Grid>
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
-
-                                    <DockPanel Margin="0,0,8,0" Grid.Column="0" VerticalAlignment="Center">
-                                        <Image DockPanel.Dock="Left" x:Name="ComposeExtensionIcon" Style="{StaticResource ExtensionIcon}"
-                                           Source="{StaticResource ComposeArtwork}"/>
-                                        <StackPanel VerticalAlignment="Center">
-                                            <WrapPanel ClipToBounds="True">
-                                                <TextBlock Text="Docker Compose" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
-                                                           MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
-                                                           AutomationProperties.HeadingLevel="Level2"/>
-                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
-                                                        Margin="6,0,0,0" VerticalAlignment="Center">
-                                                    <TextBlock Text="Built in" FontSize="11"/>
-                                                </Border>
-                                            </WrapPanel>
-                                            <TextBlock Text="Compose YAML diagnostics and field help without running Docker." TextTrimming="CharacterEllipsis" ToolTip="Compose YAML diagnostics and field help without running Docker."
-                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
-                                        </StackPanel>
-                                    </DockPanel>
-                                    <ComboBox Grid.Column="1" x:Name="ComposeExtensionMode" AutomationProperties.Name="Docker Compose mode"
-                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
                                 </Grid>
                             </Border>
                             <Border x:Name="WebScriptExtensionRow" Style="{StaticResource ExtensionModeRow}">
@@ -957,37 +977,8 @@
                        HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20"
                        IsHitTestVisible="False" TextWrapping="Wrap" TextAlignment="Center"/>
         </Grid>
-        <Border x:Name="WorkspaceExtensionBar" Grid.Row="2" Visibility="Collapsed" Height="36" Padding="0,0,6,0"
-                Background="{DynamicResource SolidBackgroundFillColorBaseBrush}"
-                BorderThickness="0,1,0,0" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
-            <StackPanel x:Name="WorkspaceExtensionButtons" Orientation="Horizontal" HorizontalAlignment="Right"
-                        VerticalAlignment="Center" AutomationProperties.AutomationId="WorkspaceExtensionButtons">
-                <Button x:Name="WorkspaceExtensionsLauncher" AutomationProperties.AutomationId="WorkspaceExtensionsLauncher"
-                        AutomationProperties.Name="Workspace extensions" ToolTip="Workspace extensions"
-                        Width="34" Height="30" Style="{StaticResource WorkspaceExtensionButtonStyle}"
-                        Click="ToggleWorkspaceExtensionPopup">
-                    <Grid Width="28" Height="24" IsHitTestVisible="False">
-                        <Path Data="M4 4 h5.5 a2.5 2.5 0 1 1 5 0 H20 v5.5 a2.5 2.5 0 1 1 0 5 V20 h-5.5 a2.5 2.5 0 1 0-5 0 H4 v-5.5 a2.5 2.5 0 1 0 0-5 Z"
-                              Width="18" Height="18" Stretch="Uniform" StrokeThickness="1.3"
-                              Stroke="{DynamicResource TextFillColorPrimaryBrush}"/>
-                        <Border x:Name="WorkspaceExtensionScanBadge" Visibility="Collapsed" Width="12" Height="12" CornerRadius="6"
-                                HorizontalAlignment="Right" VerticalAlignment="Top"
-                                Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
-                            <Grid Width="10" Height="10">
-                                <Ellipse Opacity="0.45" StrokeThickness="1.2" Stroke="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
-                                <Path x:Name="WorkspaceExtensionScanArc" Data="M 5 0.6 A 4.4 4.4 0 0 1 9.4 5"
-                                      Stroke="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" StrokeThickness="1.2"
-                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" RenderTransformOrigin="0.5,0.5">
-                                    <Path.RenderTransform><RotateTransform/></Path.RenderTransform>
-                                </Path>
-                            </Grid>
-                        </Border>
-                    </Grid>
-                </Button>
-            </StackPanel>
-        </Border>
         <Border x:Name="WorkspaceExtensionPopup" Grid.RowSpan="3" Panel.ZIndex="1" HorizontalAlignment="Right"
-                VerticalAlignment="Bottom" Margin="0,0,6,41" Visibility="Collapsed"
+                VerticalAlignment="Top" Margin="0,48,138,0" Visibility="Collapsed"
                 PreviewKeyDown="WorkspaceExtensionPopupKeyDown" Width="370" Padding="12,0,12,4" CornerRadius="8" BorderThickness="1"
                 Background="{DynamicResource SolidBackgroundFillColorSecondaryBrush}"
                 BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">

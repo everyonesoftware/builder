@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
+using Builder.Extensions.Api;
 using Microsoft.Win32.SafeHandles;
 
 namespace Builder.Windows.Extensions;
@@ -11,7 +12,7 @@ namespace Builder.Windows.Extensions;
 // Built-ins launch the packaged executable in a headless mode; trusted external
 // language servers also use this stdio transport. The job handle is
 // private to Builder; the OS closes it even when Builder is terminated without cleanup.
-internal sealed class ExtensionProcess : IDisposable
+internal sealed class ExtensionProcess : IExtensionWorker
 {
     private const uint KillOnJobClose = 0x2000;
     private const uint LimitActiveProcesses = 0x0008;
@@ -64,7 +65,7 @@ internal sealed class ExtensionProcess : IDisposable
             SafeHandle childError = inheritedError is not null ? inheritedError : stderr!.ClientSafePipeHandle;
             worker = StartWorker(start, job, childInput?.SafePipeHandle ?? anonymousInput!.ClientSafePipeHandle, stdout.ClientSafePipeHandle,
                 childError, out var id);
-            Id = id;
+            ProcessId = id;
             anonymousInput?.DisposeLocalCopyOfClientHandle();
             stdout.DisposeLocalCopyOfClientHandle();
             stderr?.DisposeLocalCopyOfClientHandle();
@@ -100,11 +101,11 @@ internal sealed class ExtensionProcess : IDisposable
         catch { client?.Dispose(); server.Dispose(); throw; }
     }
 
-    internal Stream Input => stdout;
-    internal Stream Output => stdin;
+    public Stream Input => stdout;
+    public Stream Output => stdin;
     internal Stream? Error => stderr;
-    internal int Id { get; }
-    internal void Stop() => job.Dispose();
+    public int ProcessId { get; }
+    public void Stop() => job.Dispose();
     internal void WaitForExitAfterStop() => _ = WaitForSingleObject(worker, 5000);
 
     [DllImport("kernel32.dll")]

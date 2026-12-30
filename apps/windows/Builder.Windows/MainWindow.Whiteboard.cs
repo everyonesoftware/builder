@@ -106,7 +106,7 @@ public partial class MainWindow
 
         var approval = WorkspaceExtensionApprovalPath(folderIdentity, WorkspaceLanguage.CSharp);
         bool Authorized() => DurableCSharpMode() == mode &&
-            (mode != ExtensionMode.FolderApproval || HasWorkspaceExtensionApproval(folderRoot, approval));
+            (mode != ExtensionMode.FolderApproval || HasApprovalFile(folderRoot, approval));
         codeStructureFolder = new LocalExtensionWorkspace(folderRoot, folderIdentity);
         codeStructure = new CSharpCodeStructure();
         codeStructure.Start(codeStructureFolder, new ExtensionGrant(Authorized, goLaunchPolicyLock, lockDurablePolicy: LockExtensionModeStore));

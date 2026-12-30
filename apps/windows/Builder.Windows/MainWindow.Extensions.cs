@@ -2,8 +2,9 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
-using System.Windows;
 using System.Windows.Controls;
+using System.Xml;
+using Builder.Extensions.Api;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
@@ -11,35 +12,49 @@ namespace Builder.Windows;
 public partial class MainWindow
 {
     private readonly Dictionary<TabItem, CancellationTokenSource> pendingAnalysis = [];
-    private JsonExtensionClient? jsonExtension;
-    private bool jsonEnabled => ExtensionEnabled(WorkspaceLanguage.Json);
+    private readonly Dictionary<IDocumentExtension, IAsyncSourceAnalysisExtension> analyzers = [];
 
+    // JSON indentation is still the editor's own, so the app needs to know which files are JSON.
     private static bool IsJson(string path) => Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase);
+    private bool jsonEnabled => ExtensionEnabled("Json");
 
-    private async void AnalyzeJson(string path, TabItem tab, FileDocumentView view)
+    private static IDocumentExtension? DocumentExtensionFor(string path) =>
+        BuiltInExtensions.Documents.FirstOrDefault(extension => extension.Supports(path));
+
+    private void AnalyzeWithDocumentExtension(string path, TabItem tab, FileDocumentView view)
     {
-        if (!jsonEnabled || !IsJson(path) || !WorkspaceAllows(WorkspaceLanguage.Json, path) || view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+        if (DocumentExtensionFor(path) is { } extension) AnalyzeDocument(extension, path, tab, view);
+    }
+
+    private async void AnalyzeDocument(IDocumentExtension extension, string path, TabItem tab, FileDocumentView view)
+    {
+        if (!ExtensionEnabled(extension.Id) || !extension.Supports(path) || !WorkspaceAllows(extension.Id, path) ||
+            view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+        var snapshot = new ExtensionDocumentSnapshot(path, document.Text);
+        if (snapshot.Text.Length > extension.MaxSourceLength)
+        {
+            Show(null, $"This file exceeds the {extension.Name} analysis limit.");
+            return;
+        }
         var request = new CancellationTokenSource();
         pendingAnalysis.Add(tab, request);
         var cancellation = request.Token;
-        JsonExtensionClient? client = null;
+        IAsyncSourceAnalysisExtension? analyzer = null;
         try
         {
-            client = jsonExtension ??= new JsonExtensionClient();
-            var result = await client.AnalyzeAsync(new ExtensionDocumentSnapshot(path, document.Text), cancellation);
-            if (!cancellation.IsCancellationRequested) view.ShowSourceAnalysis(result);
+            if (!analyzers.TryGetValue(extension, out analyzer))
+                analyzers.Add(extension, analyzer = extension.CreateAnalyzer(ExtensionHost.Instance));
+            var result = await analyzer.AnalyzeAsync(snapshot, cancellation);
+            if (!cancellation.IsCancellationRequested && ReferenceEquals(view.Document, document))
+                Show(result, result is null ? extension.NoResultNotice : null);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        catch (Exception error) when (error is IOException or InvalidDataException or Win32Exception or JsonException or
+        catch (Exception error) when (error is IOException or InvalidDataException or Win32Exception or JsonException or XmlException or
             InvalidOperationException or OperationCanceledException or FormatException or KeyNotFoundException or ArgumentException)
         {
             Debug.WriteLine(error);
-            if (client is not null && ReferenceEquals(client, jsonExtension))
-            {
-                jsonExtension = null;
-                client.Dispose();
-            }
-            if (!cancellation.IsCancellationRequested) view.ShowSourceAnalysis(null, "JSON extension unavailable.");
+            if (analyzer is not null && analyzers.GetValueOrDefault(extension) == analyzer) StopAnalyzer(extension);
+            if (!cancellation.IsCancellationRequested && ReferenceEquals(view.Document, document)) Show(null, extension.FailureNotice);
         }
         finally
         {
@@ -48,7 +63,20 @@ public partial class MainWindow
                 pendingAnalysis.Remove(tab);
                 request.Dispose();
             }
+            if (extension.HasPreview && !cancellation.IsCancellationRequested && tab.IsSelected) RefreshMarkdownModes();
         }
+
+        void Show(SourceAnalysis? analysis, string? notice)
+        {
+            if (extension.HasPreview) view.ShowMarkdown(analysis, notice);
+            else view.ShowSourceAnalysis(analysis, notice);
+        }
+    }
+
+    private static void ClearDocumentAnalysis(IDocumentExtension extension, FileDocumentView view)
+    {
+        if (extension.HasPreview) view.ShowMarkdown(null);
+        else view.ShowSourceAnalysis(null);
     }
 
     private void CancelAnalysis(TabItem tab)
@@ -61,12 +89,18 @@ public partial class MainWindow
     private void StopExtensions()
     {
         foreach (var tab in pendingAnalysis.Keys.ToArray()) CancelAnalysis(tab);
-        StopJsonWorker();
+        foreach (var extension in analyzers.Keys.ToArray()) StopAnalyzer(extension);
     }
 
-    private void StopJsonWorker()
+    private void StopAnalyzer(IDocumentExtension extension)
     {
-        jsonExtension?.Dispose();
-        jsonExtension = null;
+        if (analyzers.Remove(extension, out var analyzer)) (analyzer as IDisposable)?.Dispose();
+    }
+
+    private sealed class ExtensionHost : IExtensionHost
+    {
+        internal static readonly ExtensionHost Instance = new();
+
+        public IExtensionWorker StartWorker(string workerArgument) => new ExtensionProcess(workerArgument);
     }
 }

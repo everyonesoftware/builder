@@ -59,7 +59,7 @@ internal static class ExtensionChecks
         var path = Path.Combine(root, "valid #100%.json");
         var source = "{\r\t\"name\": \"猫\u2028😀\",\r\t\"value\": -1e2, \"flag\": null}";
         File.WriteAllText(path, "{}");
-        using (var client = new JsonExtensionClient())
+        using (var client = new JsonExtensionClient(new ExtensionProcess(JsonExtension.Worker)))
         using (var worker = Process.GetProcessById(client.ProcessId))
         {
             ExtensionApi.IAsyncSourceAnalysisExtension extension = client;
@@ -285,7 +285,7 @@ internal static class ExtensionChecks
 
     internal static void HoldWorker(string path)
     {
-        using var client = new JsonExtensionClient();
+        using var client = new JsonExtensionClient(new ExtensionProcess(JsonExtension.Worker));
         client.AnalyzeAsync(new ExtensionDocumentSnapshot(path, TextDocument.Open(path).Text), CancellationToken.None).GetAwaiter().GetResult();
         Console.WriteLine(client.ProcessId.ToString(CultureInfo.InvariantCulture));
         Console.ReadLine();

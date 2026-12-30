@@ -71,7 +71,7 @@ public partial class MainWindow
     private bool DurableRustAllowed(RustScope scope) => scope.Mode != ExtensionMode.Disabled &&
         DurableExtensionMode(WorkspaceLanguage.Rust) == scope.Mode && MsBuildLocalFile.DirectoryIdentity(scope.Root) == scope.Identity &&
         (scope.File is not null || scope.Mode == ExtensionMode.AlwaysEnabled ||
-         HasWorkspaceExtensionApproval(scope.Root, WorkspaceExtensionApprovalPath(scope.Identity, WorkspaceLanguage.Rust)));
+         HasApprovalFile(scope.Root, WorkspaceExtensionApprovalPath(scope.Identity, WorkspaceLanguage.Rust)));
 
     private bool ActiveRustWorkspaceContains(string path) => appliedWorkspaceExtensionFolder is not null &&
         appliedWorkspaceExtensionRoot is { } root && IsInExtensionFolder(root, path);

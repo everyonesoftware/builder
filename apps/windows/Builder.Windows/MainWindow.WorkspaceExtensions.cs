@@ -17,9 +17,14 @@ public partial class MainWindow
 {
     private const string WorkspaceGoTrustHint = "Go runs your Go toolchain. Only enable it in folders you trust.";
     private const string WorkspaceCSharpTrustHint = "Roslyn evaluates MSBuild projects and can run project code. Only enable C#/.NET in folders you trust.";
-    private enum WorkspaceLanguage { Json, Markdown, MsBuild, CSharp, PowerShell, WebScript, Go, Compose, Rust }
+    // Identifiers of the extensions the app still describes itself. The rest arrive in BuiltInExtensions.
+    private static class WorkspaceLanguage
+    {
+        internal const string Json = "Json", MsBuild = "MsBuild", CSharp = "CSharp", PowerShell = "PowerShell",
+            WebScript = "WebScript", Go = "Go", Rust = "Rust";
+    }
     private enum ExtensionScanStatus { Complete, Incomplete, Capped }
-    private sealed record WorkspaceLanguageInfo(WorkspaceLanguage Language, string Name, FrameworkElement Artwork,
+    private sealed record WorkspaceLanguageInfo(string Language, string Name, FrameworkElement Artwork,
         Func<string, bool> Matches, Action<string, TabItem, FileDocumentView> Analyze,
         Action<FileDocumentView> Clear);
     private sealed class LanguageMatches
@@ -29,12 +34,12 @@ public partial class MainWindow
         internal SortedSet<string> Suffixes { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
-    private readonly Dictionary<string, Dictionary<WorkspaceLanguage, bool>> workspaceExtensionStates = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<string, bool>> workspaceExtensionStates = new(StringComparer.Ordinal);
     private WorkspaceLanguageInfo[] workspaceLanguages = [];
-    private Dictionary<WorkspaceLanguage, LanguageMatches> workspaceExtensionMatches = [];
-    private readonly Dictionary<WorkspaceLanguage, string> workspaceExtensionPreviews = [];
+    private Dictionary<string, LanguageMatches> workspaceExtensionMatches = [];
+    private readonly Dictionary<string, string> workspaceExtensionPreviews = [];
     private CancellationTokenSource? workspaceExtensionDiscovery;
-    private readonly Dictionary<WorkspaceLanguage, (Border Row, CheckBox Toggle, TextBlock Match)> workspaceExtensionRows = [];
+    private readonly Dictionary<string, (Border Row, CheckBox Toggle, TextBlock Match)> workspaceExtensionRows = [];
     private string workspaceExtensionApprovalDirectory = "";
     private string? appliedWorkspaceExtensionRoot;
     private ExplorerFolder? appliedWorkspaceExtensionFolder;
@@ -59,15 +64,15 @@ public partial class MainWindow
     {
         workspaceLanguages =
         [
-            new(WorkspaceLanguage.Json, "JSON", JsonExtensionIcon, IsJson, AnalyzeJson, view => view.ShowSourceAnalysis(null)),
-            new(WorkspaceLanguage.Markdown, "Markdown", MarkdownIconGeometry, IsMarkdown, AnalyzeMarkdown, view => view.ShowMarkdown(null)),
+            .. BuiltInExtensions.Documents.Select(extension => new WorkspaceLanguageInfo(extension.Id, extension.Name,
+                AddExtensionPageRow(extension), extension.Supports,
+                (path, tab, view) => AnalyzeDocument(extension, path, tab, view), view => ClearDocumentAnalysis(extension, view))),
             new(WorkspaceLanguage.MsBuild, "MSBuild", MsBuildExtensionIcon, MsBuildAnalysis.Supports, AnalyzeMsBuild, view => view.ShowMsBuild(null)),
             new(WorkspaceLanguage.CSharp, "C#/.NET", CSharpExtensionIcon, MatchesCSharpWorkspace, AnalyzeCSharp, ClearCSharp),
             new(WorkspaceLanguage.PowerShell, "PowerShell", PowerShellExtensionIcon, PowerShellLanguageServer.Supports, AnalyzePowerShell, ClearPowerShellView),
             new(WorkspaceLanguage.WebScript, "TypeScript / JavaScript", WebScriptExtensionIcon, path => WebScriptAnalysis.GrammarFor(path) is not null,
                 AnalyzeStandaloneSyntax, view => view.ShowSyntax(null)),
             new(WorkspaceLanguage.Go, "Go", GoExtensionIcon, IsGo, AnalyzeGo, ClearGoView),
-            new(WorkspaceLanguage.Compose, "Docker Compose", ComposeExtensionIcon, composeExtension.Supports, AnalyzeCompose, view => view.ShowSourceAnalysis(null)),
             new(WorkspaceLanguage.Rust, "Rust", RustExtensionIcon, MatchesRustWorkspace, AnalyzeRust, ClearRustView),
         ];
         workspaceExtensionApprovalDirectory = FilePath.Combine(settingsDirectory, "workspace-extension-approvals");
@@ -86,6 +91,7 @@ public partial class MainWindow
         };
         Deactivated += (_, _) => CloseWorkspaceExtensionPopup();
         ((FrameworkElement)Content).SizeChanged += (_, _) => PositionWorkspaceExtensionPopup();
+        InitializeTitleBar();
     }
 
     internal static bool IsInExtensionFolder(string root, string path)
@@ -100,7 +106,7 @@ public partial class MainWindow
     private string? ExtensionFolderFor(string path) => appliedWorkspaceExtensionRoot is { } active &&
         IsInExtensionFolder(active, path) ? active : workspaceExtensionStates.Keys.Where(root => IsInExtensionFolder(root, path)).MaxBy(root => root.Length);
 
-    private bool WorkspaceAllows(WorkspaceLanguage language, string path) => ModeFor(language) switch
+    private bool WorkspaceAllows(string language, string path) => ModeFor(language) switch
     {
         ExtensionMode.Disabled => false,
         ExtensionMode.AlwaysEnabled => true,
@@ -124,7 +130,6 @@ public partial class MainWindow
         workspaceExtensionPreviews.Clear();
         workspaceHasGo = false;
         SetWorkspaceExtensionScanning(false);
-        WorkspaceExtensionBar.Visibility = Visibility.Collapsed;
         // Keep the previous root for document refresh, but make it ineligible before
         // refreshing Go views; Always enabled must not restart the folder we are leaving.
         appliedWorkspaceExtensionFolder = null;
@@ -185,11 +190,11 @@ public partial class MainWindow
         }
     }
 
-    private string WorkspaceExtensionApprovalPath(MsBuildLocalFile.Identity id, WorkspaceLanguage language) =>
+    private string WorkspaceExtensionApprovalPath(MsBuildLocalFile.Identity id, string language) =>
         FilePath.Combine(workspaceExtensionApprovalDirectory,
             $"{id.Volume:x16}-{id.High:x16}-{id.Low:x16}.{ApprovalKind(language)}");
 
-    private static string ApprovalKind(WorkspaceLanguage language) => language switch
+    private static string ApprovalKind(string language) => language switch
     {
         WorkspaceLanguage.CSharp => "CSharpRoslyn",
         WorkspaceLanguage.PowerShell => "PowerShellEditorServices",
@@ -206,13 +211,13 @@ public partial class MainWindow
         }
     }
 
-    private bool HasWorkspaceExtensionApproval(string root, WorkspaceLanguage language)
+    private bool HasWorkspaceExtensionApproval(string root, string language)
     {
         if (appliedWorkspaceExtensionIdentity is not { } id) return false;
-        return HasWorkspaceExtensionApproval(root, WorkspaceExtensionApprovalPath(id, language));
+        return HasApprovalFile(root, WorkspaceExtensionApprovalPath(id, language));
     }
 
-    private static bool HasWorkspaceExtensionApproval(string root, string path)
+    private static bool HasApprovalFile(string root, string path)
     {
         try
         {
@@ -222,7 +227,7 @@ public partial class MainWindow
         catch (Exception error) when (IsFileError(error)) { return false; }
     }
 
-    private void SaveWorkspaceExtensionApproval(string root, MsBuildLocalFile.Identity id, WorkspaceLanguage language, bool enabled)
+    private void SaveWorkspaceExtensionApproval(string root, MsBuildLocalFile.Identity id, string language, bool enabled)
     {
         var path = WorkspaceExtensionApprovalPath(id, language);
         if (!enabled)
@@ -273,7 +278,7 @@ public partial class MainWindow
         var identity = appliedWorkspaceExtensionIdentity;
         var initial = scanningWorkspaceExtensions;
         var limit = WorkspaceExtensionScanLimit;
-        Dictionary<WorkspaceLanguage, LanguageMatches> matches;
+        Dictionary<string, LanguageMatches> matches;
         ExtensionScanStatus status;
         string? goFile;
         var published = false;
@@ -393,10 +398,10 @@ public partial class MainWindow
         catch (Exception error) when (IsFileError(error)) { return false; }
     }
 
-    private (Dictionary<WorkspaceLanguage, LanguageMatches> Matches, ExtensionScanStatus Status, string? GoFile) ScanWorkspaceExtensionNames(
-        string root, CancellationToken token, int? maxEntries, Action<WorkspaceLanguage, string, string>? foundMatch)
+    private (Dictionary<string, LanguageMatches> Matches, ExtensionScanStatus Status, string? GoFile) ScanWorkspaceExtensionNames(
+        string root, CancellationToken token, int? maxEntries, Action<string, string, string>? foundMatch)
     {
-        var matches = new Dictionary<WorkspaceLanguage, LanguageMatches>();
+        var matches = new Dictionary<string, LanguageMatches>();
         if (!IsLocalExtensionDirectory(root)) return (matches, ExtensionScanStatus.Incomplete, null);
         var pending = new Stack<string>();
         pending.Push(root);
@@ -474,7 +479,7 @@ public partial class MainWindow
              ExtensionEnabled(language.Language) && (workspaceExtensionMatches.ContainsKey(language.Language) ||
                  workspaceExtensionPreviews.ContainsKey(language.Language)))).ToArray();
 
-    private bool WorkspaceExtensionApproved(WorkspaceLanguage language) => appliedWorkspaceExtensionRoot is { } root &&
+    private bool WorkspaceExtensionApproved(string language) => appliedWorkspaceExtensionRoot is { } root &&
         workspaceExtensionStates[root].GetValueOrDefault(language);
 
     private void SetWorkspaceExtensionScanning(bool scanning)
@@ -496,10 +501,10 @@ public partial class MainWindow
         var hasFolder = appliedWorkspaceExtensionRoot is not null && workspaceFolder == appliedWorkspaceExtensionFolder;
         var extensions = hasFolder ? VisibleWorkspaceExtensions() : [];
         var stillDiscovering = scanningWorkspaceExtensions || extensions.Any(entry => workspaceExtensionPreviews.ContainsKey(entry.Language));
-        WorkspaceExtensionBar.Visibility = hasFolder ? Visibility.Visible : Visibility.Collapsed;
         WorkspaceExtensionMasterControls.Visibility = extensions.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         WorkspaceExtensionMaster.IsEnabled = !stillDiscovering;
-        WorkspaceExtensionStatus.Text = stillDiscovering ? "Scanning for extensions…" :
+        WorkspaceExtensionStatus.Text = !hasFolder ? "Open a folder to see its extensions." :
+            stillDiscovering ? "Scanning for extensions…" :
             extensions.Length == 0 ? "No matching extensions for this folder." : "";
         WorkspaceExtensionStatus.Visibility = WorkspaceExtensionStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -537,6 +542,7 @@ public partial class MainWindow
         }
         finally { syncingWorkspaceSwitches = false; }
 
+        RefreshLanguageButtons();
         RenderWorkspaceExtensionError();
         if (WorkspaceExtensionFlyoutOpen && Keyboard.FocusedElement is FrameworkElement focused &&
             (ReferenceEquals(focused, WorkspaceExtensionMaster) || workspaceExtensionRows.Values.Any(row => ReferenceEquals(row.Toggle, focused))) &&
@@ -733,7 +739,7 @@ public partial class MainWindow
                 extension.Clear(view);
             if (WorkspaceAllows(extension.Language, path)) extension.Analyze(path, tab, view);
         }
-        if (extension.Language == WorkspaceLanguage.Markdown) RefreshMarkdownModes();
+        if (BuiltInExtensions.Documents.Any(entry => entry.Id == extension.Language && entry.HasPreview)) RefreshMarkdownModes();
         if (extension.Language == WorkspaceLanguage.MsBuild) RefreshMsBuildInlayModes();
         if (extension.Language == WorkspaceLanguage.PowerShell) RefreshPowerShellCommands();
         if (extension.Language == WorkspaceLanguage.Rust) RefreshRustCommands();
@@ -759,7 +765,6 @@ public partial class MainWindow
     private void ToggleWorkspaceExtensionPopup(object sender, RoutedEventArgs e)
     {
         if (WorkspaceExtensionFlyoutOpen) { CloseWorkspaceExtensionPopup(returnFocus: true); return; }
-        if (WorkspaceExtensionBar.Visibility != Visibility.Visible) return;
         workspaceExtensionWriteError = null;
         RenderWorkspaceExtensions();
         WorkspaceExtensionPopup.Visibility = Visibility.Visible;
@@ -774,7 +779,7 @@ public partial class MainWindow
     private void PositionWorkspaceExtensionPopup()
     {
         if (Content is FrameworkElement { ActualHeight: > 0 } surface)
-            WorkspaceExtensionPopup.MaxHeight = Math.Max(1, surface.ActualHeight - 90);
+            WorkspaceExtensionPopup.MaxHeight = Math.Max(1, surface.ActualHeight - 58);
     }
 
     private void CloseWorkspaceExtensionPopup(bool returnFocus = false)

@@ -294,6 +294,17 @@ public partial class FileDocumentView : UserControl
     }
 
     private string? projectStatus;
+    private Action? openLanguages;
+
+    internal void SetLanguage(string name, Action open)
+    {
+        openLanguages = open;
+        LanguageSelector.Content = name;
+        AutomationProperties.SetName(LanguageSelector, "Language: " + name);
+        LanguageSelector.Visibility = Visibility.Visible;
+    }
+
+    private void OpenLanguageSelector(object sender, RoutedEventArgs e) => openLanguages?.Invoke();
 
     internal void RefreshFileStatus()
     {

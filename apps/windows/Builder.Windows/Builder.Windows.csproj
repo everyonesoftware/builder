@@ -49,7 +49,6 @@
     <PackageDownload Include="EveryoneSoftware.WindowsCommon" Version="[$(WindowsCommonVersion)]" />
     <WindowsCommonShellIcon Include="Assets/Builder.ico" />
     <Resource Include="Assets/Builder.ico" />
-    <Resource Include="Extensions/Markdown/markdown-mark.svg" />
   </ItemGroup>
   <ItemGroup>
     <None Update="Whiteboard/ProjectIcons.LICENSE.txt" TargetPath="ThirdPartyLicenses/ProjectIcons.LICENSE.txt"

@@ -1,19 +1,22 @@
-using System.IO;
 using Builder.Extensions.Api;
-using Builder.Extensions.Json;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.Json;
 
-internal sealed class JsonExtensionClient : IAsyncSourceAnalysisExtension, IDisposable
+/// <summary>Talks to one JSON worker, one document at a time.</summary>
+public sealed class JsonExtensionClient : IAsyncSourceAnalysisExtension, IDisposable
 {
-    internal const string WorkerArgument = "--builtin-json-lsp";
-    private readonly ExtensionProcess process = new(WorkerArgument);
+    private readonly IExtensionWorker worker;
     private readonly SemaphoreSlim gate = new(1);
-    private readonly IAsyncSourceAnalysisExtension extension;
+    private readonly JsonSourceAnalysisExtension extension;
     private volatile bool disposed;
 
-    internal JsonExtensionClient() => extension = new JsonSourceAnalysisExtension(process.Input, process.Output);
-    internal int ProcessId => process.Id;
+    public JsonExtensionClient(IExtensionWorker worker)
+    {
+        this.worker = worker;
+        extension = new(worker.Input, worker.Output);
+    }
+
+    public int ProcessId => worker.ProcessId;
 
     public Task<SourceAnalysis?> AnalyzeAsync(IExtensionDocument document, CancellationToken cancellation) =>
         Task.Run(async () =>
@@ -26,7 +29,7 @@ internal sealed class JsonExtensionClient : IAsyncSourceAnalysisExtension, IDisp
                 // Finish the in-flight wire transaction even when its tab no longer needs the result.
                 // A timeout kills the child to unblock redirected Windows pipes.
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                using var abort = deadline.Token.Register(process.Stop);
+                using var abort = deadline.Token.Register(worker.Stop);
                 var analysis = await extension.AnalyzeAsync(document, deadline.Token);
                 cancellation.ThrowIfCancellationRequested();
                 return analysis;
@@ -38,11 +41,11 @@ internal sealed class JsonExtensionClient : IAsyncSourceAnalysisExtension, IDisp
     {
         if (disposed) return;
         disposed = true;
-        process.Stop();
+        worker.Stop();
         _ = Task.Run(async () =>
         {
             await gate.WaitAsync();
-            try { process.Dispose(); }
+            try { worker.Dispose(); }
             finally { gate.Release(); }
         });
     }

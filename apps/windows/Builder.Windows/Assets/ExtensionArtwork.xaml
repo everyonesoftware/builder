@@ -46,28 +46,6 @@
             </DrawingGroup>
         </DrawingImage.Drawing>
     </DrawingImage>
-    <Pen x:Key="ComposeContainerStroke" Brush="#A9DEF9" Thickness="2.2" LineJoin="Round"/>
-    <DrawingImage x:Key="ComposeArtwork">
-        <DrawingImage.Drawing>
-            <DrawingGroup>
-                <GeometryDrawing Brush="#203949"><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
-                <GeometryDrawing Brush="#387697" Pen="{StaticResource ComposeContainerStroke}">
-                    <GeometryDrawing.Geometry>
-                        <GeometryGroup>
-                            <RectangleGeometry Rect="10,12,15,10" RadiusX="2" RadiusY="2"/>
-                            <RectangleGeometry Rect="28,12,10,10" RadiusX="2" RadiusY="2"/>
-                        </GeometryGroup>
-                    </GeometryDrawing.Geometry>
-                </GeometryDrawing>
-                <GeometryDrawing Brush="#254E65" Pen="{StaticResource ComposeContainerStroke}">
-                    <GeometryDrawing.Geometry><RectangleGeometry Rect="7,25,34,11" RadiusX="2.5" RadiusY="2.5"/></GeometryDrawing.Geometry>
-                </GeometryDrawing>
-                <GeometryDrawing Geometry="M16 15v4m17-4v4M13 29v3m7-3v3m7-3v3m7-3v3">
-                    <GeometryDrawing.Pen><Pen Brush="#D6EFFB" Thickness="1.8" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen>
-                </GeometryDrawing>
-            </DrawingGroup>
-        </DrawingImage.Drawing>
-    </DrawingImage>
     <DrawingImage x:Key="WebScriptArtwork">
         <DrawingImage.Drawing>
             <DrawingGroup>

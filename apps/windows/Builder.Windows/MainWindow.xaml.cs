@@ -46,7 +46,6 @@ public partial class MainWindow : Window
         PreviewMouseDown += NavigateOnMouseDown;
         PreviewKeyDown += NavigateOnKeyDown;
         OpenFileItem.CommandTarget = OpenFolderItem.CommandTarget = this;
-        InitializeMarkdown();
         InitializePowerShell(settingsDirectory);
         InitializeRust(settingsDirectory);
         InitializeGo(settingsDirectory);
@@ -372,7 +371,7 @@ public partial class MainWindow : Window
             {
                 loadedView.RevealDefinition();
                 if (!restoring && !isSourceLink) RememberRecent(path, folder: false);
-                if (loadedView.LanguageFailed) AnalyzeJson(path, existing, loadedView);
+                if (loadedView.LanguageFailed) AnalyzeWithDocumentExtension(path, existing, loadedView);
             }
             return;
         }
@@ -389,6 +388,7 @@ public partial class MainWindow : Window
             Content = view, Tag = path
         };
         AutomationProperties.SetName(tab, fileName);
+        RefreshLanguageButton(tab, view);
         fileTabs.Add(path, tab);
         ActivateTab(tab);
         await LoadFileAsync(path, tab, view, restoring, isSourceLink, verifiedSearchDocument);
@@ -452,15 +452,13 @@ public partial class MainWindow : Window
 
     private void AnalyzeLoadedDocument(string path, TabItem tab, FileDocumentView view)
     {
-        AnalyzeJson(path, tab, view);
-        AnalyzeMarkdown(path, tab, view);
+        AnalyzeWithDocumentExtension(path, tab, view);
         AnalyzeMsBuild(path, tab, view);
         AnalyzeCSharp(path, tab, view);
         AnalyzePowerShell(path, tab, view);
         AnalyzeRust(path, tab, view);
         AnalyzeStandaloneSyntax(path, tab, view);
         AnalyzeGo(path, tab, view);
-        AnalyzeCompose(path, tab, view);
     }
 
     private void CancelFileOpen(TabItem tab)

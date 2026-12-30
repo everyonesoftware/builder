@@ -2,6 +2,7 @@
   <ItemGroup>
     <ProjectReference Include="../Builder.Extensions.Api/Builder.Extensions.Api.csproj" />
     <PackageReference Include="Markdig" Version="[1.6.0]" />
+    <EmbeddedResource Include="markdown-mark.svg" LogicalName="Builder.Extensions.Markdown.mark.svg" />
     <!-- NuGet provides only the license identifier; the notice is from its pinned upstream commit. -->
     <None Update="Markdig.LICENSE.txt" TargetPath="ThirdPartyLicenses/Markdig.txt" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

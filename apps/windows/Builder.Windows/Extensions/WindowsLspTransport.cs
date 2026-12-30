@@ -32,7 +32,7 @@ internal sealed class WindowsLspTransport : IGuardedLspClientTransport
 
     private readonly bool guardedDispatch;
 
-    public int ProcessId => process.Id;
+    public int ProcessId => process.ProcessId;
     public bool IsStopped => stopped.IsCancellationRequested;
     public Task Completion { get; }
 

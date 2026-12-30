@@ -150,7 +150,7 @@ public partial class MainWindow
         var mode = DurableExtensionMode(WorkspaceLanguage.PowerShell);
         if (mode is null or ExtensionMode.Disabled || MsBuildLocalFile.DirectoryIdentity(scope.Root) != scope.Identity) return false;
         return scope.Standalone is not null || mode == ExtensionMode.AlwaysEnabled ||
-            HasWorkspaceExtensionApproval(scope.Root, WorkspaceExtensionApprovalPath(scope.Identity, WorkspaceLanguage.PowerShell));
+            HasApprovalFile(scope.Root, WorkspaceExtensionApprovalPath(scope.Identity, WorkspaceLanguage.PowerShell));
     }
 
     private bool PowerShellScopeAllowed(PowerShellScope scope) => DurablePowerShellAllowed(scope) &&

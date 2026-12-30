@@ -206,7 +206,7 @@ public partial class MainWindow
             {
                 if (!ReferenceEquals(workspaceGoApproval, approval) || !(approval.Always
                     ? ModeFor(WorkspaceLanguage.Go) == ExtensionMode.AlwaysEnabled
-                    : ModeFor(WorkspaceLanguage.Go) == ExtensionMode.FolderApproval && HasWorkspaceExtensionApproval(approval.Root, grant))) return false;
+                    : ModeFor(WorkspaceLanguage.Go) == ExtensionMode.FolderApproval && HasApprovalFile(approval.Root, grant))) return false;
                 if (!automaticWarmup || approval.Warmup is not { } evidence || evidence.Check()) return true;
                 evidence.Rejected = true;
                 return false;

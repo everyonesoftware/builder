@@ -10,8 +10,25 @@ using Markdig.Syntax.Inlines;
 
 namespace Builder.Extensions.Markdown;
 
-public sealed class MarkdownExtension : ISourceAnalysisExtension
+public sealed class MarkdownExtension : ISourceAnalysisExtension, IDocumentExtension
 {
+    public string Id => "Markdown";
+    public string Name => "Markdown";
+    public string Summary => "Highlighting, formatting hints, and a GitHub-style preview.";
+    public bool HasPreview => true;
+    public string? NoResultNotice => "Markdown preview unavailable for this document.";
+    public string FailureNotice => "Markdown preview unavailable.";
+    public ExtensionIcon Icon => Mark.Value;
+    public IAsyncSourceAnalysisExtension CreateAnalyzer(IExtensionHost host) => new BackgroundAnalyzer(this);
+
+    // Read only the bundled geometry; never load SVG from a document or the network.
+    private static readonly Lazy<ExtensionIcon> Mark = new(() =>
+    {
+        using var asset = typeof(MarkdownExtension).Assembly.GetManifestResourceStream("Builder.Extensions.Markdown.mark.svg")!;
+        return new(System.Xml.Linq.XElement.Load(asset).Descendants().Where(node => node.Name.LocalName == "path")
+            .Select(path => new IconShape((string)path.Attribute("d")!)).ToArray(), EvenOdd: true);
+    });
+
     private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
         .DisableHtml().UsePipeTables(new PipeTableOptions { UseGfmRules = true }).UseTaskLists().UseAutoLinks().UseEmphasisExtras(Markdig.Extensions.EmphasisExtras.EmphasisExtraOptions.Strikethrough)
         .UseAutoIdentifiers(Markdig.Extensions.AutoIdentifiers.AutoIdentifierOptions.GitHub).EnableTrackTrivia().Build();

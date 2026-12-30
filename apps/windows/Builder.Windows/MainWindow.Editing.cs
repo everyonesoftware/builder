@@ -56,6 +56,7 @@ public partial class MainWindow
         AutomationProperties.SetName(tab, name);
         view.Viewport.ReplaceText = (start, length, text) => ApplyEdit(tab, view, start, length, text);
         view.RefreshFileStatus();
+        RefreshLanguageButton(tab, view);
         ActivateTab(tab);
         _ = Dispatcher.InvokeAsync(() =>
         {
@@ -110,8 +111,8 @@ public partial class MainWindow
 
     private async Task ReanalyzeAfterEditAsync(string path, TabItem tab, FileDocumentView view)
     {
-        if (!IsJson(path) && !IsMarkdown(path) && !IsCSharp(path) && !MsBuildAnalysis.Supports(path) &&
-            !PowerShellLanguageServer.Supports(path) && !composeExtension.Supports(path) && !IsGo(path) && !IsRust(path) && WebScriptAnalysis.GrammarFor(path) is null) return;
+        if (DocumentExtensionFor(path) is null && !IsCSharp(path) && !MsBuildAnalysis.Supports(path) &&
+            !PowerShellLanguageServer.Supports(path) && !IsGo(path) && !IsRust(path) && WebScriptAnalysis.GrammarFor(path) is null) return;
         CancelEditAnalysis(tab);
         var request = new CancellationTokenSource();
         pendingEditAnalysis.Add(tab, request);
@@ -120,15 +121,13 @@ public partial class MainWindow
         {
             await Task.Delay(180, cancellation);
             cancellation.ThrowIfCancellationRequested();
-            AnalyzeJson(path, tab, view);
-            AnalyzeMarkdown(path, tab, view);
+            AnalyzeWithDocumentExtension(path, tab, view);
             AnalyzeMsBuild(path, tab, view);
             AnalyzeCSharp(path, tab, view);
             AnalyzePowerShell(path, tab, view);
             AnalyzeRust(path, tab, view);
             AnalyzeStandaloneSyntax(path, tab, view);
             AnalyzeGo(path, tab, view);
-            AnalyzeCompose(path, tab, view);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         finally
@@ -191,6 +190,7 @@ public partial class MainWindow
                     fileTabs.Add(path, tab);
                     SetDocumentBreadcrumb(view, path);
                     ConfigureFileDocument(path, view);
+                    RefreshLanguageButton(tab, view);
                     EnableDocumentEditing(path, tab, view);
                     AnalyzeLoadedDocument(path, tab, view);
                     RefreshCSharpProjectCommands();

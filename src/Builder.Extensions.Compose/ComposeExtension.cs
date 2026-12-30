@@ -5,8 +5,23 @@ using YamlDotNet.Core.Events;
 
 namespace Builder.Extensions.Compose;
 
-public sealed class ComposeExtension : ISourceAnalysisExtension
+public sealed class ComposeExtension : ISourceAnalysisExtension, IDocumentExtension
 {
+    public string Id => "Compose";
+    public string Name => "Docker Compose";
+    public string Summary => "Compose YAML diagnostics and field help without running Docker.";
+    public string? NoResultNotice => "Docker Compose analysis exceeded its budget.";
+    public IAsyncSourceAnalysisExtension CreateAnalyzer(IExtensionHost host) => new BackgroundAnalyzer(this);
+
+    public ExtensionIcon Icon { get; } = new(
+    [
+        new(IconShape.RoundedRectangle(0, 0, 48, 48, 11), Fill: "#203949"),
+        new(IconShape.RoundedRectangle(10, 12, 15, 10, 2) + " " + IconShape.RoundedRectangle(28, 12, 10, 10, 2),
+            Fill: "#387697", Stroke: "#A9DEF9", StrokeWidth: 2.2),
+        new(IconShape.RoundedRectangle(7, 25, 34, 11, 2.5), Fill: "#254E65", Stroke: "#A9DEF9", StrokeWidth: 2.2),
+        new("M16 15v4m17-4v4M13 29v3m7-3v3m7-3v3m7-3v3", Stroke: "#D6EFFB", StrokeWidth: 1.8),
+    ]);
+
     public int MaxSourceLength => 512 * 1024;
     private const int MaxEvents = 40_000;
     private const int MaxDepth = 64;
