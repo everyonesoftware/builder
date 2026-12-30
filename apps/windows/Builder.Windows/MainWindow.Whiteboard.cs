@@ -140,11 +140,13 @@ public partial class MainWindow
         return codeStructure is null ? "Open the folder’s Extensions menu and approve C#/.NET to use Project Whiteboard." : null;
     }
 
-    private void OnWorkspaceInventoryChanged(ExplorerFolder folder, WorkspaceChanges changes)
+    private void OnWorkspaceInventoryChanged(ExplorerFolder folder, WorkspaceChanges changes,
+        IReadOnlyList<string> structurePaths)
     {
         if ((changes & WorkspaceChanges.Extensions) != 0) QueueWorkspaceExtensionRefresh(folder);
         if (folder != workspaceFolder) return;
-        if ((changes & WorkspaceChanges.Whiteboard) != 0) codeStructure?.FilesChanged([]);
+        if ((changes & WorkspaceChanges.Whiteboard) != 0)
+            codeStructure?.FilesChanged(structurePaths);
         if ((changes & WorkspaceChanges.CSharpProject) != 0) QueueCSharpProjectRefresh();
     }
 }

@@ -25,7 +25,8 @@ internal sealed class ExplorerFolder : IDisposable
     private readonly Dispatcher dispatcher;
     private readonly DispatcherTimer timer;
     private readonly Action<Action> applyChanges;
-    private readonly Action<ExplorerFolder, WorkspaceChanges> onInventoryChanged;
+    private readonly Action<ExplorerFolder, WorkspaceChanges, IReadOnlyList<string>>
+        onInventoryChanged;
     private readonly CancellationTokenSource lifetime = new();
     private readonly object batchLock = new();
     private readonly Dictionary<string, Branch> branches = new(StringComparer.Ordinal);
@@ -35,12 +36,16 @@ internal sealed class ExplorerFolder : IDisposable
     private FileSystemWatcher? directoryWatcher;
     private FileSystemWatcher? parentWatcher;
     private HashSet<string> changedPaths = new(StringComparer.Ordinal);
+    // The changed paths that can change the code structure.
+    // Empty with that flag set means anything may have.
+    private HashSet<string> structurePaths = new(StringComparer.Ordinal);
     private int pending;
     private WorkspaceChanges workspaceChanges;
     private bool reading;
     private bool disposed;
 
-    public ExplorerFolder(string path, Dispatcher dispatcher, Action<Action> applyChanges, Action<ExplorerFolder, WorkspaceChanges> onInventoryChanged)
+    public ExplorerFolder(string path, Dispatcher dispatcher, Action<Action> applyChanges,
+        Action<ExplorerFolder, WorkspaceChanges, IReadOnlyList<string>> onInventoryChanged)
     {
         root = new(path, [ExplorerNode.Note("Loading…")]);
         branches.Add(path, root);
@@ -124,17 +129,21 @@ internal sealed class ExplorerFolder : IDisposable
         var structural = e.ChangeType != WatcherChangeTypes.Changed;
         var changes = Classify(e.FullPath, structural, directories);
         if (oldPath is not null) changes |= Classify(oldPath, structural, directories);
-        QueueRefresh(0, e.FullPath, oldPath, changes);
+        QueueRefresh(0, e.FullPath, oldPath, changes, structural);
     }
 
     private WorkspaceChanges Classify(string path, bool structural, bool directoryChange)
     {
         var relative = Path.GetRelativePath(root.Path, path);
-        var changes = BuiltInExtensions.CSharp.AffectsCodeStructure(relative, structural) ? WorkspaceChanges.Whiteboard : 0;
+        var changes = AffectsStructure(path, structural) ? WorkspaceChanges.Whiteboard : 0;
         if (structural && AffectsInventory(path)) changes |= WorkspaceChanges.Extensions;
         if (BuiltInExtensions.CSharp.AffectsProject(relative, structural, directoryChange)) changes |= WorkspaceChanges.CSharpProject;
         return changes;
     }
+
+    private bool AffectsStructure(string path, bool structural) =>
+        BuiltInExtensions.CSharp.AffectsCodeStructure(
+            Path.GetRelativePath(root.Path, path), structural);
 
     private bool AffectsInventory(string path)
     {
@@ -147,7 +156,8 @@ internal sealed class ExplorerFolder : IDisposable
 
     private void OnRootChange(object sender, FileSystemEventArgs e) => QueueRefresh(RestartContentsWatch);
 
-    private void QueueRefresh(int change, string? path = null, string? oldPath = null, WorkspaceChanges changes = 0)
+    private void QueueRefresh(int change, string? path = null, string? oldPath = null,
+        WorkspaceChanges changes = 0, bool structural = true)
     {
         Interlocked.Increment(ref searchRevision);
         bool schedule;
@@ -164,7 +174,17 @@ internal sealed class ExplorerFolder : IDisposable
                 if (oldPath is not null) changedPaths.Add(oldPath);
                 if (changedPaths.Count > MaxChangedPaths) pending = ScanAll;
             }
-            if (pending != 0) changedPaths.Clear();
+            if (pending != 0)
+            {
+                changedPaths.Clear();
+                structurePaths.Clear();
+            }
+            else
+            {
+                foreach (var changed in new[] { path, oldPath })
+                    if (changed is not null && AffectsStructure(changed, structural))
+                        structurePaths.Add(changed);
+            }
         }
         if (schedule) _ = dispatcher.InvokeAsync(ScheduleNext, DispatcherPriority.Background);
     }
@@ -189,12 +209,14 @@ internal sealed class ExplorerFolder : IDisposable
         timer.Stop();
         int change;
         WorkspaceChanges changes;
-        HashSet<string> paths;
+        HashSet<string> paths, structure;
         lock (batchLock)
         {
             change = pending;
             changes = workspaceChanges;
             paths = changedPaths;
+            structure = structurePaths;
+            structurePaths = new(StringComparer.Ordinal);
             pending = 0;
             workspaceChanges = 0;
             changedPaths = new(StringComparer.Ordinal);
@@ -219,12 +241,12 @@ internal sealed class ExplorerFolder : IDisposable
                         targets.Add(branch);
         }
         var recoveringWatch = !WatchersReady;
-        if (changes != 0) onInventoryChanged(this, changes);
+        if (changes != 0) onInventoryChanged(this, changes, [.. structure]);
         await RefreshAsync(targets.OrderBy(branch => branch.Path.Length).ToArray());
         if (!disposed && recoveringWatch && WatchersReady)
         {
             Interlocked.Increment(ref inventoryRevision);
-            onInventoryChanged(this, WorkspaceChanges.All);
+            onInventoryChanged(this, WorkspaceChanges.All, []);
         }
     }
 

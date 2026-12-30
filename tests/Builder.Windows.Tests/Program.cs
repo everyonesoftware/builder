@@ -65,6 +65,8 @@ try
         DocumentViews.CheckRustExtension(root, live: args[0] == "--rust-extension-live");
         return;
     }
+    if (args[0] is "--code-structure" or "--render-only") CodeStructureChecks.Run(root);
+    if (args[0] == "--code-structure") return;
     if (args[0] is "--whiteboard-approval" or "--render-only") WhiteboardChecks.CheckLanguageServerApproval(root);
     if (args[0] == "--whiteboard-approval") return;
     if (args[0] is "--project-whiteboard" or "--render-only") WhiteboardChecks.CheckRendering(root);

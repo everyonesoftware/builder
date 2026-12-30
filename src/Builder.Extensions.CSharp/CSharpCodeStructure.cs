@@ -22,6 +22,11 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
     private readonly Dictionary<string, string> unsaved = new(StringComparer.Ordinal);
     // Only the build task touches these, and builds never overlap.
     private readonly Dictionary<string, (string Text, SyntaxTree? Tree)> read = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Declared> declared = new(StringComparer.Ordinal);
+    private WorkspaceFiles? listing;
+    // What the next build has to look at: the whole folder, or just these files.
+    private readonly HashSet<string> changed = new(StringComparer.Ordinal);
+    private bool rescan = true;
     private IExtensionWorkspace? folder;
     private IExtensionGrant? grant;
     private Task latest = Task.CompletedTask;
@@ -32,6 +37,8 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
     public event Action? ModelChanged;
 
     private sealed record Project(CodeGroup Group, List<CodeGroup> Namespaces, List<CodeItem> Items, List<CodeLink> Links);
+    // A project's declarations, and the parsed files they came from.
+    private sealed record Declared(SyntaxTree[] Trees, Project Project, bool Partial);
     private sealed record Model(CodeGroupDetail Top, IReadOnlyDictionary<string, Project> Projects)
     {
         internal static readonly Model Empty = new(new([], [], [], null), new Dictionary<string, Project>());
@@ -52,7 +59,19 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
         Invalidate();
     }
 
-    public void FilesChanged(IReadOnlyList<string> paths) => Invalidate();
+    public void FilesChanged(IReadOnlyList<string> paths)
+    {
+        lock (gate)
+        {
+            if (paths.Count == 0) rescan = true;
+            foreach (var path in paths)
+            {
+                if (folder?.Resolve(path) is { } full) changed.Add(full);
+                else rescan = true;
+            }
+        }
+        Invalidate();
+    }
 
     public void DocumentChanged(string path, string? text)
     {
@@ -65,6 +84,7 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
                 if (unsaved.TryGetValue(full, out var previous) && previous == text) return;
                 unsaved[full] = text;
             }
+            changed.Add(full);
         }
         Invalidate();
     }
@@ -110,56 +130,99 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
     private void Update()
     {
         Dictionary<string, string> edits;
+        HashSet<string> dirty;
+        bool everything;
+        var token = disposed.Token;
+        if (token.IsCancellationRequested || !grant!.IsGranted) return;
         lock (gate)
         {
             queued = false;
             edits = new(unsaved, StringComparer.Ordinal);
+            dirty = new(changed, StringComparer.Ordinal);
+            everything = rescan;
+            changed.Clear();
+            rescan = false;
         }
-        var token = disposed.Token;
-        if (token.IsCancellationRequested || !grant!.IsGranted) return;
         var locked = false;
         Model next;
-        try { next = Build(edits, ref locked, token); }
+        try { next = Build(edits, everything, dirty, ref locked, token); }
         catch (OperationCanceledException) { return; }
         // In particular, a replaced folder must not keep exposing the old model.
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             read.Clear();
+            declared.Clear();
+            listing = null;
+            lock (gate) rescan = true;
             next = Model.Empty with { Top = new([], [], [], "Couldn’t read this folder. Reopen it to try again.") };
         }
-        var changed = false;
+        var differs = false;
         grant.TryUse(() =>
         {
-            changed = !next.SameAs(model);
+            differs = !next.SameAs(model);
             model = next;
         });
-        if (changed && !token.IsCancellationRequested) ModelChanged?.Invoke();
+        if (differs && !token.IsCancellationRequested) ModelChanged?.Invoke();
         if (!locked) { retrySeconds = 1; return; }
         // Releasing a sharing lock may not produce a change notification.
         var delay = TimeSpan.FromSeconds(retrySeconds);
         retrySeconds = Math.Min(retrySeconds * 2, 30);
-        _ = Task.Delay(delay, token).ContinueWith(_ => Invalidate(), token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+        _ = Task.Delay(delay, token).ContinueWith(_ => FilesChanged([]), token,
+            TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
     }
 
-    private Model Build(Dictionary<string, string> edits, ref bool locked, CancellationToken token)
+    // Whether the changes can add or remove files, rather than only alter ones already listed.
+    private bool NeedsListing(IEnumerable<string> paths, IReadOnlyList<string> listed)
+    {
+        var known = listed.ToHashSet(StringComparer.Ordinal);
+        foreach (var path in paths)
+        {
+            var relative = Path.GetRelativePath(folder!.Root, path);
+            if (!CSharpProjectFiles.AffectsStructure(relative, structural: true)) continue;
+            if (known.Contains(path))
+            {
+                if (!File.Exists(path)) return true;
+            }
+            // A new input, a directory that arrived, or a directory that left with inputs in it.
+            else if (Directory.Exists(path) ||
+                CSharpProjectFiles.IsStructureInput(Path.GetFileName(path)) && File.Exists(path) ||
+                listed.Any(file => file.StartsWith(path + Path.DirectorySeparatorChar,
+                    StringComparison.Ordinal))) return true;
+        }
+        return false;
+    }
+
+    private Model Build(Dictionary<string, string> edits, bool everything, HashSet<string> dirty,
+        ref bool locked, CancellationToken token)
     {
         using var root = folder!.HoldRoot();
-        var listing = folder.ListFiles(CSharpProjectFiles.IsStructureInput, CSharpProjectFiles.SkipDirectory, MaxEntries, token);
+        if (everything || listing is null || NeedsListing(dirty, listing.Paths))
+        {
+            // A moved or replaced directory can bring different files under names already read.
+            if (!everything && listing is not null) everything = dirty.Any(Directory.Exists);
+            listing = folder.ListFiles(CSharpProjectFiles.IsStructureInput,
+                CSharpProjectFiles.SkipDirectory, MaxEntries, token);
+            foreach (var gone in read.Keys.Except(listing.Paths, StringComparer.Ordinal).ToArray())
+                read.Remove(gone);
+        }
         var partial = !listing.Complete;
-        foreach (var gone in read.Keys.Except(listing.Paths, StringComparer.Ordinal).ToArray()) read.Remove(gone);
+        // Forget what changed, so that it's read again. Everything else is used as last read.
+        if (everything) dirty.UnionWith(read.Keys);
 
         var manifests = listing.Paths.Where(CSharpProjectFiles.IsProject).ToArray();
         var props = new Dictionary<string, XElement?>(StringComparer.Ordinal);
         var found = new Dictionary<string, (string Path, XElement Xml, XElement? Defaults)>(StringComparer.Ordinal);
         foreach (var path in manifests.Take(MaxProjects))
         {
-            if (Xml(path, ref locked, ref partial, token) is not { } xml || xml.Name.LocalName != "Project") continue;
+            if (Xml(path, dirty, ref locked, ref partial, token) is not { } xml ||
+                xml.Name.LocalName != "Project") continue;
             XElement? defaults = null;
             for (var parent = Path.GetDirectoryName(path)!; parent.Length >= folder.Root.Length; parent = Path.GetDirectoryName(parent)!)
             {
                 var candidate = Path.Combine(parent, "Directory.Build.props");
                 if (!props.TryGetValue(candidate, out defaults))
-                    props[candidate] = defaults = listing.Paths.Contains(candidate) ? Xml(candidate, ref locked, ref partial, token) : null;
+                    props[candidate] = defaults = listing.Paths.Contains(candidate)
+                        ? Xml(candidate, dirty, ref locked, ref partial, token) : null;
                 if (defaults is not null || parent == folder.Root) break;
             }
             found.Add(path, (path, xml, defaults));
@@ -177,7 +240,7 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
             token.ThrowIfCancellationRequested();
             string? Setting(string name) => Property(xml, name) ?? Property(defaults, name);
             var name = Path.GetFileNameWithoutExtension(path);
-            var test = bool.TryParse(Setting("IsTestProject"), out var declared) ? declared
+            var test = bool.TryParse(Setting("IsTestProject"), out var marked) ? marked
                 : name.EndsWith(".Tests", StringComparison.OrdinalIgnoreCase);
             var target = Setting("TargetFramework") ?? Setting("TargetFrameworks");
             var relative = Path.GetRelativePath(folder.Root, path);
@@ -197,16 +260,30 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
             {
                 token.ThrowIfCancellationRequested();
                 if (trees.Count == MaxSourcesPerProject || sourceCount == MaxSources) { partial = true; break; }
-                if (Tree(source, edits, ref locked, ref partial, token) is not { } tree) continue;
+                if (Tree(source, edits, dirty, ref locked, ref partial, token) is not { } tree)
+                    continue;
                 trees.Add(tree);
                 sourceCount++;
             }
-            Declare(project, trees, ref itemCount, ref partial, token);
+            // Unchanged files declare what they did before, so binding them again is wasted work.
+            if (declared.TryGetValue(project.Group.Id, out var last) && !last.Partial &&
+                itemCount + last.Project.Items.Count <= MaxItems && last.Trees.SequenceEqual(trees))
+            {
+                projects[project.Group.Id] = last.Project with { Group = project.Group };
+                itemCount += last.Project.Items.Count;
+                continue;
+            }
+            var truncated = false;
+            Declare(project, trees, ref itemCount, ref truncated, token);
+            partial |= truncated;
+            declared[project.Group.Id] = new([.. trees], project, truncated);
         }
 
         var groups = projects.Values.Select(project => project.Group).ToArray();
         var notice = groups.Length == 0 ? "No C# project files found in this folder."
             : partial ? "Partial map: some files, references, or scan limits prevented complete coverage." : null;
+        foreach (var gone in declared.Keys.Except(projects.Keys, StringComparer.Ordinal).ToArray())
+            declared.Remove(gone);
         return new(new(groups, [], links.Distinct().ToArray(), notice), projects);
     }
 
@@ -259,9 +336,16 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
         return null;
     }
 
-    private XElement? Xml(string path, ref bool locked, ref bool partial, CancellationToken token)
+    private XElement? Xml(string path, HashSet<string> dirty, ref bool locked, ref bool partial,
+        CancellationToken token)
     {
-        if (Text(path, ref locked, ref partial, token) is not { } text) return null;
+        var text = !dirty.Contains(path) && read.TryGetValue(path, out var saved) ? saved.Text
+            : Text(path, ref locked, ref partial, token);
+        if (text is null)
+        {
+            read.Remove(path);
+            return null;
+        }
         read[path] = (text, null);
         try
         {
@@ -276,10 +360,20 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
         }
     }
 
-    private SyntaxTree? Tree(string path, Dictionary<string, string> edits, ref bool locked, ref bool partial, CancellationToken token)
+    private SyntaxTree? Tree(string path, Dictionary<string, string> edits, HashSet<string> dirty,
+        ref bool locked, ref bool partial, CancellationToken token)
     {
-        if (!edits.TryGetValue(path, out var text) && (text = Text(path, ref locked, ref partial, token)) is null) return null;
-        if (read.TryGetValue(path, out var saved) && saved.Tree is not null && saved.Text == text) return saved.Tree;
+        var cached = read.TryGetValue(path, out var saved) && saved.Tree is not null;
+        if (!edits.TryGetValue(path, out var text))
+        {
+            if (cached && !dirty.Contains(path)) return saved.Tree;
+            if ((text = Text(path, ref locked, ref partial, token)) is null)
+            {
+                read.Remove(path);
+                return null;
+            }
+        }
+        if (cached && saved.Text == text) return saved.Tree;
         var tree = CSharpSyntaxTree.ParseText(text, Parsing, path, cancellationToken: token);
         read[path] = (text, tree);
         return tree;
