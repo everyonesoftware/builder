@@ -7,7 +7,7 @@ using static Builder.Extensions.Lsp.LspJson;
 
 namespace Builder.Extensions.Rust;
 
-internal sealed class RustLanguageServer : IAsyncSourceAnalysisExtension
+internal sealed class RustLanguageServer : ISnapshotLanguageServer
 {
     internal const int MaxSourceLength = 512 * 1024;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
@@ -79,10 +79,10 @@ internal sealed class RustLanguageServer : IAsyncSourceAnalysisExtension
         : this(path, false, launch, path) { }
 
     internal static bool Supports(string? path) => string.Equals(Path.GetExtension(path), ".rs", StringComparison.OrdinalIgnoreCase);
-    internal int? ProcessId => Volatile.Read(ref transport)?.ProcessId;
-    internal Task Completion => completed.Task;
+    public int? ProcessId => Volatile.Read(ref transport)?.ProcessId;
+    public Task Completion => completed.Task;
 
-    internal async Task WarmupAsync(CancellationToken cancellation)
+    public async Task WarmupAsync(CancellationToken cancellation)
     {
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token, cancellation);
         await GetStartup(wait.Token).WaitAsync(wait.Token).ConfigureAwait(false);
@@ -99,17 +99,18 @@ internal sealed class RustLanguageServer : IAsyncSourceAnalysisExtension
                 ? LspSourceAnalysis.Decode(text, hasTokens ? data : Empty, hasDiagnostics ? diagnostics : Empty, legend, token) : null;
         }, cancellation);
 
-    internal Task<string?> HoverAsync(IExtensionDocument document, int offset, CancellationToken cancellation) =>
+    public Task<string?> HoverAsync(IExtensionDocument document, int offset, CancellationToken cancellation) =>
         QueryAsync<string?>(document, offset, ["textDocument/hover"], (_, result, _) =>
             TryProperty(result[0], "contents", out var contents) ? String(contents, "value") : null, cancellation);
 
-    internal Task<(string Path, int Line, int Character)?> DefinitionAsync(IExtensionDocument document, int offset, CancellationToken cancellation) =>
-        QueryAsync<(string Path, int Line, int Character)?>(document, offset, ["textDocument/definition"],
+    public Task<SourceLocation?> DefinitionAsync(IExtensionDocument document, int offset,
+        CancellationToken cancellation) =>
+        QueryAsync<SourceLocation?>(document, offset, ["textDocument/definition"],
             (_, result, token) => FindDefinition(result[0], token), cancellation);
 
     // A definition location has no destination document version. Re-query with the exact
     // destination text in an ordered overlay; never infer its revision from a disk read alone.
-    internal async Task<(int Line, int Character)?> DefinitionInSnapshotAsync(IExtensionDocument source, int offset,
+    public async Task<(int Line, int Character)?> DefinitionInSnapshotAsync(IExtensionDocument source, int offset,
         IExtensionDocument destination, bool allowTemporaryOverlay, CancellationToken cancellation)
     {
         if (!workspace || !TryDocumentUri(source.FilePath, out var sourceUri) ||
@@ -163,7 +164,7 @@ internal sealed class RustLanguageServer : IAsyncSourceAnalysisExtension
         }
     }
 
-    internal void Stop()
+    public void Stop()
     {
         ILspClientTransport? running;
         lock (launchGate)
@@ -176,7 +177,7 @@ internal sealed class RustLanguageServer : IAsyncSourceAnalysisExtension
         running?.Stop();
     }
 
-    internal async Task CloseDocumentAsync(string path, CancellationToken cancellation = default)
+    public async Task CloseDocumentAsync(string path, CancellationToken cancellation = default)
     {
         if (!TryDocumentUri(path, out var uri)) return;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token, cancellation);
@@ -408,7 +409,7 @@ internal sealed class RustLanguageServer : IAsyncSourceAnalysisExtension
         return !Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
-    private (string Path, int Line, int Character)? FindDefinition(JsonElement result, CancellationToken token)
+    private SourceLocation? FindDefinition(JsonElement result, CancellationToken token)
     {
         if (result.ValueKind == JsonValueKind.Object) return Location(result);
         if (result.ValueKind != JsonValueKind.Array) return null;
@@ -420,7 +421,7 @@ internal sealed class RustLanguageServer : IAsyncSourceAnalysisExtension
         return null;
     }
 
-    private (string Path, int Line, int Character)? Location(JsonElement entry)
+    private SourceLocation? Location(JsonElement entry)
     {
         var targetUri = String(entry, "targetUri");
         if (!Uri.TryCreate(targetUri ?? String(entry, "uri"), UriKind.Absolute, out var uri) ||
@@ -435,9 +436,9 @@ internal sealed class RustLanguageServer : IAsyncSourceAnalysisExtension
         catch (ArgumentException) { return null; }
         if (OperatingSystem.IsWindows()) path = char.ToUpperInvariant(path[0]) + path[1..];
         // The host still needs to validate filesystem identity before opening a workspace destination.
-        if (workspace) return TryDocumentUri(path, out _) ? (path, line, character) : null;
+        if (workspace) return TryDocumentUri(path, out _) ? new SourceLocation(path, line, character) : null;
         var staged = OperatingSystem.IsWindows() ? char.ToUpperInvariant(standaloneServerPath![0]) + standaloneServerPath[1..] : standaloneServerPath;
-        return string.Equals(path, staged, StringComparison.Ordinal) ? (root, line, character) : null;
+        return string.Equals(path, staged, StringComparison.Ordinal) ? new SourceLocation(root, line, character) : null;
     }
 
     private static bool IsLocalPath(string? path) => path is not null && Path.IsPathFullyQualified(path) &&

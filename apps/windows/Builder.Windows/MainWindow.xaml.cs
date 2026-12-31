@@ -48,7 +48,7 @@ public partial class MainWindow : Window
         PreviewKeyDown += NavigateOnKeyDown;
         OpenFileItem.CommandTarget = OpenFolderItem.CommandTarget = this;
         InitializePowerShell(settingsDirectory);
-        InitializeRust(settingsDirectory);
+        InitializeSnapshotServers(settingsDirectory);
         InitializeGo(settingsDirectory);
         InitializeCSharpSetup(settingsDirectory);
         InitializeCSharpServer();
@@ -143,8 +143,8 @@ public partial class MainWindow : Window
         RefreshCSharpProjectCommands();
         RefreshPowerShellCommands();
         RefreshMarkdownModes();
-        StopRequest(ref rustDefinition);
-        RefreshRustCommands();
+        StopRequest(ref snapshotDefinition);
+        RefreshSnapshotCommands();
         RefreshSharedMsBuild(tab);
         RefreshMsBuildInlayModes();
         if (tab == AboutTab) CheckForUpdates();
@@ -178,7 +178,7 @@ public partial class MainWindow : Window
             fileTabs.Remove(path);
             CloseGoFile(path);
             ClosePowerShellFile(path);
-            CloseRustFile(path, closing: true);
+            CloseSnapshotFile(path, closing: true);
             if (IsGo(path)) UpdateWorkspaceGoIdle();
             CloseCSharpFile(path);
             if (csharp.Supports(path)) UpdateCSharpIdle();
@@ -423,7 +423,7 @@ public partial class MainWindow : Window
                 {
                     RefreshCSharpProjectCommands();
                     RefreshPowerShellCommands();
-                    RefreshRustCommands();
+                    RefreshSnapshotCommands();
                 }
                 view.RevealDefinition();
                 if (!request.Restoring && !view.DefinitionOnly) RememberRecent(path, folder: false);
@@ -457,7 +457,7 @@ public partial class MainWindow : Window
         AnalyzeMsBuild(path, tab, view);
         AnalyzeCSharp(path, tab, view);
         AnalyzePowerShell(path, tab, view);
-        AnalyzeRust(path, tab, view);
+        AnalyzeSnapshot(path, tab, view);
         AnalyzeStandaloneSyntax(path, tab, view);
         AnalyzeGo(path, tab, view);
     }
@@ -506,7 +506,7 @@ public partial class MainWindow : Window
         workspaceGoApprovalMonitor.Stop();
         StopGo();
         StopPowerShellServers(resetConsent: true);
-        StopRustSessions();
+        StopSnapshotServers();
         foreach (var tab in pendingEditAnalysis.Keys.ToArray()) CancelEditAnalysis(tab);
         ReleaseCSharpProject();
         workspaceFolder?.Dispose();

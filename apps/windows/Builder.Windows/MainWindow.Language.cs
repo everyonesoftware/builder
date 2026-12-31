@@ -12,8 +12,8 @@ public partial class MainWindow
         workspaceLanguages.Where(language => language.Language switch
         {
             WorkspaceLanguage.CSharp => csharp.Supports(path),
-            WorkspaceLanguage.Rust => IsRust(path),
-            _ => language.Matches(path)
+            _ => SnapshotLanguageNamed(language.Language) is { } snapshot
+                ? snapshot.Extension.Supports(path) : language.Matches(path)
         }).ToArray();
 
     private string? LanguageProblem(WorkspaceLanguageInfo language, string path) =>

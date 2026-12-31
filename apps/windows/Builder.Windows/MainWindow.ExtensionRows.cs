@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
 using Builder.Extensions.Api;
+using Builder.Extensions.Lsp;
 using ShapePath = System.Windows.Shapes.Path;
 
 namespace Builder.Windows;
@@ -12,9 +13,34 @@ namespace Builder.Windows;
 public partial class MainWindow
 {
     // Returns the icon, which the folder's Extensions menu shares.
-    private FrameworkElement AddExtensionPageRow(IDocumentExtension extension)
+    private FrameworkElement AddExtensionPageRow(IDocumentExtension extension) =>
+        AddExtensionPageRow(extension, extension.Icon, before: MsBuildExtensionRow);
+
+    // A row with a "Set up" button, listed last.
+    private FrameworkElement AddSnapshotPageRow(ISnapshotLanguageExtension extension, Action setUp)
     {
-        var icon = CreateExtensionIcon(extension.Icon);
+        var icon = AddExtensionPageRow(extension, extension.Icon, before: null);
+        var dots = new ShapePath { Data = Geometry.Parse("M4,9 L4.1,9 M9,9 L9.1,9 M14,9 L14.1,9"),
+            StrokeThickness = 3, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
+        dots.SetBinding(System.Windows.Shapes.Shape.StrokeProperty, new Binding(nameof(Button.Foreground))
+            { RelativeSource = new(RelativeSourceMode.FindAncestor, typeof(Button), 1) });
+        var glyph = new Grid { Width = 18, Height = 18, IsHitTestVisible = false };
+        glyph.Children.Add(dots);
+        var actions = new Button { Content = glyph, Style = (Style)MsBuildExtensionRow.FindResource("ExtensionModeAction"),
+            ToolTip = $"Set up {extension.Name}…" };
+        AutomationProperties.SetName(actions, $"Set up {extension.Name}");
+        actions.Click += (_, _) => setUp();
+        Grid.SetColumn(actions, 2);
+        var row = (Border)FindName(extension.Id + "ExtensionRow");
+        ((Grid)row.Child).Children.Add(actions);
+        RegisterName(extension.Id + "ExtensionActions", actions);
+        return icon;
+    }
+
+    private FrameworkElement AddExtensionPageRow(IExtension extension, ExtensionIcon description,
+        FrameworkElement? before)
+    {
+        var icon = CreateExtensionIcon(description);
         DockPanel.SetDock(icon, Dock.Left);
 
         var name = new TextBlock { Text = extension.Name, FontSize = 14, FontWeight = FontWeights.SemiBold,
@@ -51,7 +77,7 @@ public partial class MainWindow
 
         var row = new Border { Child = grid, Style = MsBuildExtensionRow.Style };
         var rows = (Panel)MsBuildExtensionRow.Parent;
-        rows.Children.Insert(rows.Children.IndexOf(MsBuildExtensionRow), row);
+        rows.Children.Insert(before is null ? rows.Children.Count : rows.Children.IndexOf(before), row);
         RegisterName(extension.Id + "ExtensionRow", row);
         RegisterName(extension.Id + "ExtensionIcon", icon);
         RegisterName(extension.Id + "ExtensionName", name);

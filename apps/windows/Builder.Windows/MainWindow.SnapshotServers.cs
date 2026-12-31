@@ -1,0 +1,808 @@
+using System.Diagnostics;
+using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using Builder.Core;
+using Builder.Extensions.Api;
+using Builder.Extensions.Files;
+using Builder.Extensions.Lsp;
+using Builder.Windows.Extensions;
+
+namespace Builder.Windows;
+
+// Runs every extension whose language server analyzes unsaved snapshots. Nothing here knows a language:
+// each extension says what it serves, what its tool is and what the user should know.
+public partial class MainWindow
+{
+    private readonly SnapshotLanguage[] snapshotLanguages =
+        [.. BuiltInExtensions.SnapshotServers.Select(extension => new SnapshotLanguage(extension))];
+    private readonly DispatcherTimer snapshotPolicyMonitor = new(DispatcherPriority.Background)
+        { Interval = TimeSpan.FromSeconds(1) };
+    private CancellationTokenSource? snapshotDefinition;
+    private string snapshotSettings = "";
+
+    // One extension's sessions and the controls made for it.
+    private sealed class SnapshotLanguage(ISnapshotLanguageExtension extension)
+    {
+        public ISnapshotLanguageExtension Extension { get; } = extension;
+        public string Id => Extension.Id;
+        public string Name => Extension.Name;
+        public Dictionary<string, SnapshotSession> Standalone { get; } = new(StringComparer.Ordinal);
+        public SnapshotSession? Workspace;
+        public SnapshotProblem? WorkspaceProblem;
+        public bool SetupOpen;
+        public MenuItem DefinitionItem = null!;
+        public Button Retry = null!;
+    }
+
+    private sealed record SnapshotScope(string Root, LocalFile.Identity Identity, ExtensionMode Mode,
+        string? File = null);
+    private sealed record SnapshotProblem(string Message, bool Setup = false, bool OfferStandalone = false);
+    private sealed class SnapshotSession(SnapshotLanguage language, SnapshotScope scope, string scratch,
+        string? evidence)
+    {
+        public SnapshotLanguage Language { get; } = language;
+        public SnapshotScope Scope { get; } = scope;
+        public string Scratch { get; } = scratch;
+        public string? Evidence { get; } = evidence;
+        public bool Revoked; // Read and written under goLaunchPolicyLock.
+        public ISnapshotLanguageServer? Server;
+        public Task Ready = Task.CompletedTask;
+        public SnapshotProblem? Problem;
+        public CancellationTokenSource Lifetime { get; } = new();
+        // UI-thread only. Bind the editor spelling to its wire path for the lifetime
+        // of the overlay, including close after the file has moved or disappeared.
+        public Dictionary<string, string> OverlayPaths { get; } = new(StringComparer.Ordinal);
+    }
+
+    internal Func<bool>? ConfirmAlwaysEnabledSnapshotServer { get; set; }
+    internal Func<bool>? ConfirmStandaloneFile { get; set; }
+    internal Action? AfterSnapshotWorkspaceLaunch { get; set; }
+
+    private SnapshotLanguage? SnapshotLanguageNamed(string id) =>
+        snapshotLanguages.FirstOrDefault(language => language.Id == id);
+
+    private SnapshotLanguage? SnapshotLanguageFor(string path) =>
+        snapshotLanguages.FirstOrDefault(language => language.Extension.Supports(path));
+
+    private void InitializeSnapshotServers(string settingsDirectory)
+    {
+        snapshotSettings = settingsDirectory;
+        snapshotPolicyMonitor.Tick += (_, _) => ReconcileSnapshotPolicy();
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.F12 || e.KeyboardDevice.Modifiers != ModifierKeys.None ||
+                snapshotLanguages.FirstOrDefault(language => language.DefinitionItem.IsEnabled) is null) return;
+            e.Handled = true;
+            if (!e.IsRepeat) _ = JumpToSnapshotDefinitionAsync();
+        };
+    }
+
+    // The Code menu item and the folder menu's retry button. Returns the icon the latter menu shares.
+    private FrameworkElement AddSnapshotLanguageControls(SnapshotLanguage language)
+    {
+        var definition = language.DefinitionItem = new MenuItem
+        {
+            Header = $"Go to {language.Name} Definition", InputGestureText = "F12", IsEnabled = false,
+        };
+        AutomationProperties.SetAutomationId(definition, $"GoTo{language.Id}DefinitionItem");
+        definition.Click += async (_, _) => await JumpToSnapshotDefinitionAsync();
+        ((ItemsControl)GoToPowerShellDefinitionItem.Parent).Items.Add(definition);
+        RegisterName($"GoTo{language.Id}DefinitionItem", definition);
+
+        var retry = language.Retry = new Button
+            { Margin = new Thickness(3, 0, 3, 6), Visibility = Visibility.Collapsed };
+        DockPanel.SetDock(retry, Dock.Bottom);
+        AutomationProperties.SetAutomationId(retry, $"RetryWorkspace{language.Id}");
+        retry.Click += (_, _) => RetryWorkspaceSnapshotClick(language);
+        var panel = (Panel)RetryWorkspaceGo.Parent;
+        panel.Children.Insert(panel.Children.IndexOf(RetryWorkspaceGo) + 1, retry);
+        RegisterName($"RetryWorkspace{language.Id}", retry);
+
+        return AddSnapshotPageRow(language.Extension, () => ShowSnapshotSetup(language));
+    }
+
+    private SnapshotScope? SnapshotWorkspaceScope(SnapshotLanguage language) =>
+        appliedWorkspaceExtensionFolder is not null && appliedWorkspaceExtensionFolder == workspaceFolder &&
+        appliedWorkspaceExtensionRoot is { } root && appliedWorkspaceExtensionIdentity is { } id
+            ? new(root, id, ModeFor(language.Id)) : null;
+
+    private bool DurableSnapshotAllowed(SnapshotLanguage language, SnapshotScope scope) =>
+        scope.Mode != ExtensionMode.Disabled && DurableExtensionMode(language.Id) == scope.Mode &&
+        LocalFile.DirectoryIdentity(scope.Root) == scope.Identity &&
+        (scope.File is not null || scope.Mode == ExtensionMode.AlwaysEnabled ||
+         HasApprovalFile(scope.Root, WorkspaceExtensionApprovalPath(scope.Identity, language.Id)));
+
+    private bool DurableSnapshotAllowed(SnapshotSession session) =>
+        DurableSnapshotAllowed(session.Language, session.Scope);
+
+    private bool ActiveSnapshotWorkspaceContains(string path) => appliedWorkspaceExtensionFolder is not null &&
+        appliedWorkspaceExtensionRoot is { } root && IsInExtensionFolder(root, path);
+
+    private SnapshotSession? SnapshotSessionFor(SnapshotLanguage language, string path) =>
+        language.Standalone.GetValueOrDefault(path) ??
+        (ActiveSnapshotWorkspaceContains(path) ? language.Workspace : null);
+
+    private bool CanStartStandalone(SnapshotLanguage language, string path) =>
+        !ActiveSnapshotWorkspaceContains(path) || language.Workspace?.Problem?.OfferStandalone == true;
+
+    internal ISnapshotLanguageServer? SnapshotServerFor(string path) =>
+        SnapshotLanguageFor(path) is { } language &&
+        SnapshotSessionFor(language, path) is { Problem: null, Server: { } server } session &&
+        session.Scope.Mode == ModeFor(language.Id) && DurableSnapshotAllowed(session) &&
+        IsLocalExtensionDirectory(Path.GetDirectoryName(path)!) &&
+        !server.Completion.IsCompleted ? server : null;
+
+    private static bool SnapshotEvidenceIsCurrent(SnapshotLanguage language, SnapshotScope scope, string path) =>
+        language.Extension.MatchesFolder(path) && IsInExtensionFolder(scope.Root, path) &&
+        IsRegularExtensionFile(path) && IsLocalExtensionDirectory(Path.GetDirectoryName(path)!);
+
+    private void RestoreSnapshotFolders()
+    {
+        foreach (var language in snapshotLanguages) RestoreSnapshotFolder(language);
+    }
+
+    private void RestoreSnapshotFolder(SnapshotLanguage language, string? firstMatch = null)
+    {
+        if (language.Workspace is not null || SnapshotWorkspaceScope(language) is not { } scope ||
+            !DurableSnapshotAllowed(language, scope)) return;
+        string? evidence = null;
+        if (scope.Mode == ExtensionMode.AlwaysEnabled)
+        {
+            bool Current(string path) => SnapshotEvidenceIsCurrent(language, scope, path);
+            evidence = firstMatch is not null && Current(firstMatch) ? firstMatch :
+                appliedWorkspaceExtensionFolder?.Children.Select(node => node.Entry).FirstOrDefault(entry =>
+                    entry is { IsFolder: false } && Current(entry.Path))?.Path;
+            if (evidence is null && workspaceExtensionRevision == appliedWorkspaceExtensionFolder?.InventoryRevision)
+                evidence = workspaceExtensionMatches.GetValueOrDefault(language.Id)?.FirstPath;
+            if (evidence is null || !Current(evidence)) return;
+        }
+        language.WorkspaceProblem = null;
+        var session = language.Workspace = CreateSnapshotSession(language, scope, evidence);
+        session.Ready = RunSnapshotSessionAsync(session);
+        snapshotPolicyMonitor.Start();
+    }
+
+    private static bool OwnsSnapshotSession(SnapshotSession session) => session.Scope.File is { } path
+        ? session.Language.Standalone.GetValueOrDefault(path) == session
+        : session.Language.Workspace == session;
+
+    private SnapshotSession CreateSnapshotSession(SnapshotLanguage language, SnapshotScope scope,
+        string? evidence = null) => new(language, scope, Path.Combine(snapshotSettings,
+            $"{language.Extension.ModeKey}-sessions", Guid.NewGuid().ToString("N")), evidence);
+
+    private async Task RunSnapshotSessionAsync(SnapshotSession session)
+    {
+        var token = session.Lifetime.Token;
+        var scope = session.Scope;
+        var language = session.Language;
+        var extension = language.Extension;
+        var staged = scope.File is null ? null : Path.Combine(session.Scratch, extension.StagedFileName);
+        IDisposable? rootPins = null;
+        IDisposable? scratchPins = null;
+        IVerifiedServerTool? tool = null;
+        ISnapshotServerPlan? plan = null;
+        try
+        {
+            // Prepare off the dispatcher and outside the final launch transaction. Retain the
+            // verified tool and pinned directories until Windows has finished with the process.
+            var scratch = session.Scratch;
+            var start = await Task.Run(() =>
+            {
+                token.ThrowIfCancellationRequested();
+                rootPins = LocalFile.PinDirectoryPath(scope.Root, scope.Identity);
+                plan = scope.File is { } file
+                    ? extension.PlanFile(file, staged!) : extension.PlanFolder(scope.Root, token);
+                if (!extension.Tool.IsSupported) return null;
+                try { tool = extension.Tool.Open(snapshotSettings, token); }
+                catch (Exception error) when (IsFileError(error)) { return null; }
+                if (scope.File is null && IsInExtensionFolder(scope.Root, scratch))
+                    throw new IOException("Open a project folder that does not contain Builder’s settings.");
+                var parent = Path.GetDirectoryName(scratch)!;
+                var unverified = $"The {language.Name} session directory could not be verified.";
+                Directory.CreateDirectory(parent);
+                if (LocalFile.DirectoryIdentity(parent) is not { } parentIdentity) throw new IOException(unverified);
+                using var parentPins = LocalFile.PinDirectoryPath(parent, parentIdentity);
+                using var account = WindowsIdentity.GetCurrent();
+                var user = account.User ?? throw new IOException("The Windows user is unavailable.");
+                var acl = new DirectorySecurity();
+                acl.SetOwner(user);
+                acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                acl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None,
+                    AccessControlType.Allow));
+                new DirectoryInfo(scratch).Create(acl);
+                if (LocalFile.DirectoryIdentity(scratch) is not { } id) throw new IOException(unverified);
+                scratchPins = LocalFile.PinDirectoryPath(scratch, id);
+                if (staged is not null)
+                {
+                    using var synthetic = new FileStream(staged, FileMode.CreateNew);
+                }
+                return tool.CreateStartInfo(scratch);
+            }, token);
+            if (token.IsCancellationRequested || !OwnsSnapshotSession(session) || !DurableSnapshotAllowed(session))
+                return;
+            if (start is null)
+            {
+                SetSnapshotProblem(session, new($"Set up the verified {extension.Tool.Name} download to use " +
+                    $"{language.Name} editing features.", Setup: true));
+                return;
+            }
+            var server = session.Server = plan!.CreateServer((notification, request) =>
+                LaunchSnapshotServer(session, start, notification, request, token));
+            await server.WarmupAsync(token);
+            if (!token.IsCancellationRequested && OwnsSnapshotSession(session) && DurableSnapshotAllowed(session))
+                _ = ObserveSnapshotExitAsync(session, server);
+            else server.Stop();
+        }
+        catch (ExtensionRejectedException error)
+        {
+            session.Server?.Stop();
+            if (!token.IsCancellationRequested && OwnsSnapshotSession(session) && DurableSnapshotAllowed(session))
+                SetSnapshotProblem(session, new(error.Message, OfferStandalone: true));
+        }
+        catch (Exception error) when (GoError(error))
+        {
+            session.Server?.Stop();
+            if (!token.IsCancellationRequested && OwnsSnapshotSession(session) && DurableSnapshotAllowed(session))
+                SetSnapshotProblem(session, new($"The {language.Name} language server could not start. " +
+                    $"Retry {language.Name} or check its setup."));
+        }
+        finally
+        {
+            // A task owns these handles once launch begins; Ready must not wait for process exit.
+            _ = ReleaseSnapshotProcessAsync(session.Server?.Completion, tool, rootPins, scratchPins, staged,
+                session.Scratch);
+        }
+    }
+
+    private ILspClientTransport LaunchSnapshotServer(SnapshotSession session, ProcessStartInfo start,
+        Action<string, JsonElement> notification,
+        Func<string, JsonElement, (bool Supported, object? Result)> request, CancellationToken token)
+    {
+        WindowsLspTransport transport;
+        lock (goLaunchPolicyLock)
+        {
+            using var transaction = LockExtensionModeStore();
+            token.ThrowIfCancellationRequested();
+            if (session.Revoked || !DurableSnapshotAllowed(session) ||
+                session.Scope.File is null && (session.Language.Workspace != session ||
+                    appliedWorkspaceExtensionFolder is null || appliedWorkspaceExtensionFolder != workspaceFolder) ||
+                session.Evidence is { } evidence &&
+                    !SnapshotEvidenceIsCurrent(session.Language, session.Scope, evidence))
+                throw new OperationCanceledException(
+                    $"{session.Language.Name} permission or its matching file changed before startup.");
+            transport = new WindowsLspTransport(start, notification, request, singleProcess: true);
+        }
+        try
+        {
+            if (session.Scope.File is null) AfterSnapshotWorkspaceLaunch?.Invoke();
+            return transport;
+        }
+        catch { transport.Stop(); transport.Completion.GetAwaiter().GetResult(); throw; }
+    }
+
+    private static async Task ReleaseSnapshotProcessAsync(Task? completion, IDisposable? tool, IDisposable? root,
+        IDisposable? scratchPins, string? staged, string scratch)
+    {
+        try { if (completion is not null) await completion.ConfigureAwait(false); }
+        finally
+        {
+            tool?.Dispose();
+            root?.Dispose();
+            // Never recurse into a directory the server may have modified.
+            if (scratchPins is not null)
+            {
+                try { if (staged is not null) File.Delete(staged); }
+                catch (Exception error) when (IsFileError(error)) { }
+                finally { scratchPins.Dispose(); }
+                try { Directory.Delete(scratch); }
+                catch (Exception error) when (IsFileError(error)) { }
+            }
+        }
+    }
+
+    private async Task ObserveSnapshotExitAsync(SnapshotSession session, ISnapshotLanguageServer server)
+    {
+        try { await server.Completion; }
+        catch (Exception error) when (GoError(error)) { }
+        var name = session.Language.Name;
+        if (OwnsSnapshotSession(session) && DurableSnapshotAllowed(session))
+            SetSnapshotProblem(session, new($"The {name} language server stopped. Retry {name} to start it again."));
+    }
+
+    private void SetSnapshotProblem(SnapshotSession session, SnapshotProblem problem)
+    {
+        if (session.Problem is not null) return;
+        session.Problem = problem;
+        var language = session.Language;
+        if (session == language.Workspace)
+        {
+            language.WorkspaceProblem = problem;
+            RenderWorkspaceExtensionError();
+        }
+        foreach (var (path, tab) in fileTabs.ToArray())
+        {
+            if (!language.Extension.Supports(path) || SnapshotSessionFor(language, path) != session ||
+                tab.Content is not FileDocumentView { AnalysisDocument: not null } view) continue;
+            CancelAnalysis(tab);
+            ShowSnapshotProblem(language, view, problem);
+        }
+        RefreshSnapshotCommands();
+    }
+
+    private void ReconcileSnapshotPolicy()
+    {
+        foreach (var language in snapshotLanguages)
+        {
+            if (DurableExtensionMode(language.Id) is { } durable && durable != ModeFor(language.Id))
+                RefreshExternalExtensionModes();
+            if (language.Workspace is { } session &&
+                (SnapshotWorkspaceScope(language) != session.Scope || !DurableSnapshotAllowed(session)))
+            {
+                ResetSnapshotWorkspace(language);
+                if (SnapshotWorkspaceScope(language) is { } scope &&
+                    workspaceExtensionStates.TryGetValue(scope.Root, out var states))
+                    states[language.Id] = LocalFile.DirectoryIdentity(scope.Root) == scope.Identity &&
+                        HasWorkspaceExtensionApproval(scope.Root, language.Id);
+                RefreshWorkspaceExtensionDocuments(workspaceLanguages.Single(entry => entry.Language == language.Id));
+                RenderWorkspaceExtensions();
+            }
+            foreach (var (path, active) in language.Standalone.ToArray())
+            {
+                if (DurableSnapshotAllowed(active)) continue;
+                language.Standalone.Remove(path);
+                StopSnapshotSession(active);
+                if (fileTabs.GetValueOrDefault(path)?.Content is FileDocumentView view) ClearSnapshotView(view);
+            }
+        }
+        RefreshSnapshotCommands();
+        StopIdleSnapshotMonitor();
+    }
+
+    private void StopIdleSnapshotMonitor()
+    {
+        if (snapshotLanguages.All(language => language.Workspace is null && language.Standalone.Count == 0))
+            snapshotPolicyMonitor.Stop();
+    }
+
+    private void ResetSnapshotWorkspace(SnapshotLanguage language)
+    {
+        StopRequest(ref snapshotDefinition);
+        SnapshotSession? previous;
+        lock (goLaunchPolicyLock)
+        {
+            previous = language.Workspace;
+            if (previous is not null) previous.Revoked = true;
+            language.Workspace = null;
+        }
+        language.WorkspaceProblem = null;
+        if (previous is not null) StopSnapshotSession(previous);
+    }
+
+    private void StopSnapshotSessions(SnapshotLanguage language)
+    {
+        ResetSnapshotWorkspace(language);
+        var previous = language.Standalone.Values.ToArray();
+        language.Standalone.Clear();
+        foreach (var session in previous) StopSnapshotSession(session);
+        StopIdleSnapshotMonitor();
+    }
+
+    private void StopSnapshotServers()
+    {
+        foreach (var language in snapshotLanguages) StopSnapshotSessions(language);
+    }
+
+    private void StopSnapshotSession(SnapshotSession session)
+    {
+        lock (goLaunchPolicyLock) session.Revoked = true;
+        session.Lifetime.Cancel();
+        session.Server?.Stop();
+        _ = DisposeSnapshotLifetimeAsync(session);
+    }
+
+    private static async Task DisposeSnapshotLifetimeAsync(SnapshotSession session)
+    {
+        try { await session.Ready.ConfigureAwait(false); }
+        finally { session.Lifetime.Dispose(); }
+    }
+
+    private async void CloseSnapshotFile(string path, bool closing)
+    {
+        if (SnapshotLanguageFor(path) is not { } language) return;
+        if (closing && language.Standalone.Remove(path, out var standalone))
+        {
+            StopSnapshotSession(standalone);
+            return;
+        }
+        if (SnapshotSessionFor(language, path) is not { Server: { } server } session) return;
+        if (session.Scope.File is null)
+        {
+            if (!session.OverlayPaths.Remove(path, out var wirePath)) return;
+            path = wirePath;
+        }
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try { await server.CloseDocumentAsync(path, timeout.Token); }
+        catch (Exception error) when (GoError(error)) { }
+    }
+
+    private void ClearSnapshotDocuments()
+    {
+        foreach (var (path, tab) in fileTabs.ToArray())
+        {
+            if (SnapshotLanguageFor(path) is null || tab.Content is not FileDocumentView view) continue;
+            CancelAnalysis(tab);
+            CancelEditAnalysis(tab);
+            ClearSnapshotView(view);
+        }
+        RefreshSnapshotCommands();
+    }
+
+    private static void ClearSnapshotView(FileDocumentView view)
+    {
+        view.SetExtensionAction(null);
+        view.Viewport.SetHoverProvider(null);
+        view.ShowSourceAnalysis(null);
+    }
+
+    private static void ShowSnapshotProblem(SnapshotLanguage language, FileDocumentView view,
+        SnapshotProblem problem)
+    {
+        view.SetExtensionAction(problem.Setup ? $"Set up {language.Name}…" :
+            problem.OfferStandalone ? $"Enable {language.Name} for this file…" : $"Retry {language.Name}");
+        view.Viewport.SetHoverProvider(null);
+        view.ShowSourceAnalysis(null, problem.Message);
+    }
+
+    private static async Task<string?> BindOverlayPathAsync(SnapshotSession session, string editorPath,
+        TextDocument document, Func<bool> current, CancellationToken cancellation)
+    {
+        if (session.Scope.File is not null) return editorPath;
+        if (session.OverlayPaths.TryGetValue(editorPath, out var existing)) return existing;
+        var path = await Task.Run(() => VerifiedSourcePath.ResolveOverlay(editorPath, document, cancellation),
+            cancellation);
+        if (!current() || path is null || !IsInExtensionFolder(session.Scope.Root, path)) return null;
+        if (session.OverlayPaths.TryGetValue(editorPath, out existing)) return existing == path ? existing : null;
+        // Two explicitly opened tabs can have separate edits to the same Windows file.
+        // Only the owner may update or close its LSP overlay.
+        if (session.OverlayPaths.ContainsValue(path)) return null;
+        session.OverlayPaths.Add(editorPath, path);
+        return path;
+    }
+
+    private async void AnalyzeSnapshot(string path, TabItem tab, FileDocumentView view)
+    {
+        if (SnapshotLanguageFor(path) is not { } language || !ExtensionEnabled(language.Id) ||
+            view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab)) return;
+        if (document.Text.Length > language.Extension.MaxSourceLength)
+        {
+            ClearSnapshotView(view);
+            view.ShowSourceAnalysis(null, $"This file exceeds the {language.Name} analysis limit.");
+            return;
+        }
+        if (ActiveSnapshotWorkspaceContains(path)) RestoreSnapshotFolder(language, path);
+        var session = SnapshotSessionFor(language, path);
+        if (session is null)
+        {
+            if (CanStartStandalone(language, path))
+                view.SetExtensionAction($"Enable {language.Name} for this file…");
+            return;
+        }
+        using var request = new CancellationTokenSource();
+        pendingAnalysis.Add(tab, request);
+        var token = request.Token;
+        bool Current() => !token.IsCancellationRequested && ReferenceEquals(view.AnalysisDocument, document) &&
+            fileTabs.GetValueOrDefault(path) == tab && SnapshotSessionFor(language, path) == session &&
+            DurableSnapshotAllowed(session);
+        try
+        {
+            await session.Ready.WaitAsync(token);
+            if (!Current()) return;
+            if (session.Problem is { } problem) { ShowSnapshotProblem(language, view, problem); return; }
+            if (SnapshotServerFor(path) is not { } server ||
+                await BindOverlayPathAsync(session, path, document, Current, token) is not { } wirePath) return;
+            var snapshot = new ExtensionDocumentSnapshot(wirePath, document.Text);
+            view.SetExtensionAction(null);
+            var result = await server.AnalyzeAsync(snapshot, token);
+            if (!Current() || SnapshotServerFor(path) != server) return;
+            view.ShowSourceAnalysis(result);
+            view.Viewport.SetHoverProvider(async (offset, cancellation) =>
+            {
+                if (!Current() || SnapshotServerFor(path) != server) return null;
+                try
+                {
+                    var hover = await server.HoverAsync(snapshot, offset, cancellation);
+                    return Current() && SnapshotServerFor(path) == server && !string.IsNullOrWhiteSpace(hover)
+                        ? new DocumentationSpan(offset, 1, new(language.Name, hover, null)) : null;
+                }
+                catch (Exception error) when (GoError(error)) { return null; }
+            });
+            RefreshSnapshotCommands();
+        }
+        catch (Exception error) when (GoError(error))
+        {
+            if (Current())
+                view.ShowSourceAnalysis(null, $"{language.Name} analysis is unavailable for this snapshot.");
+        }
+        finally
+        {
+            if (pendingAnalysis.GetValueOrDefault(tab) == request) pendingAnalysis.Remove(tab);
+        }
+    }
+
+    // The button an extension puts beside one of its files: set up, retry, or approve just this file.
+    private void ActivateSnapshotForFile(TabItem tab)
+    {
+        if (tab is not { Tag: string path, Content: FileDocumentView { AnalysisDocument: { } document } view } ||
+            SnapshotLanguageFor(path) is not { } language || !ExtensionEnabled(language.Id) ||
+            document.Text.Length > language.Extension.MaxSourceLength) return;
+        if (SnapshotSessionFor(language, path)?.Problem?.Setup == true)
+        {
+            ShowSnapshotSetup(language);
+            return;
+        }
+        if (!language.Standalone.ContainsKey(path) && !CanStartStandalone(language, path))
+        {
+            RetrySnapshotWorkspace(language);
+            return;
+        }
+        if (Path.GetDirectoryName(path) is not { } parent ||
+            LocalFile.DirectoryIdentity(parent) is not { } identity) return;
+        var scope = new SnapshotScope(parent, identity, ModeFor(language.Id), path);
+        if (!DurableSnapshotAllowed(language, scope)) return;
+        if (language.Standalone.GetValueOrDefault(path) is not { } previous)
+        {
+            var consent = ConfirmStandaloneFile?.Invoke() ?? MessageBox.Show(this,
+                $"Enable {language.Extension.Tool.Name} for this open file?\n\n{path}\n\n" +
+                language.Extension.FileConsentDetail, $"Enable {language.Name} for this file",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+            if (!consent || !DurableSnapshotAllowed(language, scope) || !CanStartStandalone(language, path) ||
+                fileTabs.GetValueOrDefault(path) != tab || !ReferenceEquals(view.AnalysisDocument, document) ||
+                language.Standalone.ContainsKey(path)) return;
+        }
+        else
+        {
+            if (previous.Problem is null || previous.Scope != scope) return;
+            language.Standalone.Remove(path);
+            StopSnapshotSession(previous);
+        }
+        var session = CreateSnapshotSession(language, scope);
+        language.Standalone.Add(path, session);
+        session.Ready = RunSnapshotSessionAsync(session);
+        snapshotPolicyMonitor.Start();
+        view.SetExtensionAction(null);
+        CancelAnalysis(tab);
+        ClearSnapshotView(view);
+        AnalyzeSnapshot(path, tab, view);
+    }
+
+    private void RetrySnapshotWorkspace(SnapshotLanguage language)
+    {
+        var evidence = language.Workspace?.Evidence;
+        ResetSnapshotWorkspace(language);
+        RestoreSnapshotFolder(language, evidence);
+        RefreshWorkspaceExtensionDocuments(workspaceLanguages.Single(entry => entry.Language == language.Id));
+        RenderWorkspaceExtensionError();
+    }
+
+    private void RetryWorkspaceSnapshotClick(SnapshotLanguage language)
+    {
+        if (!WorkspaceExtensionFlyoutOpen || SnapshotWorkspaceScope(language) is not { } scope ||
+            !DurableSnapshotAllowed(language, scope)) return;
+        if (language.Retry.IsKeyboardFocused) WorkspaceExtensionClose.Focus();
+        if (language.WorkspaceProblem?.Setup == true) ShowSnapshotSetup(language);
+        else if (language.WorkspaceProblem is not null) RetrySnapshotWorkspace(language);
+    }
+
+    private void ShowSnapshotSetup(SnapshotLanguage language)
+    {
+        if (language.SetupOpen) return;
+        language.SetupOpen = true;
+        var tool = language.Extension.Tool;
+        var ready = $"{language.Name} tools are ready.";
+        using var cancellation = new CancellationTokenSource();
+        var token = cancellation.Token;
+        var body = new StackPanel { Margin = new Thickness(24) };
+        var status = new TextBlock { Text = $"Checking Builder’s {language.Name} tools…",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 16) };
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        var install = new Button { Content = "Download and install", IsEnabled = false,
+            Margin = new Thickness(0, 0, 8, 0) };
+        var close = new Button { Content = "Close", IsCancel = true };
+        var buttons = new StackPanel
+            { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(install);
+        buttons.Children.Add(close);
+        body.Children.Add(new TextBlock
+        {
+            Text = $"Builder downloads a pinned {tool.Name} release into its own settings directory and " +
+                $"verifies it before use. Setup does not grant folder or file approval.\n\n{tool.SetupGuidance}",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        body.Children.Add(status);
+        body.Children.Add(buttons);
+        var dialog = new Window
+        {
+            Title = $"Set up {language.Name}", Content = body, Width = 468, SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+        if (IsLoaded) dialog.Owner = this;
+        dialog.Closed += (_, _) => cancellation.Cancel();
+        close.Click += (_, _) => dialog.Close();
+        dialog.Loaded += async (_, _) =>
+        {
+            var installed = false;
+            if (!tool.IsSupported)
+            {
+                status.Text = $"Builder’s {language.Name} tools currently require x64 Windows.";
+                AnnounceWorkspaceExtensionUpdate(status);
+                return;
+            }
+            try { installed = await Task.Run(() => tool.IsInstalled(snapshotSettings), token); }
+            catch (Exception error) when (GoError(error)) { }
+            if (cancellation.IsCancellationRequested) return;
+            status.Text = installed ? ready : $"{language.Name} tools are not installed or could not be verified.";
+            install.IsEnabled = !installed;
+            if (installed) ResumeSnapshotAfterSetup(language);
+            AnnounceWorkspaceExtensionUpdate(status);
+        };
+        install.Click += async (_, _) =>
+        {
+            install.IsEnabled = false;
+            close.Content = "Cancel";
+            status.Text = $"Downloading and verifying {tool.Name}…";
+            AnnounceWorkspaceExtensionUpdate(status);
+            try
+            {
+                await Task.Run(() => tool.InstallAsync(snapshotSettings, token), token);
+                if (cancellation.IsCancellationRequested) return;
+                status.Text = ready;
+                ResumeSnapshotAfterSetup(language);
+            }
+            catch (Exception error) when (GoError(error))
+            {
+                if (cancellation.IsCancellationRequested) return;
+                status.Text = $"Builder couldn’t install the verified {language.Name} tools. " +
+                    "Check your connection and retry.";
+                install.IsEnabled = true;
+            }
+            finally
+            {
+                if (!cancellation.IsCancellationRequested)
+                {
+                    close.Content = "Close";
+                    AnnounceWorkspaceExtensionUpdate(status);
+                }
+            }
+        };
+        try { dialog.ShowDialog(); }
+        finally { language.SetupOpen = false; }
+    }
+
+    private void ResumeSnapshotAfterSetup(SnapshotLanguage language)
+    {
+        if (language.WorkspaceProblem?.Setup == true) RetrySnapshotWorkspace(language);
+        foreach (var (path, session) in language.Standalone.ToArray())
+        {
+            if (session.Problem?.Setup != true || fileTabs.GetValueOrDefault(path) is not { } tab) continue;
+            session.Problem = new($"{language.Name} tools are ready. Retry {language.Name} to start analysis.");
+            ActivateSnapshotForFile(tab);
+        }
+    }
+
+    // The selected document, if a snapshot server's extension handles it.
+    private (SnapshotLanguage Language, TabItem Tab)? SelectedSnapshotTab() =>
+        DocumentTabs.SelectedItem is TabItem { Tag: string path,
+            Content: FileDocumentView { AnalysisDocument: { } document } } tab &&
+        SnapshotLanguageFor(path) is { } language &&
+        document.Text.Length <= language.Extension.MaxSourceLength ? (language, tab) : null;
+
+    private void RefreshSnapshotCommands()
+    {
+        var selected = SelectedSnapshotTab();
+        foreach (var language in snapshotLanguages)
+            language.DefinitionItem.IsEnabled = selected is { } current && current.Language == language &&
+                current.Tab.Tag is string path && SnapshotServerFor(path) is not null;
+    }
+
+    private async Task JumpToSnapshotDefinitionAsync()
+    {
+        if (SelectedSnapshotTab() is not { Language: var language, Tab: var tab } ||
+            tab is not { Tag: string path, Content: FileDocumentView { AnalysisDocument: { } document } view } ||
+            SnapshotSessionFor(language, path) is not { } session ||
+            SnapshotServerFor(path) is not { } server) return;
+        var offset = view.Viewport.CaretOffset;
+        var token = ReplaceRequest(ref snapshotDefinition);
+        bool Current() => !token.IsCancellationRequested && SelectedSnapshotTab()?.Tab == tab &&
+            ReferenceEquals(view.AnalysisDocument, document) && view.Viewport.CaretOffset == offset &&
+            SnapshotServerFor(path) == server;
+        try
+        {
+            await session.Ready.WaitAsync(token);
+            if (!Current() ||
+                await BindOverlayPathAsync(session, path, document, Current, token) is not { } wirePath) return;
+            var source = new ExtensionDocumentSnapshot(wirePath, document.Text);
+            if (await server.DefinitionAsync(source, offset, token) is not { } target || !Current()) return;
+            var (targetPath, line, column) = target;
+            if (line < 0 || column < 0 || !language.Extension.Supports(targetPath)) return;
+            if (targetPath == wirePath)
+            {
+                JumpWithinSource();
+                return;
+            }
+            var scope = session.Scope;
+            bool Evidence() => SnapshotEvidenceIsCurrent(language, scope, targetPath);
+            if (scope.File is not null || !Evidence()) return;
+            // Read the jump target through the same bounded, non-redirected source reader as other
+            // definition commands.
+            var (canonicalTarget, verified) =
+                await Task.Run(() => VerifiedSourcePath.Read(targetPath, token), token);
+            if (!Current() || !Evidence()) return;
+            var targetTab = FindTargetTab();
+            var before = (targetTab?.Content as FileDocumentView)?.Document;
+            if (before is not null && !verified.HasSameFileIdentity(before)) return;
+            var targetDocument = before ?? verified;
+            if (targetDocument.HasLongLines ||
+                targetDocument.Text.Length > language.Extension.MaxSourceLength) return;
+            if (targetTab is null ? session.OverlayPaths.ContainsValue(canonicalTarget) :
+                targetTab.Tag is not string editorPath ||
+                session.OverlayPaths.GetValueOrDefault(editorPath) != canonicalTarget) return;
+
+            var destinationSnapshot = new ExtensionDocumentSnapshot(canonicalTarget, targetDocument.Text);
+            if (await server.DefinitionInSnapshotAsync(source, offset, destinationSnapshot,
+                allowTemporaryOverlay: targetTab is null, token) is not { } location || !DestinationCurrent()) return;
+            // The file may have changed during the re-query. For a closed file, the bytes
+            // handed to the tab loader must also still match the temporary overlay.
+            var (latestPath, latest) = await Task.Run(() => VerifiedSourcePath.Read(targetPath, token), token);
+            if (!DestinationCurrent() || latestPath != canonicalTarget || !latest.HasSameFileIdentity(verified) ||
+                before is null && latest.Text != targetDocument.Text) return;
+            (line, column) = location;
+            if (line >= targetDocument.LineCount || column > targetDocument.GetLine(line).Length) return;
+            var destination = targetTab?.Tag as string ?? canonicalTarget;
+            if (destination == path) { JumpWithinSource(); return; }
+            await OpenFileAsync(destination, sourceLine: line + 1, sourceColumn: column + 1,
+                verifiedSearchDocument: latest);
+
+            bool DestinationCurrent() => Current() && Evidence() && FindTargetTab() == targetTab &&
+                ReferenceEquals(before, (targetTab?.Content as FileDocumentView)?.Document);
+
+            TabItem? FindTargetTab()
+            {
+                // Prefer the actual overlay owner if both spellings are open. An exact-path
+                // duplicate is a different editor snapshot, not the source of these coordinates.
+                foreach (var (openPath, overlayPath) in session.OverlayPaths)
+                    if (overlayPath == canonicalTarget && fileTabs.GetValueOrDefault(openPath) is { } owner)
+                        return owner;
+                if (fileTabs.GetValueOrDefault(targetPath) is { } exact) return exact;
+                // LSP file URIs can vary in casing. Only reuse an open tab after confirming file identity.
+                foreach (var (openPath, openTab) in fileTabs)
+                {
+                    if (openPath.Equals(targetPath, StringComparison.OrdinalIgnoreCase) &&
+                        openTab.Content is FileDocumentView { Document: { } open } &&
+                        verified.HasSameFileIdentity(open)) return openTab;
+                }
+                return null;
+            }
+
+            void JumpWithinSource()
+            {
+                if (line >= document.LineCount || column > document.GetLine(line).Length) return;
+                var destinationOffset = document.GetLineStart(line) + column;
+                if (destinationOffset == offset) return;
+                RememberNavigationOrigin();
+                view.Viewport.PlaceCaret(destinationOffset);
+                view.Viewport.Focus();
+            }
+        }
+        catch (Exception error) when (GoError(error)) { }
+        finally { if (!token.IsCancellationRequested) StopRequest(ref snapshotDefinition); }
+    }
+}

@@ -8,6 +8,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using Builder.Extensions.Files;
+using Builder.Extensions.Lsp;
 using Microsoft.Win32.SafeHandles;
 
 namespace Builder.Extensions.Rust;
@@ -254,13 +255,14 @@ internal static class RustToolchain
         return profile;
     }
 
-    internal sealed class VerifiedPayload(string executable, FileStream filePin, IDisposable directoryPins) : IDisposable
+    internal sealed class VerifiedPayload(string executable, FileStream filePin, IDisposable directoryPins)
+        : IVerifiedServerTool
     {
         internal string Executable { get; } = executable;
 
         // The caller must supply an app-owned scratch directory outside the workspace and keep
         // this pin through worker exit. Workspace-aware LSP uses an explicit workspace URI.
-        internal ProcessStartInfo CreateStartInfo(string scratchDirectory)
+        public ProcessStartInfo CreateStartInfo(string scratchDirectory)
         {
             if (!LocalFile.IsLocalPath(scratchDirectory) || LocalFile.DirectoryIdentity(scratchDirectory) is null)
                 throw new IOException("The rust-analyzer working directory is unavailable or redirected.");

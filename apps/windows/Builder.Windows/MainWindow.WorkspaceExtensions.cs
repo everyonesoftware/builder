@@ -22,7 +22,7 @@ public partial class MainWindow
     {
         internal const string Json = "Json", MsBuild = "MsBuild",
             CSharp = Builder.Extensions.CSharp.CSharpExtension.ExtensionId, PowerShell = "PowerShell",
-            WebScript = "WebScript", Go = "Go", Rust = "Rust";
+            WebScript = "WebScript", Go = "Go";
     }
     private enum ExtensionScanStatus { Complete, Incomplete, Capped }
     private sealed record WorkspaceLanguageInfo(string Language, string Name, FrameworkElement Artwork,
@@ -77,7 +77,9 @@ public partial class MainWindow
             new(WorkspaceLanguage.WebScript, "TypeScript / JavaScript", WebScriptExtensionIcon, path => WebScriptAnalysis.GrammarFor(path) is not null,
                 AnalyzeStandaloneSyntax, view => view.ShowSyntax(null)),
             new(WorkspaceLanguage.Go, "Go", GoExtensionIcon, IsGo, AnalyzeGo, ClearGoView),
-            new(WorkspaceLanguage.Rust, "Rust", RustExtensionIcon, MatchesRustWorkspace, AnalyzeRust, ClearRustView),
+            .. snapshotLanguages.Select(language => new WorkspaceLanguageInfo(language.Id, language.Name,
+                AddSnapshotLanguageControls(language), language.Extension.MatchesFolder, AnalyzeSnapshot,
+                ClearSnapshotView)),
         ];
         workspaceExtensionApprovalDirectory = FilePath.Combine(settingsDirectory, "workspace-extension-approvals");
         workspaceExtensionRefresh.Tick += (_, _) =>
@@ -139,8 +141,8 @@ public partial class MainWindow
         appliedWorkspaceExtensionFolder = null;
         StopPowerShellServers(resetConsent: true);
         ClearPowerShellDocuments();
-        StopRustSessions();
-        ClearRustDocuments();
+        StopSnapshotServers();
+        ClearSnapshotDocuments();
         ResetCSharpFolder();
         if (workspaceGoApproval is { } approved)
         {
@@ -172,12 +174,12 @@ public partial class MainWindow
                 ? new GoWarmupEvidence(sourceFolder, source.Path, sourceFolder.InventoryRevision) : null);
             RestoreCSharpFolder();
             RestorePowerShellFolder();
-            RestoreRustFolder();
+            RestoreSnapshotFolders();
             if (appliedWorkspaceExtensionIdentity is not null) workspaceGoApprovalMonitor.Start();
         }
         foreach (var language in workspaceLanguages)
         {
-            if (language.Language is WorkspaceLanguage.PowerShell or WorkspaceLanguage.Rust)
+            if (language.Language == WorkspaceLanguage.PowerShell || SnapshotLanguageNamed(language.Language) is not null)
             {
                 RefreshWorkspaceExtensionDocuments(language);
                 continue;
@@ -202,7 +204,8 @@ public partial class MainWindow
     {
         WorkspaceLanguage.CSharp => BuiltInExtensions.CSharp.ApprovalKey,
         WorkspaceLanguage.PowerShell => "PowerShellEditorServices",
-        _ => language.ToString()
+        _ => BuiltInExtensions.SnapshotServers.FirstOrDefault(extension => extension.Id == language)
+            ?.ApprovalKey ?? language
     };
 
     private void LoadWorkspaceExtensionApprovals(string root)
@@ -298,8 +301,9 @@ public partial class MainWindow
                     var warmupGo = initial && language == WorkspaceLanguage.Go;
                     var warmupPowerShell = initial && language == WorkspaceLanguage.PowerShell &&
                         ModeFor(language) == ExtensionMode.AlwaysEnabled;
-                    var warmupRust = initial && language == WorkspaceLanguage.Rust && ModeFor(language) == ExtensionMode.AlwaysEnabled;
-                    if (!preview && !warmupGo && !warmupPowerShell && !warmupRust) return;
+                    var warmupSnapshot = initial && ModeFor(language) == ExtensionMode.AlwaysEnabled
+                        ? SnapshotLanguageNamed(language) : null;
+                    if (!preview && !warmupGo && !warmupPowerShell && warmupSnapshot is null) return;
                     if (identity is { } id && LocalFile.DirectoryIdentity(root) != id || !IsCurrentScan()) return;
                     if (preview)
                     {
@@ -314,7 +318,7 @@ public partial class MainWindow
                         IsLocalExtensionDirectory(FilePath.GetDirectoryName(path)!) && IsCurrentScan())
                         FoundWorkspaceGo(new GoWarmupEvidence(folder, path, revision));
                     if (warmupPowerShell && IsCurrentScan()) RestorePowerShellFolder(path);
-                    if (warmupRust && IsCurrentScan()) RestoreRustFolder(path);
+                    if (warmupSnapshot is not null && IsCurrentScan()) RestoreSnapshotFolder(warmupSnapshot, path);
                 });
             }), token);
         }
@@ -338,7 +342,7 @@ public partial class MainWindow
         if (initial && goFile is not null && IsCurrentScan()) FoundWorkspaceGo(new GoWarmupEvidence(folder, goFile, revision));
         if (initial && IsCurrentScan()) RestoreCSharpFolder(useInventory: true);
         if (initial && IsCurrentScan()) RestorePowerShellFolder();
-        if (initial && IsCurrentScan()) RestoreRustFolder();
+        if (initial && IsCurrentScan()) RestoreSnapshotFolders();
         UpdateWorkspaceGoIdle();
         UpdateCSharpIdle();
         if (changed)
@@ -442,7 +446,7 @@ public partial class MainWindow
                         foreach (var language in workspaceLanguages)
                         {
                             if (!language.Matches(entry)) continue;
-                            var matchType = language.Language == WorkspaceLanguage.Rust && IsCargoManifest(entry) ? "Cargo.toml" : suffix;
+                            var matchType = SnapshotLanguageNamed(language.Language)?.Extension.MatchLabel(entry) ?? suffix;
                             if (!matches.TryGetValue(language.Language, out var match))
                             {
                                 matches.Add(language.Language, match = new() { FirstPath = entry });
@@ -520,8 +524,9 @@ public partial class MainWindow
             masterAction += $". {csharp.TrustHint}";
         if (extensions.Any(entry => entry.Language == WorkspaceLanguage.PowerShell) && !WorkspaceExtensionApproved(WorkspaceLanguage.PowerShell))
             masterAction += $". {WorkspacePowerShellTrustHint}";
-        if (extensions.Any(entry => entry.Language == WorkspaceLanguage.Rust) && !WorkspaceExtensionApproved(WorkspaceLanguage.Rust))
-            masterAction += $". {WorkspaceRustTrustHint}";
+        foreach (var language in snapshotLanguages)
+            if (extensions.Any(entry => entry.Language == language.Id) && !WorkspaceExtensionApproved(language.Id))
+                masterAction += $". {language.Extension.TrustHint}";
         WorkspaceExtensionMaster.ToolTip = masterAction;
         syncingWorkspaceSwitches = true;
         try
@@ -564,8 +569,7 @@ public partial class MainWindow
             WorkspaceLanguage.Go => WorkspaceGoTrustHint,
             WorkspaceLanguage.CSharp => csharp.TrustHint,
             WorkspaceLanguage.PowerShell => WorkspacePowerShellTrustHint,
-            WorkspaceLanguage.Rust => WorkspaceRustTrustHint,
-            _ => null
+            _ => SnapshotLanguageNamed(extension.Language)?.Extension.TrustHint
         };
         if (trust is not null)
         {
@@ -614,7 +618,8 @@ public partial class MainWindow
         var changes = extensions.Where(entry => states.GetValueOrDefault(entry.Language) != enabled).ToArray();
         // The switch grants approval for this folder only. Go requires a verified directory identity.
         if (enabled && (identity is { } idToVerify ? LocalFile.DirectoryIdentity(root) != idToVerify :
-                changes.Any(entry => entry.Language is WorkspaceLanguage.Go or WorkspaceLanguage.CSharp or WorkspaceLanguage.PowerShell or WorkspaceLanguage.Rust)))
+                changes.Any(entry => entry.Language is WorkspaceLanguage.Go or WorkspaceLanguage.CSharp or
+                    WorkspaceLanguage.PowerShell || SnapshotLanguageNamed(entry.Language) is not null)))
         {
             workspaceExtensionWriteError = "Builder couldn’t verify this folder. Reopen it before enabling extensions.";
             RenderWorkspaceExtensions();
@@ -639,13 +644,15 @@ public partial class MainWindow
                             if (!enabled) csharpGrant = null;
                         }
                     }
-                    else if (extension.Language is WorkspaceLanguage.PowerShell or WorkspaceLanguage.Rust)
+                    else if (extension.Language == WorkspaceLanguage.PowerShell ||
+                        SnapshotLanguageNamed(extension.Language) is not null)
                     {
                         lock (goLaunchPolicyLock)
                         {
                             using var transaction = LockExtensionModeStore();
                             if (enabled && (DurableExtensionMode(extension.Language) != ExtensionMode.FolderApproval ||
-                                extension.Language == WorkspaceLanguage.Rust && LocalFile.DirectoryIdentity(root) != id))
+                                SnapshotLanguageNamed(extension.Language) is not null &&
+                                    LocalFile.DirectoryIdentity(root) != id))
                                 throw new IOException($"{extension.Name} mode or folder changed before approval.");
                             SaveWorkspaceExtensionApproval(root, id, extension.Language, enabled);
                         }
@@ -676,10 +683,10 @@ public partial class MainWindow
                 StopPowerShellWorkspace(root);
                 if (enabled) RestorePowerShellFolder();
             }
-            if (extension.Language == WorkspaceLanguage.Rust)
+            if (SnapshotLanguageNamed(extension.Language) is { } snapshot)
             {
-                ResetRustWorkspace();
-                if (enabled) RestoreRustFolder();
+                ResetSnapshotWorkspace(snapshot);
+                if (enabled) RestoreSnapshotFolder(snapshot);
             }
             RefreshWorkspaceExtensionDocuments(extension, root);
         }
@@ -694,16 +701,21 @@ public partial class MainWindow
         var error = workspaceExtensionWriteError;
         if (csharpServerProblem is { } csharpProblem) error = error is null ? csharpProblem : $"{error}\n{csharpProblem}";
         if (goProblem is not null) error = error is null ? goProblem.Message : $"{error}\n{goProblem.Message}";
-        var rustProblem = !scanningWorkspaceExtensions && RustWorkspaceScope() is { } rustScope && DurableRustAllowed(rustScope)
-            ? rustWorkspaceProblem : null;
-        if (rustProblem is not null) error = error is null ? rustProblem.Message : $"{error}\n{rustProblem.Message}";
+        var problems = snapshotLanguages.Select(language => (Language: language,
+            Problem: !scanningWorkspaceExtensions && SnapshotWorkspaceScope(language) is { } scope &&
+                DurableSnapshotAllowed(language, scope) ? language.WorkspaceProblem : null)).ToArray();
+        foreach (var (_, problem) in problems)
+            if (problem is not null) error = error is null ? problem.Message : $"{error}\n{problem.Message}";
         var message = scanningWorkspaceExtensions ? "" : error ?? "";
         var changed = WorkspaceExtensionError.Text != message;
         WorkspaceExtensionError.Text = message;
         WorkspaceExtensionError.Visibility = WorkspaceExtensionError.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         RetryWorkspaceGo.Visibility = goProblem?.Action == GoWorkspaceAction.Retry ? Visibility.Visible : Visibility.Collapsed;
-        RetryWorkspaceRust.Content = rustProblem?.Setup == true ? "Set up Rust…" : "Retry Rust";
-        RetryWorkspaceRust.Visibility = rustProblem is not null ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var (language, problem) in problems)
+        {
+            language.Retry.Content = problem?.Setup == true ? $"Set up {language.Name}…" : $"Retry {language.Name}";
+            language.Retry.Visibility = problem is not null ? Visibility.Visible : Visibility.Collapsed;
+        }
         if (changed) AnnounceWorkspaceExtensionUpdate(WorkspaceExtensionError);
     }
 
@@ -732,7 +744,10 @@ public partial class MainWindow
     {
         foreach (var (path, tab) in fileTabs.ToArray())
         {
-            if (!(extension.Language switch { WorkspaceLanguage.CSharp => csharp.Supports(path), WorkspaceLanguage.Rust => IsRust(path), _ => extension.Matches(path) }) ||
+            if (!(extension.Language switch {
+                WorkspaceLanguage.CSharp => csharp.Supports(path),
+                _ => SnapshotLanguageNamed(extension.Language) is { } snapshot
+                    ? snapshot.Extension.Supports(path) : extension.Matches(path) }) ||
                 scope is not null && !IsInExtensionFolder(scope, path) || except is not null && IsInExtensionFolder(except, path) ||
                 tab.Content is not FileDocumentView { AnalysisDocument: not null } view) continue;
             CancelAnalysis(tab);
@@ -746,7 +761,7 @@ public partial class MainWindow
         if (BuiltInExtensions.Documents.Any(entry => entry.Id == extension.Language && entry.HasPreview)) RefreshMarkdownModes();
         if (extension.Language == WorkspaceLanguage.MsBuild) RefreshMsBuildInlayModes();
         if (extension.Language == WorkspaceLanguage.PowerShell) RefreshPowerShellCommands();
-        if (extension.Language == WorkspaceLanguage.Rust) RefreshRustCommands();
+        if (SnapshotLanguageNamed(extension.Language) is not null) RefreshSnapshotCommands();
         if (extension.Language == WorkspaceLanguage.CSharp) RefreshCSharpProjectCommands();
     }
 

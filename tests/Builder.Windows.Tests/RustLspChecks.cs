@@ -87,7 +87,7 @@ internal static class RustLspChecks
                 Require(initialHover?.Contains("-> u32", StringComparison.Ordinal) == true,
                     $"rust-analyzer must resolve hover after a supplementary character using UTF-16 columns (received: {initialHover ?? "<none>"}).");
                 var definition = await session.DefinitionAsync(first, text.LastIndexOf("trail_distance", StringComparison.Ordinal), timeout.Token);
-                Require(definition == (path, 0, 3), $"Standalone definition must map the synthetic path to the original document (received: {definition}).");
+                Require(definition == new SourceLocation(path, 0, 3), $"Standalone definition must map the synthetic path to the original document (received: {definition}).");
                 const string neighbor = "mod neighbor; fn main() { neighbor::neighbor_call(); }";
                 var neighborSnapshot = new Snapshot(path, neighbor);
                 var neighborOffset = neighbor.IndexOf("neighbor_call", StringComparison.Ordinal);
@@ -270,7 +270,7 @@ internal static class RustLspChecks
             Require(worker is { IsStopped: false } && session.ProcessId == worker.ProcessId,
                 "Cargo workspace warmup must start a real worker without a source snapshot.");
             var target = await session.DefinitionAsync(snapshot, offset, timeout.Token);
-            Require(target == (libPath, 0, 7), $"Cargo workspace definition must resolve to the other crate's declaration (received: {target}).");
+            Require(target == new SourceLocation(libPath, 0, 7), $"Cargo workspace definition must resolve to the other crate's declaration (received: {target}).");
             var hover = await session.HoverAsync(snapshot, offset, timeout.Token);
             Require(hover?.Contains("-> u32", StringComparison.Ordinal) == true, "Cargo workspace hover must resolve the cross-crate call.");
 
@@ -405,7 +405,7 @@ internal static class RustLspChecks
                 }
                 else
                 {
-                    Require(target == (libPath, 0, 7), $"Cross-crate definition must resolve to the real library file (received: {target}).");
+                    Require(target == new SourceLocation(libPath, 0, 7), $"Cross-crate definition must resolve to the real library file (received: {target}).");
                     var hover = await session.HoverAsync(draft, call, token);
                     Require(hover?.Contains("-> u32", StringComparison.Ordinal) == true, $"Expected cross-crate hover after the UTF-16 prefix (received: {hover}).");
                     var temporary = new Snapshot(libPath, "\npub fn distance() -> u32 { 42 }\n");
@@ -437,19 +437,19 @@ internal static class RustLspChecks
                         "Canceling the temporary definition must not close the concurrently published real overlay.");
                     hover = await session.HoverAsync(draft, call, token);
                     target = await session.DefinitionAsync(draft, call, token);
-                    Require(hover?.Contains("-> bool", StringComparison.Ordinal) == true && target == (libPath, 2, 7),
+                    Require(hover?.Contains("-> bool", StringComparison.Ordinal) == true && target == new SourceLocation(libPath, 2, 7),
                         $"Cross-crate hover and definition must see the unsaved library edit (received: {hover} / {target}).");
                     await session.CloseDocumentAsync(libPath, token);
                     var reload = Stopwatch.StartNew();
                     do
                     {
                         target = await session.DefinitionAsync(draft, call, token);
-                        if (target == (libPath, 0, 7)) break;
+                        if (target == new SourceLocation(libPath, 0, 7)) break;
                         await Task.Delay(25, token);
                     } while (reload.Elapsed < TimeSpan.FromSeconds(5));
-                    Require(target == (libPath, 0, 7), $"Closing the unsaved overlay must restore the on-disk definition (received: {target}).");
+                    Require(target == new SourceLocation(libPath, 0, 7), $"Closing the unsaved overlay must restore the on-disk definition (received: {target}).");
                     var module = new Snapshot(appPath, "fn main() { trail::details::offset(); }\n");
-                    Require(await session.DefinitionAsync(module, module.Text.IndexOf("offset", StringComparison.Ordinal), token) == (detailsPath, 0, 7),
+                    Require(await session.DefinitionAsync(module, module.Text.IndexOf("offset", StringComparison.Ordinal), token) == new SourceLocation(detailsPath, 0, 7),
                         "The worker must resolve an unopened module not listed in the inline graph.");
                 }
             }

@@ -72,14 +72,21 @@ public partial class FileDocumentView : UserControl
     }
 
     internal event Action? GoSetupRequested;
-    internal event Action? RustActionRequested;
-    private void RequestRustAction(object sender, RoutedEventArgs e) => RustActionRequested?.Invoke();
+    private Action? extensionAction;
+    private void RequestExtensionAction(object sender, RoutedEventArgs e) => extensionAction?.Invoke();
 
-    internal void SetRustAction(string? caption)
+    // The one extension that handles this file may offer an action here, such as setting up its tool.
+    internal void BindExtensionAction(string extensionId, Action action)
     {
-        RustFileAction.Content = caption;
-        AutomationProperties.SetName(RustFileAction, caption ?? "");
-        RustFileAction.Visibility = caption is null ? Visibility.Collapsed : Visibility.Visible;
+        AutomationProperties.SetAutomationId(ExtensionFileAction, extensionId + "FileAction");
+        extensionAction = action;
+    }
+
+    internal void SetExtensionAction(string? caption)
+    {
+        ExtensionFileAction.Content = caption;
+        AutomationProperties.SetName(ExtensionFileAction, caption ?? "");
+        ExtensionFileAction.Visibility = caption is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void RequestGoSetup(object sender, RoutedEventArgs e) => GoSetupRequested?.Invoke();

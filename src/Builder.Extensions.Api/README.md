@@ -14,7 +14,11 @@ JSON, Markdown and Docker Compose register this way; `BuiltInExtensions` in Buil
 
 An extension with a language server for a whole folder implements `ILanguageServerExtension`, from `Builder.Extensions.Lsp`: the names its settings and approvals are saved under, its trust warning, which project files it loads, which changes matter to it, and how to create an `ILanguageServer` and a code structure. The host installs the server, supplies the folder and permission, and starts its process. `ILanguageServer` itself is in this API and says nothing about LSP.
 
-C#/.NET registers this way. The app still installs Roslyn, draws the Extensions page row and its actions, words its C# menus and messages, and does C# smart indentation. The remaining extensions are still described by the app.
+An extension whose server analyzes unsaved snapshots, of a whole folder or of one file by itself, implements `ISnapshotLanguageExtension`, also from `Builder.Extensions.Lsp`. It names its server program, which it installs and verifies itself, and says how to serve a folder or a file. The host draws the Extensions row, setup dialog, retry button and Go to Definition, runs the sessions, and starts each server as a single contained process. It throws `ExtensionRejectedException` for a folder it can't serve, and the host then offers single files.
+
+Rust registers this way, and `BuiltInExtensions` is the only code in Builder.Windows that names it.
+
+C#/.NET registers as a folder language server. The app still installs Roslyn, draws the Extensions page row and its actions, words its C# menus and messages, and does C# smart indentation. The remaining extensions are still described by the app.
 
 `ISourceAnalysisExtension` is the first capability. Builder.Windows implements `IExtensionDocument` and hands the extension a read-only snapshot of the current buffer. The extension returns UTF-16 annotations; the host decides what to apply and how to display it. The host owns extension registration, consent, cancellation, settings, and UI. A document snapshot does not grant workspace or process access through Builder.
 
@@ -31,4 +35,4 @@ JSON implements `IAsyncSourceAnalysisExtension` for the same document snapshots 
 
 `Builder.Extensions.PowerShell` uses `IAsyncSourceAnalysisExtension` to deliver Microsoft PowerShell Editor Services semantic tokens and diagnostics, and handles the live LSP query for same-file definitions. Builder.Windows owns installation and verification of the Windows tools, launch authorization, process isolation, and applying navigation to the editor. Build the adapter independently with `dotnet build src/Builder.Extensions.PowerShell -c Release`, or run its live Windows regression with `Builder.Windows.Tests.dll --powershell`.
 
-Language services that work on a whole folder take `IExtensionWorkspace`, which reads files inside one approved folder, and `IExtensionGrant`, which carries the user's permission for that session. The host implements both. `Builder.Extensions.CSharp` is the first user of these contracts; the Rust, PowerShell and Go language services don't use them yet.
+Language services that work on a whole folder take `IExtensionWorkspace`, which reads files inside one approved folder, and `IExtensionGrant`, which carries the user's permission for that session. The host implements both. `Builder.Extensions.CSharp` is the first user of these contracts; the PowerShell and Go language services don't use them yet, and Rust reads its folder itself with `Builder.Extensions.Files`.

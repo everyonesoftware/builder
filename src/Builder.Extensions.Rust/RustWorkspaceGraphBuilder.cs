@@ -3,6 +3,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using Builder.Extensions.Api;
 using Builder.Extensions.Files;
 using Microsoft.Win32.SafeHandles;
 using Tomlyn;
@@ -14,7 +15,7 @@ namespace Builder.Extensions.Rust;
 [SupportedOSPlatform("windows")]
 internal static class RustWorkspaceGraphBuilder
 {
-    internal sealed class Rejected(string message) : IOException(message);
+    internal sealed class Rejected(string message) : ExtensionRejectedException(message);
 
     internal static RustWorkspaceGraph Build(string root, LocalFile.Identity approvedIdentity, CancellationToken cancellation)
     {

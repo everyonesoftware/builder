@@ -72,7 +72,8 @@ public partial class MainWindow
             : csharp.Supports(path) ? context => CSharpServerFor(path) is not null ? SmartIndentation.CSharp(context) : null
             : null;
         if (PowerShellLanguageServer.Supports(path)) view.PowerShellActionRequested += () => ActivatePowerShellForFile(tab);
-        if (IsRust(path)) view.RustActionRequested += () => ActivateRustForFile(tab);
+        if (SnapshotLanguageFor(path) is { } snapshot)
+            view.BindExtensionAction(snapshot.Id, () => ActivateSnapshotForFile(tab));
         view.RefreshFileStatus();
     }
 
@@ -97,11 +98,12 @@ public partial class MainWindow
                 if (updated.Text.Length > PowerShellLanguageServer.MaxSourceLength) ClosePowerShellFile(path);
                 RefreshPowerShellCommands();
             }
-            if (IsRust(path))
+            if (SnapshotLanguageFor(path) is { } snapshot)
             {
-                if (tab.IsSelected) StopRequest(ref rustDefinition);
-                if (updated.Text.Length > RustAnalysisLimit) CloseRustFile(path, closing: false);
-                RefreshRustCommands();
+                if (tab.IsSelected) StopRequest(ref snapshotDefinition);
+                if (updated.Text.Length > snapshot.Extension.MaxSourceLength)
+                    CloseSnapshotFile(path, closing: false);
+                RefreshSnapshotCommands();
             }
             _ = ReanalyzeAfterEditAsync(path, tab, view);
         }
@@ -112,7 +114,8 @@ public partial class MainWindow
     private async Task ReanalyzeAfterEditAsync(string path, TabItem tab, FileDocumentView view)
     {
         if (DocumentExtensionFor(path) is null && !csharp.Supports(path) && !MsBuildAnalysis.Supports(path) &&
-            !PowerShellLanguageServer.Supports(path) && !IsGo(path) && !IsRust(path) && WebScriptAnalysis.GrammarFor(path) is null) return;
+            !PowerShellLanguageServer.Supports(path) && !IsGo(path) && SnapshotLanguageFor(path) is null &&
+            WebScriptAnalysis.GrammarFor(path) is null) return;
         CancelEditAnalysis(tab);
         var request = new CancellationTokenSource();
         pendingEditAnalysis.Add(tab, request);
@@ -125,7 +128,7 @@ public partial class MainWindow
             AnalyzeMsBuild(path, tab, view);
             AnalyzeCSharp(path, tab, view);
             AnalyzePowerShell(path, tab, view);
-            AnalyzeRust(path, tab, view);
+            AnalyzeSnapshot(path, tab, view);
             AnalyzeStandaloneSyntax(path, tab, view);
             AnalyzeGo(path, tab, view);
         }
@@ -195,7 +198,7 @@ public partial class MainWindow
                     AnalyzeLoadedDocument(path, tab, view);
                     RefreshCSharpProjectCommands();
                     RefreshPowerShellCommands();
-                    RefreshRustCommands();
+                    RefreshSnapshotCommands();
                     RememberRecent(path, folder: false);
                 }
                 else

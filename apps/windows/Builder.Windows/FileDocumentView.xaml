@@ -18,8 +18,8 @@
                     Click="RequestGoSetup" AutomationProperties.Name="Set up Go for this file"/>
             <Button x:Name="PowerShellFileAction" DockPanel.Dock="Right" Visibility="Collapsed" Padding="7,2"
                     Click="RequestPowerShellAction" AutomationProperties.AutomationId="PowerShellFileAction"/>
-            <Button x:Name="RustFileAction" DockPanel.Dock="Right" Visibility="Collapsed" Padding="7,2"
-                    Click="RequestRustAction" AutomationProperties.AutomationId="RustFileAction"/>
+            <Button x:Name="ExtensionFileAction" DockPanel.Dock="Right" Visibility="Collapsed" Padding="7,2"
+                    Click="RequestExtensionAction"/>
             <TextBlock x:Name="FileStatus" VerticalAlignment="Center" Opacity="0.72"/>
         </DockPanel>
         <DockPanel DockPanel.Dock="Bottom" x:Name="EditErrorPanel" Visibility="Collapsed" Margin="14,4,10,2">

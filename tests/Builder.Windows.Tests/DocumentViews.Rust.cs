@@ -61,15 +61,15 @@ internal static partial class DocumentViews
         var tabs = (TabControl)window.FindName("DocumentTabs");
         if (live)
         {
-            if (window.RustServerFor(file) is not null || tabs.Items.Count != 0)
+            if (window.SnapshotServerFor(file) is not null || tabs.Items.Count != 0)
                 throw new InvalidOperationException("Installing rust-analyzer must not start a folder session or open a tab.");
             ToggleProvider(approval).Toggle();
-            WaitFor(window, () => window.RustServerFor(file)?.ProcessId is not null, timeoutMs: 45_000);
+            WaitFor(window, () => window.SnapshotServerFor(file)?.ProcessId is not null, timeoutMs: 45_000);
             if (tabs.Items.Count != 0)
                 throw new InvalidOperationException("Approving a Rust folder must start analysis without opening a source tab.");
-            var server = window.RustServerFor(file)!;
+            var server = window.SnapshotServerFor(file)!;
             ToggleProvider(approval).Toggle();
-            WaitFor(window, () => window.RustServerFor(file) is null && server.Completion.IsCompleted, timeoutMs: 15_000);
+            WaitFor(window, () => window.SnapshotServerFor(file) is null && server.Completion.IsCompleted, timeoutMs: 15_000);
             Console.WriteLine("PASS real Rust workspace worker starts without tabs and exits on revocation");
         }
         _ = window.OpenStartupPath(file);
@@ -150,7 +150,7 @@ internal static partial class DocumentViews
         WaitForWorkspaceExtensionScan(window);
         OpenWorkspaceExtensionFlyout(window);
         var gateVisits = 0;
-        window.AfterRustWorkspaceLaunch = () =>
+        window.AfterSnapshotWorkspaceLaunch = () =>
         {
             File.WriteAllText(Path.Combine(parent, "Cargo.toml"), "invalid manifest [");
             File.WriteAllText(Path.Combine(config, "config.toml"), "invalid config [");
@@ -159,7 +159,7 @@ internal static partial class DocumentViews
         try
         {
             ToggleProvider(WorkspaceExtensionSwitch(window, "Rust")).Toggle();
-            WaitFor(window, () => Volatile.Read(ref gateVisits) == 1 && window.RustServerFor(source)?.ProcessId is not null, timeoutMs: 45_000);
+            WaitFor(window, () => Volatile.Read(ref gateVisits) == 1 && window.SnapshotServerFor(source)?.ProcessId is not null, timeoutMs: 45_000);
             var tabs = (TabControl)window.FindName("DocumentTabs");
             _ = window.OpenStartupPath(source);
             WaitFor(window, () => VisibleText(tabs) == text);
@@ -179,7 +179,7 @@ internal static partial class DocumentViews
             WaitFor(window, () => targetViewport.RequestHover is not null, timeoutMs: 15_000);
 
             const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
-            var pendingDefinition = typeof(MainWindow).GetField("rustDefinition", privateInstance)!;
+            var pendingDefinition = typeof(MainWindow).GetField("snapshotDefinition", privateInstance)!;
             var analysisRequests = (System.Collections.IDictionary)typeof(MainWindow).GetField("pendingAnalysis", privateInstance)!.GetValue(window)!;
             const string prefix = "/* move the declaration */ ";
             targetViewport.PlaceCaret(0);
@@ -200,7 +200,7 @@ internal static partial class DocumentViews
                 if (tabs.SelectedItem != sourceTab || targetViewport.CaretOffset != before)
                     throw new InvalidOperationException("Rust F12 applied stale coordinates to an unpublished destination edit.");
 
-                typeof(MainWindow).GetMethod("AnalyzeRust", privateInstance)!.Invoke(window, [target, targetTab, targetView]);
+                typeof(MainWindow).GetMethod("AnalyzeSnapshot", privateInstance)!.Invoke(window, [target, targetTab, targetView]);
                 WaitFor(window, () => targetViewport.RequestHover is not null, timeoutMs: 15_000);
                 PressF12();
                 WaitFor(window, () => tabs.SelectedItem == targetTab, timeoutMs: 15_000);
@@ -270,7 +270,7 @@ internal static partial class DocumentViews
                 if (!key.Handled) throw new InvalidOperationException("The Rust F12 shortcut was not handled.");
             }
         }
-        finally { window.AfterRustWorkspaceLaunch = null; }
+        finally { window.AfterSnapshotWorkspaceLaunch = null; }
         Console.WriteLine("PASS late parent Cargo files do not affect live Windows cross-crate navigation");
     }
 
@@ -299,13 +299,13 @@ internal static partial class DocumentViews
         var view = (FileDocumentView)tab.Content;
         var viewport = view.Viewport;
         TextElement.SetForeground(viewport, Brushes.Black);
-        var enable = (Button)view.FindName("RustFileAction");
+        var enable = (Button)view.FindName("ExtensionFileAction");
         WaitFor(window, () => Equals(enable.Content, "Enable Rust for this file…"));
-        window.ConfirmStandaloneRust = () => false;
+        window.ConfirmStandaloneFile = () => false;
         enable.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, enable));
-        if (window.RustServerFor(path) is not null || !Equals(enable.Content, "Enable Rust for this file…"))
+        if (window.SnapshotServerFor(path) is not null || !Equals(enable.Content, "Enable Rust for this file…"))
             throw new InvalidOperationException("Folder approval alone must not run rust-analyzer for an in-folder loose source.");
-        window.ConfirmStandaloneRust = () => true;
+        window.ConfirmStandaloneFile = () => true;
         enable.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, enable));
         WaitFor(window, () => viewport.RequestHover is not null && (SystemParameters.HighContrast || PaintsColor(viewport)), timeoutMs: 30_000);
         var call = source.LastIndexOf("trail_distance", StringComparison.Ordinal);
@@ -328,7 +328,7 @@ internal static partial class DocumentViews
             if (File.ReadAllText(path) != source) throw new InvalidOperationException("Native Rust diagnostics saved an unsaved edit.");
         }
         finally { viewport.HandleEditingKey(Key.Z, ModifierKeys.Control); }
-        var server = window.RustServerFor(path)!;
+        var server = window.SnapshotServerFor(path)!;
         CloseTab(window, tab);
         WaitFor(window, () => server.Completion.IsCompleted, timeoutMs: 15_000);
         Console.WriteLine("PASS native standalone Rust highlighting, hover, F12, unsaved diagnostics and cleanup");

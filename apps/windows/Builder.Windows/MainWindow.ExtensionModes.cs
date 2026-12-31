@@ -27,7 +27,8 @@ public partial class MainWindow
         WorkspaceLanguage.WebScript => "web-script",
         WorkspaceLanguage.CSharp => BuiltInExtensions.CSharp.ModeKey,
         WorkspaceLanguage.PowerShell => "powershell-editor-services",
-        _ => language.ToString().ToLowerInvariant()
+        _ => BuiltInExtensions.SnapshotServers.FirstOrDefault(extension => extension.Id == language)
+            ?.ModeKey ?? language.ToLowerInvariant()
     };
 
     private ExtensionMode ModeFor(string language) => extensionModes.GetValueOrDefault(language, ExtensionMode.FolderApproval);
@@ -212,16 +213,20 @@ public partial class MainWindow
         var alwaysGo = ModeFor(WorkspaceLanguage.Go) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.Go] == ExtensionMode.AlwaysEnabled;
         var alwaysCSharp = ModeFor(WorkspaceLanguage.CSharp) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.CSharp] == ExtensionMode.AlwaysEnabled;
         var alwaysPowerShell = ModeFor(WorkspaceLanguage.PowerShell) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.PowerShell] == ExtensionMode.AlwaysEnabled;
-        var alwaysRust = ModeFor(WorkspaceLanguage.Rust) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.Rust] == ExtensionMode.AlwaysEnabled;
-        if (alwaysGo || alwaysCSharp || alwaysPowerShell || alwaysRust)
+        var alwaysSnapshot = snapshotLanguages.Where(language =>
+            ModeFor(language.Id) != ExtensionMode.AlwaysEnabled &&
+            next[language.Id] == ExtensionMode.AlwaysEnabled).ToArray();
+        if (alwaysGo || alwaysCSharp || alwaysPowerShell || alwaysSnapshot.Length > 0)
         {
             SyncExtensionModeControls();
-            var names = string.Join(", ", new[] { alwaysGo ? "Go" : null, alwaysCSharp ? "C#/.NET" : null, alwaysPowerShell ? "PowerShell" : null, alwaysRust ? "Rust" : null }.OfType<string>());
+            var names = string.Join(", ", new[] { alwaysGo ? "Go" : null, alwaysCSharp ? "C#/.NET" : null, alwaysPowerShell ? "PowerShell" : null }
+                .OfType<string>().Concat(alwaysSnapshot.Select(language => language.Name)));
             var consequences = (alwaysGo ? "Go runs your Go toolchain. Standalone Go files still require separate approval.\n\n" : "") +
                 (alwaysCSharp ? $"{csharp.TrustHint}\n\n" : "") +
                 (alwaysPowerShell ? $"{WorkspacePowerShellTrustHint} Standalone files still require separate approval.\n\n" : "") +
-                (alwaysRust ? $"{WorkspaceRustTrustHint} Standalone Rust files still require separate approval.\n\n" : "");
-            var confirm = alwaysGo ? ConfirmAlwaysEnabledGo : alwaysCSharp ? ConfirmAlwaysEnabledCSharp : alwaysPowerShell ? ConfirmAlwaysEnabledPowerShell : ConfirmAlwaysEnabledRust;
+                string.Concat(alwaysSnapshot.Select(language => $"{language.Extension.TrustHint} " +
+                    $"Standalone {language.Name} files still require separate approval.\n\n"));
+            var confirm = alwaysGo ? ConfirmAlwaysEnabledGo : alwaysCSharp ? ConfirmAlwaysEnabledCSharp : alwaysPowerShell ? ConfirmAlwaysEnabledPowerShell : ConfirmAlwaysEnabledSnapshotServer;
             if (!(confirm?.Invoke() ?? MessageBox.Show(this,
                 $"Always enable {names} for opened folders?\n\n{consequences}Builder will use installed tools in matching folders without asking for folder approval. Choose Always enabled only if you trust the folders you open.",
                 $"Always enable {names}", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)) return false;
@@ -310,10 +315,10 @@ public partial class MainWindow
                     StopPowerShellServers(resetConsent: true);
                     RestorePowerShellFolder();
                 }
-                if (entry.Language == WorkspaceLanguage.Rust)
+                if (SnapshotLanguageNamed(entry.Language) is { } snapshot)
                 {
-                    StopRustSessions();
-                    RestoreRustFolder();
+                    StopSnapshotSessions(snapshot);
+                    RestoreSnapshotFolder(snapshot);
                 }
                 RefreshWorkspaceExtensionDocuments(entry);
             }
