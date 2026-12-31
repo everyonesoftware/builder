@@ -18,7 +18,7 @@ namespace Builder.Extensions.CSharp;
 internal sealed class CSharpCodeStructure : ICodeStructureProvider
 {
     private const int MaxEntries = 40000, MaxProjects = 96, MaxSourcesPerProject = 2000, MaxSources = 8000, MaxFileLength = 512 * 1024;
-    private const int MaxItems = 60000;
+    private const int MaxItems = 60000, MaxLinks = 36000;
     private const long MaxCacheLength = 64 * 1024 * 1024;
     private static readonly CSharpParseOptions Parsing = new(LanguageVersion.Preview, DocumentationMode.None);
     // What a file declares depends on the code reading it, so a rebuilt extension starts over.
@@ -172,6 +172,133 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
         SaveCache();
         ParseAhead(disposed.Token);
         if (Declarations == 0) WarmUp(disposed.Token);
+    }
+
+    // What each type stores, and which other types of the project it mentions.
+    private static void LinkTypes(Project project, CSharpCompilation compilation,
+        List<SyntaxTree> trees, Dictionary<INamedTypeSymbol, string> types, ref bool partial,
+        CancellationToken token)
+    {
+        // Binding method bodies is slow, so a name that only one type here has means that type.
+        var named = types.Keys.ToLookup(type => (type.Name, type.Arity));
+        var links = new HashSet<CodeLink>();
+        foreach (var tree in trees)
+        {
+            var semantics = compilation.GetSemanticModel(tree);
+            var root = tree.GetRoot(token);
+            foreach (var node in root.DescendantNodes())
+            {
+                token.ThrowIfCancellationRequested();
+                switch (node)
+                {
+                    case FieldDeclarationSyntax field when !field.Modifiers.Any(
+                        modifier => modifier.IsKind(SyntaxKind.StaticKeyword) ||
+                            modifier.IsKind(SyntaxKind.ConstKeyword)):
+                        Stores(field, field.Declaration.Type);
+                        break;
+                    case PropertyDeclarationSyntax property when IsStored(property):
+                        Stores(property, property.Type);
+                        break;
+                    case RecordDeclarationSyntax { ParameterList: { } parameters }:
+                        foreach (var parameter in parameters.Parameters)
+                            if (parameter.Type is { } type) Stores(node, type);
+                        break;
+                    case SimpleNameSyntax name when Mentioned(name) is { } to:
+                        if (Owner(name) is { } from && from != to)
+                            Link(from, to, CodeLinkKind.Uses);
+                        break;
+                }
+            }
+
+            string? Owner(SyntaxNode node) =>
+                node.FirstAncestorOrSelf<MemberDeclarationSyntax>(member =>
+                    member is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
+                    is { } declaration &&
+                semantics.GetDeclaredSymbol(declaration, token) is INamedTypeSymbol type &&
+                types.TryGetValue(type, out var id) ? id : null;
+
+            // The type of this project that a name written in the code stands for, if any.
+            string? Mentioned(SimpleNameSyntax name)
+            {
+                var text = name.Identifier.ValueText;
+                if (name.Parent is AttributeSyntax) text += "Attribute";
+                var candidates = named[(text, name.Arity)];
+                if (!candidates.Any()) return null;
+                // Only where a type can be written, including before a static member.
+                if (!SyntaxFacts.IsInNamespaceOrTypeContext(name) &&
+                    name.Parent is not AttributeSyntax &&
+                    !(name.Parent is MemberAccessExpressionSyntax access &&
+                        access.Expression == name))
+                    return null;
+                if (name.Parent is QualifiedNameSyntax or AliasQualifiedNameSyntax ||
+                    candidates.Skip(1).Any())
+                    return Target(name);
+                return types[candidates.First()];
+            }
+
+            string? Target(ExpressionSyntax name)
+            {
+                var info = semantics.GetSymbolInfo(name, token);
+                var symbol = info.Symbol ?? info.CandidateSymbols.FirstOrDefault();
+                var type = symbol switch
+                {
+                    INamedTypeSymbol found => found,
+                    IAliasSymbol alias => alias.Target as INamedTypeSymbol,
+                    // An attribute's name binds to its constructor.
+                    IMethodSymbol { MethodKind: MethodKind.Constructor } made =>
+                        made.ContainingType,
+                    _ => null,
+                };
+                return type is not null && types.TryGetValue(type.OriginalDefinition, out var id)
+                    ? id : null;
+            }
+
+            void Stores(SyntaxNode member, TypeSyntax type)
+            {
+                if (Owner(member) is not { } from) return;
+                switch (type)
+                {
+                    case ArrayTypeSyntax array: Stores(member, array.ElementType); return;
+                    case NullableTypeSyntax nullable: Stores(member, nullable.ElementType); return;
+                    case TupleTypeSyntax tuple:
+                        foreach (var element in tuple.Elements) Stores(member, element.Type);
+                        return;
+                }
+                var simple = type switch
+                {
+                    QualifiedNameSyntax qualified => qualified.Right,
+                    AliasQualifiedNameSyntax qualified => qualified.Name,
+                    _ => type as SimpleNameSyntax,
+                };
+                if (simple is not null && Mentioned(simple) is { } to)
+                {
+                    Link(from, to, CodeLinkKind.HasField);
+                    return;
+                }
+                // A collection from outside the project holds its arguments. A delegate doesn't.
+                if (simple is GenericNameSyntax generic && generic.Identifier.ValueText is not
+                    ("Func" or "Action" or "Predicate" or "Comparison" or "Converter"
+                        or "EventHandler"))
+                    foreach (var argument in generic.TypeArgumentList.Arguments)
+                        Stores(member, argument);
+            }
+        }
+        if (links.Count > MaxLinks) partial = true;
+        project.Links.AddRange(links.OrderBy(link => link.FromId, StringComparer.Ordinal)
+            .ThenBy(link => link.ToId, StringComparer.Ordinal).ThenBy(link => link.Kind)
+            .Take(MaxLinks));
+
+        void Link(string from, string to, CodeLinkKind kind) => links.Add(new(from, to, kind));
+
+        // An automatic property keeps a value of its own.
+        static bool IsStored(PropertyDeclarationSyntax property) =>
+            property.Parent is not InterfaceDeclarationSyntax &&
+            !property.Modifiers.Any(modifier => modifier.IsKind(SyntaxKind.StaticKeyword) ||
+                modifier.IsKind(SyntaxKind.AbstractKeyword) ||
+                modifier.IsKind(SyntaxKind.ExternKeyword) ||
+                modifier.IsKind(SyntaxKind.PartialKeyword)) &&
+            property.AccessorList is { } accessors && accessors.Accessors.All(accessor =>
+                accessor is { Body: null, ExpressionBody: null });
     }
 
     // The first binding in a process is slow. A start from the cache hasn't done one yet.
@@ -599,6 +726,7 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
                 if (types.TryGetValue(contract.OriginalDefinition, out var contractId))
                     project.Links.Add(new(id, contractId, type.TypeKind == TypeKind.Interface ? CodeLinkKind.Inherits : CodeLinkKind.Implements));
         }
+        LinkTypes(project, compilation, trees, types, ref partial, token);
 
         string Namespace(INamedTypeSymbol type)
         {

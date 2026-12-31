@@ -42,7 +42,10 @@ public enum CodeItemShape { Type, Function, Member }
 /// <summary>A declaration inside a group or inside another item.</summary>
 public sealed record CodeItem(string Id, string ParentId, string Name, CodeItemShape Shape, string Kind, string Detail, CodeLocation Source);
 
-public enum CodeLinkKind { References, Inherits, Implements }
+/// <summary>
+/// HasField means the first type stores one or many of the second. Uses is any other mention of it.
+/// </summary>
+public enum CodeLinkKind { References, Inherits, Implements, HasField, Uses }
 
 public sealed record CodeLink(string FromId, string ToId, CodeLinkKind Kind);
 

@@ -574,15 +574,18 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
                 // Keep actual storage loops at the declaring type only, not folded file/project edges.
                 if (from == to && (edge.Verb != MapEdge.HasField || edge.From != from || edge.To != to)) continue;
                 // Fields still contribute their ordinary type references to the file view.
-                // The diamond only describes a relationship between actual type cards.
-                if (edge.Verb == MapEdge.HasField && !BetweenTypes(from, to)) continue;
+                // The diamond only describes a relationship between the two types on the cards,
+                // not one folded up from a type nested inside them.
+                if (edge.Verb == MapEdge.HasField &&
+                    (!BetweenTypes(from, to) || edge.From != from || edge.To != to)) continue;
                 var projected = new MapEdge(from, to, edge.Verb);
                 scene[projected] = scene.GetValueOrDefault(projected) + edge.Count;
             }
         }
         var specific = scene.Keys.Where(e => TypeEnd(e.Verb) != EdgeEnd.Arrow && BetweenTypes(e.From, e.To))
             .Select(e => (e.From, e.To)).ToHashSet();
-        return scene.Where(pair => pair.Key.Verb != "Uses type" || !specific.Contains((pair.Key.From, pair.Key.To)))
+        return scene.Where(pair => pair.Key.Verb != MapEdge.UsesType ||
+                !specific.Contains((pair.Key.From, pair.Key.To)))
             .Select(pair => pair.Key with { Count = pair.Value }).OrderBy(e => e.From, StringComparer.Ordinal).ThenBy(e => e.To, StringComparer.Ordinal)
             .ThenBy(e => e.Verb, StringComparer.Ordinal).ToArray();
 

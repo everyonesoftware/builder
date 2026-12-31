@@ -15,6 +15,7 @@ internal sealed record MapNode(string Id, string? Parent, string Name, MapKind K
 internal sealed record MapEdge(string From, string To, string Verb, int Count = 1)
 {
     internal const string HasField = "Has field";
+    internal const string UsesType = "Uses type";
 }
 
 // The drawable form of what a code structure provider returned.
@@ -40,7 +41,12 @@ internal sealed record WhiteboardGraph(IReadOnlyDictionary<string, MapNode> Node
                 _ => MapKind.Member,
             }, item.Detail, item.Source) { Label = item.Kind });
         var edges = top.Links.Concat(detail?.Links ?? []).Where(link => nodes.ContainsKey(link.FromId) && nodes.ContainsKey(link.ToId))
-            .Select(link => new MapEdge(link.FromId, link.ToId, link.Kind.ToString()))
+            .Select(link => new MapEdge(link.FromId, link.ToId, link.Kind switch
+            {
+                CodeLinkKind.HasField => MapEdge.HasField,
+                CodeLinkKind.Uses => MapEdge.UsesType,
+                _ => link.Kind.ToString(),
+            }))
             .OrderBy(e => e.From, StringComparer.Ordinal).ThenBy(e => e.To, StringComparer.Ordinal).ThenBy(e => e.Verb, StringComparer.Ordinal)
             .ToArray();
         return new(nodes, edges, top.Notice);

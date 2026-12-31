@@ -10,6 +10,7 @@ internal static class CodeStructureChecks
     internal static void Run(string root)
     {
         CheckUpdates(Directory.CreateDirectory(Path.Combine(root, "structure")).FullName);
+        CheckLinks(Directory.CreateDirectory(Path.Combine(root, "linked")).FullName);
         CheckCache(Directory.CreateDirectory(Path.Combine(root, "cached")).FullName,
             Path.Combine(root, "cache", "model.json"));
         CheckWatcher(Directory.CreateDirectory(Path.Combine(root, "watched")).FullName);
@@ -100,6 +101,53 @@ internal static class CodeStructureChecks
         Notify("A/A.csproj");
         var top = structure.ListGroupsAsync(default).GetAwaiter().GetResult();
         Require(top.Links.Count == 1, "a changed project file");
+    }
+
+    private static void CheckLinks(string folder)
+    {
+        File.WriteAllText(Path.Combine(folder, "App.csproj"), "<Project />");
+        File.WriteAllText(Path.Combine(folder, "Types.cs"), """
+            using System;
+            using System.Collections.Generic;
+            class Item { public static void Touch() { } }
+            class Key { }
+            class Direct { }
+            class Element { }
+            class Positional { }
+            class Argument { }
+            class Box<T> { }
+            class Boxed { }
+            record Row(Positional[] Cells);
+            class Holder
+            {
+                private Direct? field;
+                public IReadOnlyList<Item> Items { get; } = [];
+                private Dictionary<Key, (Element, int)> map = [];
+                private Box<Boxed> box = new();
+                private Func<Argument, bool>? filter;
+                public Direct? Computed => field;
+                private static Key? shared;
+                void Run() { Item.Touch(); }
+            }
+            """);
+        var space = new LocalExtensionWorkspace(folder,
+            MsBuildLocalFile.DirectoryIdentity(folder)!.Value);
+        using var structure = new CSharpCodeStructure();
+        structure.Start(space, new ExtensionGrant(() => true, new object()));
+        var detail = structure.DescribeGroupAsync(
+            "project:" + Path.Combine(folder, "App.csproj"), default).GetAwaiter().GetResult()!;
+        var names = detail.Items.ToDictionary(item => item.Id, item => item.Name);
+
+        string Linked(string from, CodeLinkKind kind) => string.Join(" ", detail.Links
+            .Where(link => link.Kind == kind && names[link.FromId] == from)
+            .Select(link => names[link.ToId]).Order(StringComparer.Ordinal));
+        void Expect(string from, CodeLinkKind kind, string types) => Require(
+            Linked(from, kind) == types,
+            $"{from} {kind}: expected '{types}', got '{Linked(from, kind)}'");
+
+        Expect("Holder", CodeLinkKind.HasField, "Box<T> Direct Element Item Key");
+        Expect("Holder", CodeLinkKind.Uses, "Argument Box<T> Boxed Direct Element Item Key");
+        Expect("Row", CodeLinkKind.HasField, "Positional");
     }
 
     // A later session starts from the cache, but shows only what the folder holds now.
