@@ -6,6 +6,7 @@ using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Builder.Extensions.Api;
+using Builder.Extensions.Files;
 using Builder.Extensions.PowerShell;
 using Builder.Windows;
 using Builder.Windows.Extensions;
@@ -70,12 +71,12 @@ internal static class PowerShellLspChecks
             security.SetOwner(administrators);
             security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
             var access = security.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
-            Require(PowerShellToolchain.NormalizePayloadOwner(security, user) &&
+            Require(LocalInstall.NormalizeOwner(security, user) &&
                 user.Equals(security.GetOwner(typeof(SecurityIdentifier))),
                 $"PowerShell setup did not replace the Administrators owner on the {security.GetType().Name} descriptor.");
             Require(security.GetSecurityDescriptorSddlForm(AccessControlSections.Access) == access,
                 "Normalizing the PowerShell payload owner must leave the DACL unchanged.");
-            Require(!PowerShellToolchain.NormalizePayloadOwner(security, user), "The corrected owner should not require another write.");
+            Require(!LocalInstall.NormalizeOwner(security, user), "The corrected owner should not require another write.");
         }
         Console.WriteLine("PASS PowerShell setup normalizes Administrators-owned file and directory descriptors without changing their DACLs");
     }
@@ -184,7 +185,7 @@ internal static class PowerShellLspChecks
         var tools = PowerShellToolchain.Discover(settings)!;
         var root = Path.GetDirectoryName(path)!;
         var beforeLaunch = false;
-        var server = PowerShellWorker.Create(tools, settings, root, MsBuildLocalFile.DirectoryIdentity(root)!.Value,
+        var server = PowerShellWorker.Create(tools, settings, root, LocalFile.DirectoryIdentity(root)!.Value,
             true, new object(), () =>
             {
                 // This runs after the production verifier and before creating the real process.

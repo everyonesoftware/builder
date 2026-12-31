@@ -12,6 +12,7 @@
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Api/Builder.Extensions.Api.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.CSharp/Builder.Extensions.CSharp.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Compose/Builder.Extensions.Compose.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Files/Builder.Extensions.Files.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Json/Builder.Extensions.Json.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Lsp/Builder.Extensions.Lsp.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Markdown/Builder.Extensions.Markdown.csproj" /></ItemGroup>
@@ -34,11 +35,6 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="[5.0.0]" />
-  </ItemGroup>
-  <ItemGroup>
-    <PackageReference Include="Tomlyn" Version="[0.19.0]" />
-    <None Update="Extensions/Rust/Tomlyn.LICENSE.txt" TargetPath="ThirdPartyLicenses/Tomlyn.txt"
-          CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <!-- WindowChrome owns the DWM frame; keep Fluent control styling without its competing backdrop. -->

@@ -9,6 +9,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Builder.Core;
+using Builder.Extensions.Files;
 using Builder.Extensions.Lsp;
 using Builder.Extensions.Rust;
 using Builder.Windows.Extensions;
@@ -27,7 +28,7 @@ public partial class MainWindow
     private string rustSettings = "";
     private bool rustSetupOpen;
 
-    private sealed record RustScope(string Root, MsBuildLocalFile.Identity Identity, ExtensionMode Mode, string? File = null);
+    private sealed record RustScope(string Root, LocalFile.Identity Identity, ExtensionMode Mode, string? File = null);
     private sealed record RustProblem(string Message, bool Setup = false, bool OfferStandalone = false);
     private sealed class RustSession(RustScope scope, string scratch, string? evidence)
     {
@@ -69,7 +70,7 @@ public partial class MainWindow
         appliedWorkspaceExtensionIdentity is { } id ? new(root, id, ModeFor(WorkspaceLanguage.Rust)) : null;
 
     private bool DurableRustAllowed(RustScope scope) => scope.Mode != ExtensionMode.Disabled &&
-        DurableExtensionMode(WorkspaceLanguage.Rust) == scope.Mode && MsBuildLocalFile.DirectoryIdentity(scope.Root) == scope.Identity &&
+        DurableExtensionMode(WorkspaceLanguage.Rust) == scope.Mode && LocalFile.DirectoryIdentity(scope.Root) == scope.Identity &&
         (scope.File is not null || scope.Mode == ExtensionMode.AlwaysEnabled ||
          HasApprovalFile(scope.Root, WorkspaceExtensionApprovalPath(scope.Identity, WorkspaceLanguage.Rust)));
 
@@ -134,7 +135,7 @@ public partial class MainWindow
             var start = await Task.Run(() =>
             {
                 token.ThrowIfCancellationRequested();
-                rootPins = MsBuildLocalFile.PinDirectoryPath(scope.Root, scope.Identity);
+                rootPins = LocalFile.PinDirectoryPath(scope.Root, scope.Identity);
                 if (workspace)
                 {
                     var graph = RustWorkspaceGraphBuilder.Build(scope.Root, scope.Identity, token);
@@ -148,9 +149,9 @@ public partial class MainWindow
                     throw new IOException("Open a project folder that does not contain Builder’s settings.");
                 var parent = Path.GetDirectoryName(scratch)!;
                 Directory.CreateDirectory(parent);
-                if (MsBuildLocalFile.DirectoryIdentity(parent) is not { } parentIdentity)
+                if (LocalFile.DirectoryIdentity(parent) is not { } parentIdentity)
                     throw new IOException("The Rust session directory could not be verified.");
-                using var parentPins = MsBuildLocalFile.PinDirectoryPath(parent, parentIdentity);
+                using var parentPins = LocalFile.PinDirectoryPath(parent, parentIdentity);
                 using var account = WindowsIdentity.GetCurrent();
                 var user = account.User ?? throw new IOException("The Windows user is unavailable.");
                 var acl = new DirectorySecurity();
@@ -159,9 +160,9 @@ public partial class MainWindow
                 acl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
                     InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
                 new DirectoryInfo(scratch).Create(acl);
-                if (MsBuildLocalFile.DirectoryIdentity(scratch) is not { } id)
+                if (LocalFile.DirectoryIdentity(scratch) is not { } id)
                     throw new IOException("The Rust session directory could not be verified.");
-                scratchPins = MsBuildLocalFile.PinDirectoryPath(scratch, id);
+                scratchPins = LocalFile.PinDirectoryPath(scratch, id);
                 if (standalonePath is not null)
                 {
                     using var synthetic = new FileStream(standalonePath, FileMode.CreateNew);
@@ -279,7 +280,7 @@ public partial class MainWindow
         {
             ResetRustWorkspace();
             if (RustWorkspaceScope() is { } scope && workspaceExtensionStates.TryGetValue(scope.Root, out var states))
-                states[WorkspaceLanguage.Rust] = MsBuildLocalFile.DirectoryIdentity(scope.Root) == scope.Identity &&
+                states[WorkspaceLanguage.Rust] = LocalFile.DirectoryIdentity(scope.Root) == scope.Identity &&
                     HasWorkspaceExtensionApproval(scope.Root, WorkspaceLanguage.Rust);
             RefreshRustDocuments();
             RenderWorkspaceExtensions();
@@ -384,7 +385,7 @@ public partial class MainWindow
     {
         if (session.Scope.File is not null) return editorPath;
         if (session.OverlayPaths.TryGetValue(editorPath, out var existing)) return existing;
-        var path = await Task.Run(() => RustSourcePath.ResolveOverlay(editorPath, document, cancellation), cancellation);
+        var path = await Task.Run(() => VerifiedSourcePath.ResolveOverlay(editorPath, document, cancellation), cancellation);
         if (!current() || path is null || !IsInExtensionFolder(session.Scope.Root, path)) return null;
         if (session.OverlayPaths.TryGetValue(editorPath, out existing)) return existing == path ? existing : null;
         // Two explicitly opened tabs can have separate edits to the same Windows file.
@@ -464,7 +465,7 @@ public partial class MainWindow
             RetryRustWorkspace();
             return;
         }
-        if (Path.GetDirectoryName(path) is not { } parent || MsBuildLocalFile.DirectoryIdentity(parent) is not { } identity) return;
+        if (Path.GetDirectoryName(path) is not { } parent || LocalFile.DirectoryIdentity(parent) is not { } identity) return;
         var scope = new RustScope(parent, identity, ModeFor(WorkspaceLanguage.Rust), path);
         if (!DurableRustAllowed(scope)) return;
         if (standaloneRust.GetValueOrDefault(path) is not { } previous)
@@ -629,7 +630,7 @@ public partial class MainWindow
             var scope = session.Scope;
             if (scope.File is not null || !RustEvidenceIsCurrent(scope, targetPath)) return;
             // Read the jump target through the same bounded, non-redirected source reader as other definition commands.
-            var (canonicalTarget, verified) = await Task.Run(() => RustSourcePath.Read(targetPath, token), token);
+            var (canonicalTarget, verified) = await Task.Run(() => VerifiedSourcePath.Read(targetPath, token), token);
             if (!Current() || !RustEvidenceIsCurrent(scope, targetPath)) return;
             var targetTab = FindTargetTab();
             var before = (targetTab?.Content as FileDocumentView)?.Document;
@@ -643,7 +644,7 @@ public partial class MainWindow
                 allowTemporaryOverlay: targetTab is null, token) is not { } location || !DestinationCurrent()) return;
             // The file may have changed during the re-query. For a closed file, the bytes
             // handed to the tab loader must also still match the temporary overlay.
-            var (latestPath, latest) = await Task.Run(() => RustSourcePath.Read(targetPath, token), token);
+            var (latestPath, latest) = await Task.Run(() => VerifiedSourcePath.Read(targetPath, token), token);
             if (!DestinationCurrent() || latestPath != canonicalTarget || !latest.HasSameFileIdentity(verified) ||
                 before is null && latest.Text != targetDocument.Text) return;
             (line, column) = location;

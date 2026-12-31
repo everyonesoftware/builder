@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using Builder.Extensions.Files;
 using Builder.Extensions.PowerShell;
 using Builder.Windows.Extensions;
 using FilePath = System.IO.Path;
@@ -43,7 +44,7 @@ public partial class MainWindow
     private string workspaceExtensionApprovalDirectory = "";
     private string? appliedWorkspaceExtensionRoot;
     private ExplorerFolder? appliedWorkspaceExtensionFolder;
-    private MsBuildLocalFile.Identity? appliedWorkspaceExtensionIdentity;
+    private LocalFile.Identity? appliedWorkspaceExtensionIdentity;
     private volatile GoApproval? workspaceGoApproval;
     private bool workspaceHasGo;
     private readonly DispatcherTimer workspaceExtensionRefresh = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
@@ -103,7 +104,7 @@ public partial class MainWindow
             (!FilePath.EndsInDirectorySeparator(root) && path[root.Length] != FilePath.DirectorySeparatorChar)) return false;
         if (path.StartsWith(root, StringComparison.Ordinal)) return true;
         return path.StartsWith(root, StringComparison.OrdinalIgnoreCase) &&
-            MsBuildLocalFile.DirectoryIdentity(root) is { } identity && MsBuildLocalFile.DirectoryIdentity(path[..root.Length]) == identity;
+            LocalFile.DirectoryIdentity(root) is { } identity && LocalFile.DirectoryIdentity(path[..root.Length]) == identity;
     }
 
     private string? ExtensionFolderFor(string path) => appliedWorkspaceExtensionRoot is { } active &&
@@ -156,7 +157,7 @@ public partial class MainWindow
         var root = openedPath is null ? null : KnownWorkspaceExtensionRoot(openedPath);
         appliedWorkspaceExtensionRoot = root;
         appliedWorkspaceExtensionFolder = root is null ? null : workspaceFolder;
-        appliedWorkspaceExtensionIdentity = openedPath is null ? null : MsBuildLocalFile.DirectoryIdentity(openedPath);
+        appliedWorkspaceExtensionIdentity = openedPath is null ? null : LocalFile.DirectoryIdentity(openedPath);
         if (root is not null)
         {
             workspaceExtensionStates.TryAdd(root, []);
@@ -193,7 +194,7 @@ public partial class MainWindow
         }
     }
 
-    private string WorkspaceExtensionApprovalPath(MsBuildLocalFile.Identity id, string language) =>
+    private string WorkspaceExtensionApprovalPath(LocalFile.Identity id, string language) =>
         FilePath.Combine(workspaceExtensionApprovalDirectory,
             $"{id.Volume:x16}-{id.High:x16}-{id.Low:x16}.{ApprovalKind(language)}");
 
@@ -230,7 +231,7 @@ public partial class MainWindow
         catch (Exception error) when (IsFileError(error)) { return false; }
     }
 
-    private void SaveWorkspaceExtensionApproval(string root, MsBuildLocalFile.Identity id, string language, bool enabled)
+    private void SaveWorkspaceExtensionApproval(string root, LocalFile.Identity id, string language, bool enabled)
     {
         var path = WorkspaceExtensionApprovalPath(id, language);
         if (!enabled)
@@ -257,8 +258,8 @@ public partial class MainWindow
     {
         if (workspaceExtensionStates.ContainsKey(path)) return path;
         var candidates = workspaceExtensionStates.Keys.Where(root => root.Equals(path, StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (candidates.Length == 0 || MsBuildLocalFile.DirectoryIdentity(path) is not { } actual) return path;
-        return candidates.FirstOrDefault(root => MsBuildLocalFile.DirectoryIdentity(root) == actual) ?? path;
+        if (candidates.Length == 0 || LocalFile.DirectoryIdentity(path) is not { } actual) return path;
+        return candidates.FirstOrDefault(root => LocalFile.DirectoryIdentity(root) == actual) ?? path;
     }
 
     private void QueueWorkspaceExtensionRefresh(ExplorerFolder folder)
@@ -299,7 +300,7 @@ public partial class MainWindow
                         ModeFor(language) == ExtensionMode.AlwaysEnabled;
                     var warmupRust = initial && language == WorkspaceLanguage.Rust && ModeFor(language) == ExtensionMode.AlwaysEnabled;
                     if (!preview && !warmupGo && !warmupPowerShell && !warmupRust) return;
-                    if (identity is { } id && MsBuildLocalFile.DirectoryIdentity(root) != id || !IsCurrentScan()) return;
+                    if (identity is { } id && LocalFile.DirectoryIdentity(root) != id || !IsCurrentScan()) return;
                     if (preview)
                     {
                         workspaceExtensionPreviews.Add(language, suffix);
@@ -319,7 +320,7 @@ public partial class MainWindow
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
         if (!IsCurrentScan()) return;
-        if (identity is { } id && MsBuildLocalFile.DirectoryIdentity(root) != id)
+        if (identity is { } id && LocalFile.DirectoryIdentity(root) != id)
             (matches, status, goFile) = ([], ExtensionScanStatus.Incomplete, null);
         var changed = scanningWorkspaceExtensions || workspaceExtensionPreviews.Count != 0 ||
             matches.Count != workspaceExtensionMatches.Count || matches.Any(pair =>
@@ -369,7 +370,7 @@ public partial class MainWindow
         _ = VerifyWorkspaceGoPresenceAsync(root, folder, identity, revision, request.Token);
     }
 
-    private async Task VerifyWorkspaceGoPresenceAsync(string root, ExplorerFolder folder, MsBuildLocalFile.Identity identity,
+    private async Task VerifyWorkspaceGoPresenceAsync(string root, ExplorerFolder folder, LocalFile.Identity identity,
         long revision, CancellationToken token)
     {
         // The cap limits the flyout inventory, not the evidence needed to retire
@@ -378,7 +379,7 @@ public partial class MainWindow
         try
         {
             var presence = await Task.Run(() => ScanWorkspaceExtensionNames(root, token, maxEntries: null, foundMatch: null), token);
-            if (token.IsCancellationRequested || workspaceFolder != folder || MsBuildLocalFile.DirectoryIdentity(root) != identity ||
+            if (token.IsCancellationRequested || workspaceFolder != folder || LocalFile.DirectoryIdentity(root) != identity ||
                 revision != folder.InventoryRevision) return;
             workspaceHasGo = presence.GoFile is not null;
             workspaceGoAbsenceVerified = !workspaceHasGo && presence.Status == ExtensionScanStatus.Complete;
@@ -612,7 +613,7 @@ public partial class MainWindow
         var states = workspaceExtensionStates[root];
         var changes = extensions.Where(entry => states.GetValueOrDefault(entry.Language) != enabled).ToArray();
         // The switch grants approval for this folder only. Go requires a verified directory identity.
-        if (enabled && (identity is { } idToVerify ? MsBuildLocalFile.DirectoryIdentity(root) != idToVerify :
+        if (enabled && (identity is { } idToVerify ? LocalFile.DirectoryIdentity(root) != idToVerify :
                 changes.Any(entry => entry.Language is WorkspaceLanguage.Go or WorkspaceLanguage.CSharp or WorkspaceLanguage.PowerShell or WorkspaceLanguage.Rust)))
         {
             workspaceExtensionWriteError = "Builder couldn’t verify this folder. Reopen it before enabling extensions.";
@@ -644,7 +645,7 @@ public partial class MainWindow
                         {
                             using var transaction = LockExtensionModeStore();
                             if (enabled && (DurableExtensionMode(extension.Language) != ExtensionMode.FolderApproval ||
-                                extension.Language == WorkspaceLanguage.Rust && MsBuildLocalFile.DirectoryIdentity(root) != id))
+                                extension.Language == WorkspaceLanguage.Rust && LocalFile.DirectoryIdentity(root) != id))
                                 throw new IOException($"{extension.Name} mode or folder changed before approval.");
                             SaveWorkspaceExtensionApproval(root, id, extension.Language, enabled);
                         }

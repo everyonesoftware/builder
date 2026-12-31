@@ -1,5 +1,6 @@
 using System.IO;
 using Builder.Extensions.Api;
+using Builder.Extensions.Files;
 using Builder.Extensions.Lsp;
 
 namespace Builder.Windows.Extensions;
@@ -9,7 +10,7 @@ namespace Builder.Windows.Extensions;
 internal static class LanguageServerHost
 {
     internal static ILanguageServer Create(ILanguageServerExtension extension, string executable, string root,
-        MsBuildLocalFile.Identity identity, Func<bool> canStart, object launchLock, Func<bool>? canUse = null,
+        LocalFile.Identity identity, Func<bool> canStart, object launchLock, Func<bool>? canUse = null,
         Func<IDisposable>? lockDurablePolicy = null, Func<Stream, Stream>? wrapOutput = null) =>
         extension.CreateServer(LocalExtensionWorkspace.RequireLocal(executable), new LocalExtensionWorkspace(root, identity),
             new ExtensionGrant(canStart, launchLock, canUse, lockDurablePolicy),

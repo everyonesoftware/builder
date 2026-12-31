@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using Builder.Extensions.Files;
 using Builder.Extensions.Lsp;
 using Builder.Extensions.PowerShell;
 
@@ -10,18 +11,18 @@ internal sealed class PowerShellWorker(ProcessStartInfo start, IDisposable rootP
     IDisposable payload, string scratch) : IPowerShellLaunch
 {
     internal static PowerShellLanguageServer Create(PowerShellTools tools, string settings, string root,
-        MsBuildLocalFile.Identity identity, bool workspace, object launchLock, Func<IDisposable> lockPolicy, Func<bool> authorized) =>
+        LocalFile.Identity identity, bool workspace, object launchLock, Func<IDisposable> lockPolicy, Func<bool> authorized) =>
         new(root, workspace, token => Prepare(tools, settings, root, identity, workspace, token), launchLock, lockPolicy, authorized);
 
     private static PowerShellWorker Prepare(PowerShellTools tools, string settings, string root,
-        MsBuildLocalFile.Identity identity, bool workspace, CancellationToken token)
+        LocalFile.Identity identity, bool workspace, CancellationToken token)
     {
         var sessionRoot = Path.Combine(settings, "powershell-sessions");
         Directory.CreateDirectory(sessionRoot);
-        if (MsBuildLocalFile.DirectoryIdentity(sessionRoot) is not { } sessionIdentity)
+        if (LocalFile.DirectoryIdentity(sessionRoot) is not { } sessionIdentity)
             throw new IOException("The PowerShell session location is redirected.");
         var scratch = Path.Combine(sessionRoot, Guid.NewGuid().ToString("N"));
-        var rootPins = MsBuildLocalFile.PinDirectoryPath(root, identity);
+        var rootPins = LocalFile.PinDirectoryPath(root, identity);
         IDisposable? sessionPins = null;
         PowerShellToolchain.VerifiedPayload? payload = null;
         try
@@ -29,7 +30,7 @@ internal sealed class PowerShellWorker(ProcessStartInfo start, IDisposable rootP
             // Hash outside the policy lock, and retain the verified handles until the child exits.
             payload = PowerShellToolchain.VerifyInstalled(settings, token);
             if (payload?.Tools != tools) throw new IOException("The installed PowerShell payload could not be verified.");
-            sessionPins = MsBuildLocalFile.PinDirectoryPath(sessionRoot, sessionIdentity);
+            sessionPins = LocalFile.PinDirectoryPath(sessionRoot, sessionIdentity);
             Directory.CreateDirectory(scratch);
             var start = new ProcessStartInfo(tools.Runtime)
             {

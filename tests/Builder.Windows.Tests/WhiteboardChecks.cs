@@ -10,6 +10,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Builder.Extensions.Api;
 using Builder.Extensions.CSharp;
+using Builder.Extensions.Files;
 using Builder.Windows;
 using Builder.Windows.Extensions;
 
@@ -113,7 +114,7 @@ internal static class WhiteboardChecks
                     var board = (ProjectWhiteboardView)((TabItem)tabs.SelectedItem).Content;
                     // Mount the real view in the shell with the real model, but without approving a workspace.
                     // The approval and live fixtures cover that wiring.
-                    var folder = new LocalExtensionWorkspace(workspace.FullName, MsBuildLocalFile.DirectoryIdentity(workspace.FullName)!.Value);
+                    var folder = new LocalExtensionWorkspace(workspace.FullName, LocalFile.DirectoryIdentity(workspace.FullName)!.Value);
                     typeof(MainWindow).GetField("codeStructureFolder", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, folder);
                     using var model = new CSharpCodeStructure();
                     model.Start(folder, new ExtensionGrant(() => true, new object()));
@@ -443,7 +444,7 @@ internal static class WhiteboardChecks
 
                     var retired = Directory.CreateDirectory(Path.Combine(root, "Retired")).FullName;
                     File.WriteAllText(Path.Combine(retired, "Retired.csproj"), "<Project />");
-                    var original = MsBuildLocalFile.DirectoryIdentity(retired)!.Value;
+                    var original = LocalFile.DirectoryIdentity(retired)!.Value;
                     using var replaced = new CSharpCodeStructure();
                     var bound = new LocalExtensionWorkspace(retired, original);
                     Directory.Move(retired, retired + "-original");
@@ -489,7 +490,7 @@ internal static class WhiteboardChecks
                 // Offline capture of the real manifests and in-scope files. Production readiness and
                 // document symbols are exercised separately by --whiteboard-approval and --whiteboard-live.
                 using var model = new CSharpCodeStructure();
-                model.Start(new LocalExtensionWorkspace(repo, MsBuildLocalFile.DirectoryIdentity(repo) ?? throw new IOException("Cannot open the checkout directory.")),
+                model.Start(new LocalExtensionWorkspace(repo, LocalFile.DirectoryIdentity(repo) ?? throw new IOException("Cannot open the checkout directory.")),
                     new ExtensionGrant(() => true, new object()));
                 board.SetSource(model, "builder", blocked: null);
                 PumpUntil(() => board.Graph is not null, "real Builder project discovery completes", 90000);

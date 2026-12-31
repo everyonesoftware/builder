@@ -1,28 +1,31 @@
 using System.Collections.Immutable;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
+using Builder.Extensions.Files;
 using Microsoft.Win32.SafeHandles;
 using Tomlyn;
 using Tomlyn.Model;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.Rust;
 
 // A bounded, read-only metadata producer. Does not launch any process or read parent Cargo inputs.
+[SupportedOSPlatform("windows")]
 internal static class RustWorkspaceGraphBuilder
 {
     internal sealed class Rejected(string message) : IOException(message);
 
-    internal static RustWorkspaceGraph Build(string root, MsBuildLocalFile.Identity approvedIdentity, CancellationToken cancellation)
+    internal static RustWorkspaceGraph Build(string root, LocalFile.Identity approvedIdentity, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
         try
         {
-            if (!MsBuildLocalFile.IsLocalPath(root)) throw Reject("Open a local Cargo workspace root.");
+            if (!LocalFile.IsLocalPath(root)) throw Reject("Open a local Cargo workspace root.");
             root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-            if (!MsBuildLocalFile.IsLocalPath(root)) throw Reject("Open a local Cargo workspace root other than the drive root.");
+            if (!LocalFile.IsLocalPath(root)) throw Reject("Open a local Cargo workspace root other than the drive root.");
             if (root.Length > 1024) throw Reject("The selected Cargo workspace path is too long.");
-            using var pins = MsBuildLocalFile.PinDirectoryPath(root, approvedIdentity);
+            using var pins = LocalFile.PinDirectoryPath(root, approvedIdentity);
             using var scan = new Scan(root, cancellation);
             return scan.Build();
         }
@@ -50,7 +53,7 @@ internal static class RustWorkspaceGraphBuilder
         private readonly HashSet<string> pinnedDirectories = new(StringComparer.Ordinal) { root };
         private readonly HashSet<string> configurationChecked = new(StringComparer.Ordinal);
         private readonly List<IDisposable> pins = [];
-        private readonly HashSet<MsBuildLocalFile.Identity> manifestIdentities = [];
+        private readonly HashSet<LocalFile.Identity> manifestIdentities = [];
         private readonly HashSet<string> packageNames = new(StringComparer.OrdinalIgnoreCase);
         private string? canonicalRoot;
         private int manifestsBytes, sourceBytes, entries, crateCount;
@@ -281,19 +284,19 @@ internal static class RustWorkspaceGraphBuilder
         }
 
         private static string CanonicalPath(string path, FileStream handle) =>
-            RustSourcePath.FromVerifiedHandle(path, handle.SafeFileHandle) ?? throw Reject("A Rust input's final path could not be verified.");
+            LocalFile.FinalPath(path, handle.SafeFileHandle) ?? throw Reject("A Rust input's final path could not be verified.");
 
         private void Pin(string path)
         {
             if (!pinnedDirectories.Add(path)) return;
             if (pinnedDirectories.Count > MaxPinnedDirectories || path.Length > MaxPathLength)
                 throw Reject("The Rust workspace exceeds the directory budget.");
-            pins.Add(MsBuildLocalFile.PinDirectory(path));
+            pins.Add(LocalFile.PinDirectory(path));
         }
 
-        private static FileStream OpenFile(string path, out MsBuildLocalFile.Identity identity)
+        private static FileStream OpenFile(string path, out LocalFile.Identity identity)
         {
-            var handle = MsBuildLocalFile.TryOpen(path, out var id, ignoreCase: false, pin: true);
+            var handle = LocalFile.TryOpen(path, out var id, ignoreCase: false, pin: true);
             if (handle is not null && id is { } value && GetFileStandardInfo(handle.SafeFileHandle, 1, out var info, (uint)Marshal.SizeOf<FileStandardInfo>()) && info.NumberOfLinks == 1)
             {
                 identity = value;

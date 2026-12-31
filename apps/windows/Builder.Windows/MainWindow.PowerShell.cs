@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Builder.Extensions.Files;
 using Builder.Extensions.PowerShell;
 using Builder.Windows.Extensions;
 
@@ -27,7 +28,7 @@ public partial class MainWindow
         });
     internal Func<string, bool>? ConfirmStandalonePowerShell { get; set; }
     internal Func<bool>? ConfirmAlwaysEnabledPowerShell { get; set; }
-    private sealed record PowerShellScope(string Root, MsBuildLocalFile.Identity Identity, string? Standalone);
+    private sealed record PowerShellScope(string Root, LocalFile.Identity Identity, string? Standalone);
 
     private void InitializePowerShell(string settingsDirectory)
     {
@@ -139,7 +140,7 @@ public partial class MainWindow
     private PowerShellScope? PowerShellScopeFor(string path)
     {
         var parent = Path.GetDirectoryName(path);
-        if (parent is null || MsBuildLocalFile.DirectoryIdentity(parent) is not { } parentId) return null;
+        if (parent is null || LocalFile.DirectoryIdentity(parent) is not { } parentId) return null;
         if (appliedWorkspaceExtensionFolder is not null && appliedWorkspaceExtensionRoot is { } root && IsInExtensionFolder(root, path))
             return appliedWorkspaceExtensionIdentity is { } id ? new(root, id, null) : null;
         return new(parent, parentId, path);
@@ -148,7 +149,7 @@ public partial class MainWindow
     private bool DurablePowerShellAllowed(PowerShellScope scope)
     {
         var mode = DurableExtensionMode(WorkspaceLanguage.PowerShell);
-        if (mode is null or ExtensionMode.Disabled || MsBuildLocalFile.DirectoryIdentity(scope.Root) != scope.Identity) return false;
+        if (mode is null or ExtensionMode.Disabled || LocalFile.DirectoryIdentity(scope.Root) != scope.Identity) return false;
         return scope.Standalone is not null || mode == ExtensionMode.AlwaysEnabled ||
             HasApprovalFile(scope.Root, WorkspaceExtensionApprovalPath(scope.Identity, WorkspaceLanguage.PowerShell));
     }

@@ -1,6 +1,7 @@
-using Builder.Extensions.CSharp;
 using System.IO;
 using System.Text.Json;
+using Builder.Extensions.CSharp;
+using Builder.Extensions.Files;
 using Builder.Windows.Extensions;
 
 internal static class RoslynLanguageServerChecks
@@ -51,7 +52,7 @@ internal static class RoslynLanguageServerChecks
         Directory.CreateDirectory(Path.Combine(root, ".vscode"));
         File.WriteAllText(Path.Combine(root, ".vscode", "settings.json"),
             System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string> { ["dotnet.defaultSolution"] = poisonSolution }));
-        var identity = MsBuildLocalFile.DirectoryIdentity(root) ?? throw new Exception("Fixture is not a local directory.");
+        var identity = LocalFile.DirectoryIdentity(root) ?? throw new Exception("Fixture is not a local directory.");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = deadline.Token;
         var launchLock = new object();
@@ -95,7 +96,7 @@ internal static class RoslynLanguageServerChecks
             Require(process.ExitCode == 0 && File.Exists(Path.Combine(root, "obj", "project.assets.json")), "Explicit fixture restore succeeded");
         }
         var alias = Path.Combine(Path.GetDirectoryName(root)!, Path.GetFileName(root).ToUpperInvariant());
-        Require(MsBuildLocalFile.DirectoryIdentity(alias) == identity, "Case-only fixture path must identify the same workspace");
+        Require(LocalFile.DirectoryIdentity(alias) == identity, "Case-only fixture path must identify the same workspace");
         var pinsChecked = false;
         var checkProjectPins = false;
         var symbolPinsChecked = false;
@@ -258,7 +259,7 @@ internal static class RoslynLanguageServerChecks
     }
 
     // The host's own path to the registered extension, typed so the checks can reach the Whiteboard queries.
-    private static CSharpLanguageServer CreateServer(string executable, string root, MsBuildLocalFile.Identity identity,
+    private static CSharpLanguageServer CreateServer(string executable, string root, LocalFile.Identity identity,
         Func<bool> canStart, object launchLock, Func<bool>? canUse = null, Func<IDisposable>? lockDurablePolicy = null,
         Func<Stream, Stream>? wrapOutput = null) => (CSharpLanguageServer)LanguageServerHost.Create(Builder.Windows.BuiltInExtensions.CSharp,
             executable, root, identity, canStart, launchLock, canUse, lockDurablePolicy, wrapOutput);

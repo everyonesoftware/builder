@@ -3,13 +3,16 @@ using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
+using Builder.Extensions.Files;
 using Microsoft.Win32.SafeHandles;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.Rust;
 
+[SupportedOSPlatform("windows")]
 internal static class RustToolchain
 {
     internal const string Version = "2026-12-21";
@@ -35,7 +38,7 @@ internal static class RustToolchain
 
     internal static string? Discover(string settings)
     {
-        if (!IsSupported || !MsBuildLocalFile.IsLocalPath(settings)) return null;
+        if (!IsSupported || !LocalFile.IsLocalPath(settings)) return null;
         try { using var verified = OpenVerified(settings, default); return verified.Executable; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
     }
@@ -76,18 +79,18 @@ internal static class RustToolchain
             await DownloadAsync(client, Path.Combine(staging, "rust-analyzer.zip"), executable, token).ConfigureAwait(false);
             var executableFile = new FileInfo(executable);
             var security = executableFile.GetAccessControl(AccessControlSections.Owner);
-            if (PowerShellToolchain.NormalizePayloadOwner(security, user)) executableFile.SetAccessControl(security);
+            if (LocalInstall.NormalizeOwner(security, user)) executableFile.SetAccessControl(security);
             new DirectoryInfo(candidate).SetAccessControl(PrivateAcl(user, SealedRights));
             using (Verify(candidate, token)) { }
 
-            using (await RoslynToolchain.LockPublicationAsync(Path.Combine(tools, ".install.lock"), token).ConfigureAwait(false))
+            using (await LocalInstall.LockPublicationAsync(Path.Combine(tools, ".install.lock"), token).ConfigureAwait(false))
             {
                 if (TryDiscover() is { } winner) return winner;
                 token.ThrowIfCancellationRequested();
                 bool movePrevious = Directory.Exists(destination);
                 if (movePrevious)
                 {
-                    if (MsBuildLocalFile.DirectoryIdentity(destination) is null)
+                    if (LocalFile.DirectoryIdentity(destination) is null)
                         throw new IOException("The previous rust-analyzer installation is redirected.");
                     Directory.Move(destination, previous);
                 }
@@ -122,7 +125,7 @@ internal static class RustToolchain
     private static string ToolsDirectory(string settings)
     {
         if (!IsSupported) throw new PlatformNotSupportedException("rust-analyzer requires x64 Windows.");
-        if (!MsBuildLocalFile.IsLocalPath(settings)) throw new ArgumentException("Settings location must be a local absolute path.", nameof(settings));
+        if (!LocalFile.IsLocalPath(settings)) throw new ArgumentException("Settings location must be a local absolute path.", nameof(settings));
         string root = Path.GetFullPath(settings);
         if (new DriveInfo(Path.GetPathRoot(root)!) is not { DriveType: DriveType.Fixed, DriveFormat: "NTFS" })
             throw new IOException("rust-analyzer requires a local NTFS settings location.");
@@ -142,21 +145,21 @@ internal static class RustToolchain
         while (missing.TryPop(out var child))
         {
             Directory.CreateDirectory(child);
-            if (MsBuildLocalFile.DirectoryIdentity(child) is null)
+            if (LocalFile.DirectoryIdentity(child) is null)
                 throw new IOException("The rust-analyzer installation location is redirected.");
         }
     }
 
-    private static IDisposable PinDirectory(string directory) => MsBuildLocalFile.PinDirectoryPath(directory,
-        MsBuildLocalFile.DirectoryIdentity(directory) ?? throw new IOException("The rust-analyzer installation location is unavailable or redirected."));
+    private static IDisposable PinDirectory(string directory) => LocalFile.PinDirectoryPath(directory,
+        LocalFile.DirectoryIdentity(directory) ?? throw new IOException("The rust-analyzer installation location is unavailable or redirected."));
 
     private static SafeFileHandle PinPublicationDirectory(string directory)
     {
-        var identity = MsBuildLocalFile.DirectoryIdentity(directory);
+        var identity = LocalFile.DirectoryIdentity(directory);
         if (identity is null) throw new IOException("The rust-analyzer installation location is unavailable or redirected.");
         var handle = CreateFileW(directory, 0x81 /* LIST_DIRECTORY | READ_ATTRIBUTES */, FileShare.ReadWrite, 0, 3 /* OPEN_EXISTING */,
             0x02200000 /* BACKUP_SEMANTICS | OPEN_REPARSE_POINT */, 0);
-        if (!handle.IsInvalid && MsBuildLocalFile.DirectoryIdentity(directory) == identity) return handle;
+        if (!handle.IsInvalid && LocalFile.DirectoryIdentity(directory) == identity) return handle;
         handle.Dispose();
         throw new IOException("The rust-analyzer installation location changed.");
     }
@@ -178,7 +181,7 @@ internal static class RustToolchain
             string path = Path.Combine(payload, ExecutableName);
             if (!Directory.EnumerateFileSystemEntries(payload).SequenceEqual([path], StringComparer.Ordinal))
                 throw new IOException("The rust-analyzer installation contains unexpected or missing files.");
-            executable = MsBuildLocalFile.TryOpen(path, out _, ignoreCase: false, pin: true) ??
+            executable = LocalFile.TryOpen(path, out _, ignoreCase: false, pin: true) ??
                 throw new IOException("The rust-analyzer executable is unavailable or redirected.");
             RequireSealed(new FileInfo(path).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner), user, directory: false);
             if (executable.Length != ExecutableLength) throw new IOException("The installed rust-analyzer has the wrong size.");
@@ -228,7 +231,7 @@ internal static class RustToolchain
         await using var archive = new FileStream(archivePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
             81920, FileOptions.Asynchronous | FileOptions.DeleteOnClose);
         await using (var source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false))
-            await RoslynToolchain.DownloadAsync(source, archive, PackageLength, token).ConfigureAwait(false);
+            await LocalInstall.CopyExactlyAsync(source, archive, PackageLength, token).ConfigureAwait(false);
         archive.Position = 0;
         var digest = await SHA256.HashDataAsync(archive, token).ConfigureAwait(false);
         if (!digest.AsSpan().SequenceEqual(Convert.FromHexString(PackageSha256)))
@@ -241,13 +244,13 @@ internal static class RustToolchain
             throw new InvalidDataException("The rust-analyzer archive is missing the expected executable.");
         await using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous);
         await using var compressed = entry.Open();
-        await RoslynToolchain.DownloadAsync(compressed, output, ExecutableLength, token).ConfigureAwait(false);
+        await LocalInstall.CopyExactlyAsync(compressed, output, ExecutableLength, token).ConfigureAwait(false);
     }
 
     private static string UserProfile()
     {
         var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (!MsBuildLocalFile.IsLocalPath(profile)) throw new IOException("Cannot locate the trusted Windows user profile directory.");
+        if (!LocalFile.IsLocalPath(profile)) throw new IOException("Cannot locate the trusted Windows user profile directory.");
         return profile;
     }
 
@@ -259,12 +262,12 @@ internal static class RustToolchain
         // this pin through worker exit. Workspace-aware LSP uses an explicit workspace URI.
         internal ProcessStartInfo CreateStartInfo(string scratchDirectory)
         {
-            if (!MsBuildLocalFile.IsLocalPath(scratchDirectory) || MsBuildLocalFile.DirectoryIdentity(scratchDirectory) is null)
+            if (!LocalFile.IsLocalPath(scratchDirectory) || LocalFile.DirectoryIdentity(scratchDirectory) is null)
                 throw new IOException("The rust-analyzer working directory is unavailable or redirected.");
             var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
             var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
             var profile = UserProfile();
-            if (!MsBuildLocalFile.IsLocalPath(system) || !MsBuildLocalFile.IsLocalPath(windows))
+            if (!LocalFile.IsLocalPath(system) || !LocalFile.IsLocalPath(windows))
                 throw new IOException("Cannot locate the trusted Windows system directories.");
             var cargo = scratchDirectory;
             var rustup = scratchDirectory;

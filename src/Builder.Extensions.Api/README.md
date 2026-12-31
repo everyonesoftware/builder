@@ -1,6 +1,6 @@
 # Builder extension API
 
-Builder-facing extensions use this API, not the editor, Builder.Core, or another language extension. They may use helper libraries such as `Builder.Extensions.Lsp`. Keep the contract platform-neutral and add capabilities as they are needed. These are source-level boundaries, not a sandbox, a compatibility promise for external binaries, or a plugin loader.
+Builder-facing extensions use this API, not the editor, Builder.Core, or another language extension. They may use helper libraries such as `Builder.Extensions.Lsp`, and `Builder.Extensions.Files`, which opens local files and folders without following redirections and holds the steps shared by tool installers. Keep the contract platform-neutral and add capabilities as they are needed. These are source-level boundaries, not a sandbox, a compatibility promise for external binaries, or a plugin loader.
 
 ## Registering an extension
 

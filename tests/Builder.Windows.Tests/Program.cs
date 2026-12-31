@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows.Automation;
 using Builder.Extensions.Lsp;
+using Builder.Extensions.Rust;
 
 if (args is ["serve"])
 {

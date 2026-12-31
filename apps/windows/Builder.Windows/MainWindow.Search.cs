@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Builder.Core;
+using Builder.Extensions.Files;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
@@ -204,7 +205,7 @@ public partial class MainWindow
     {
         token.ThrowIfCancellationRequested();
         // Use the same non-redirected handle for eligibility, decoding, and the document opened from a hit.
-        using var stream = MsBuildLocalFile.TryOpen(path, out _, ignoreCase: false) ??
+        using var stream = LocalFile.TryOpen(path, out _, ignoreCase: false) ??
             throw new IOException("Search reads require a regular file on a local fixed drive.");
         return TextDocument.Read(stream, token);
     }

@@ -1,28 +1,25 @@
 using System.IO;
 using System.Runtime.InteropServices;
-using Builder.Core;
+using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.Files;
 
-// Only implicit reads use this policy. An ordinary user-requested Open File can still open a network file.
-internal static class MsBuildLocalFile
+/// <summary>
+/// Opens local files and folders without following redirections. Only implicit reads use this policy;
+/// a file the user asks to open can still be on a network.
+/// </summary>
+[SupportedOSPlatform("windows")]
+public static class LocalFile
 {
-    internal readonly record struct Identity(ulong Volume, ulong Low, ulong High);
+    public readonly record struct Identity(ulong Volume, ulong Low, ulong High);
 
-    internal static bool IsLocalPath(string path) => path.Length > 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' &&
+    public static bool IsLocalPath(string path) => path.Length > 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' &&
         Path.IsPathFullyQualified(path) && path.AsSpan(2).IndexOf(':') < 0;
 
-    internal static TextDocument ReadDefinition(string path, CancellationToken cancellation)
-    {
-        cancellation.ThrowIfCancellationRequested();
-        using var stream = TryOpen(path, out _) ?? throw new IOException("This source is no longer available as a regular local file.");
-        return TextDocument.Read(stream, cancellation);
-    }
+    public sealed class SharingViolationException() : IOException("The file is temporarily locked.");
 
-    internal sealed class SharingViolationException() : IOException("The file is temporarily locked.");
-
-    internal static FileStream? TryOpen(string path, out Identity? identity, bool ignoreCase = true, bool pin = false, bool reportSharingViolation = false)
+    public static FileStream? TryOpen(string path, out Identity? identity, bool ignoreCase = true, bool pin = false, bool reportSharingViolation = false)
     {
         var handle = TryOpenHandle(path, directory: false, out identity, ignoreCase, pin, reportSharingViolation);
         if (handle is null) return null;
@@ -34,13 +31,13 @@ internal static class MsBuildLocalFile
         }
     }
 
-    internal static Identity? DirectoryIdentity(string path)
+    public static Identity? DirectoryIdentity(string path)
     {
         using var handle = TryOpenHandle(path, directory: true, out var identity, ignoreCase: false);
         return identity;
     }
 
-    internal static IDisposable PinDirectoryPath(string path, Identity expected)
+    public static IDisposable PinDirectoryPath(string path, Identity expected)
     {
         var components = new Stack<string>();
         for (var directory = new DirectoryInfo(path); directory.Parent is not null; directory = directory.Parent)
@@ -59,7 +56,7 @@ internal static class MsBuildLocalFile
         catch { pinned.Dispose(); throw; }
     }
 
-    internal static IDisposable PinDirectory(string path) =>
+    public static IDisposable PinDirectory(string path) =>
         TryOpenHandle(path, directory: true, out _, ignoreCase: false, pin: true) ??
         throw new IOException("Cannot protect the directory.");
 
@@ -71,6 +68,31 @@ internal static class MsBuildLocalFile
             for (var i = Handles.Count - 1; i >= 0; i--) Handles[i].Dispose();
         }
     }
+
+    /// <summary>
+    /// The opened file's own spelling of <paramref name="path"/>, or null if the handle names something else.
+    /// </summary>
+    public static string? FinalPath(string path, SafeFileHandle handle)
+    {
+        const string prefix = @"\\?\";
+        var buffer = new char[1024];
+        var length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, 0);
+        if (length >= buffer.Length && length <= 32768)
+        {
+            buffer = new char[length];
+            length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, 0);
+        }
+        if (length == 0 || length >= buffer.Length) return null;
+        var name = buffer.AsSpan(0, (int)length);
+        if (!name.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var finalPath = name[prefix.Length..];
+        // Only accept a spelling of the opened local path, not another name for it.
+        return !finalPath.IsEmpty && finalPath.Equals(path.AsSpan(), StringComparison.OrdinalIgnoreCase)
+            ? char.ToUpperInvariant(finalPath[0]) + finalPath[1..].ToString() : null;
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, [Out] char[] path, uint size, uint flags);
 
     private static SafeFileHandle? TryOpenHandle(string path, bool directory, out Identity? identity, bool ignoreCase, bool pin = false, bool reportSharingViolation = false)
     {

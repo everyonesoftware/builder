@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using Builder.Extensions.Files;
 using Builder.Extensions.Lsp;
 using static Builder.Extensions.Lsp.LspJson;
 using static Builder.Windows.Extensions.GoLspPayload;
@@ -22,7 +23,7 @@ internal sealed class GoLanguageServer : IDisposable
     private readonly string workspaceUri;
     private readonly string workspacePrefix;
     private readonly bool approvedSessionOnly;
-    private readonly MsBuildLocalFile.Identity? approvedIdentity;
+    private readonly LocalFile.Identity? approvedIdentity;
     private readonly Func<bool>? isApproved;
     private readonly object approvalLock;
     private readonly object sync = new();
@@ -35,7 +36,7 @@ internal sealed class GoLanguageServer : IDisposable
     private IDisposable? workspacePins;
 
     internal GoLanguageServer(string go, string gopls, string workspace, bool approvedSessionOnly = false,
-        MsBuildLocalFile.Identity? approvedIdentity = null, Func<bool>? isApproved = null, object? approvalLock = null)
+        LocalFile.Identity? approvedIdentity = null, Func<bool>? isApproved = null, object? approvalLock = null)
     {
         this.go = RequireAbsolute(go);
         this.gopls = RequireAbsolute(gopls);
@@ -215,7 +216,7 @@ internal sealed class GoLanguageServer : IDisposable
         lock (sync)
         {
             lifetime.Token.ThrowIfCancellationRequested();
-            if (approvedIdentity is { } identity) workspacePins = MsBuildLocalFile.PinDirectoryPath(workspace, identity);
+            if (approvedIdentity is { } identity) workspacePins = LocalFile.PinDirectoryPath(workspace, identity);
             try
             {
                 var startInfo = StartInfo();
@@ -362,8 +363,8 @@ internal sealed class GoLanguageServer : IDisposable
         if (!Path.GetExtension(full).Equals(".go", StringComparison.OrdinalIgnoreCase)) return null;
         if (full.StartsWith(workspacePrefix, StringComparison.Ordinal)) return full;
         if (approvedSessionOnly && full.StartsWith(workspacePrefix, StringComparison.OrdinalIgnoreCase) &&
-            MsBuildLocalFile.DirectoryIdentity(workspace) is { } id &&
-            MsBuildLocalFile.DirectoryIdentity(Path.TrimEndingDirectorySeparator(full[..workspacePrefix.Length])) == id)
+            LocalFile.DirectoryIdentity(workspace) is { } id &&
+            LocalFile.DirectoryIdentity(Path.TrimEndingDirectorySeparator(full[..workspacePrefix.Length])) == id)
             return workspacePrefix + full[workspacePrefix.Length..];
         return null;
     }

@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO;
+using Builder.Extensions.Files;
+using Builder.Extensions.Rust;
 using Builder.Windows.Extensions;
 
 internal static class RustWorkspaceGraphChecks
@@ -7,7 +9,7 @@ internal static class RustWorkspaceGraphChecks
     internal static void Run(string fixture)
     {
         var root = Directory.CreateDirectory(Path.Combine(fixture, "cargo-graph")).FullName;
-        var identity = MsBuildLocalFile.DirectoryIdentity(root) ?? throw new Exception("Fixture has no directory identity.");
+        var identity = LocalFile.DirectoryIdentity(root) ?? throw new Exception("Fixture has no directory identity.");
         const string workspace = "[workspace]\nresolver = '2'\nmembers = [\n  'app', # lib is discovered through the path dependency\n]\n";
         const string app = "[package]\nname = 'app'\nversion = '0.1.0'\nedition = '2021'\n[dependencies]\n'other-name' = { package = 'trail-lib', path = '../lib' }\n";
         const string lib = "[package]\nname = 'trail-lib'\nversion = '1.2.3'\nedition = '2024'\n";

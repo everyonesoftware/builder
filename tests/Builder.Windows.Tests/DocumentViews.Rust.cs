@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Builder.Extensions.Rust;
 using Builder.Windows;
 using Builder.Windows.Extensions;
 
@@ -79,13 +80,13 @@ internal static partial class DocumentViews
         CheckRustAncestorApproval(window, root);
         if (live)
         {
-            CheckCaseSensitiveRustSourcePaths(root);
+            CheckCaseSensitiveVerifiedSourcePaths(root);
             CheckRustFinalLaunchScope(window, root);
             CheckLiveStandaloneRust(window, root, tabs);
         }
     }
 
-    private static void CheckCaseSensitiveRustSourcePaths(string root)
+    private static void CheckCaseSensitiveVerifiedSourcePaths(string root)
     {
         var folder = Directory.CreateDirectory(Path.Combine(root, "Rust case-sensitive paths")).FullName;
         PowerShellLspChecks.EnableCaseSensitivity(folder);
@@ -93,8 +94,8 @@ internal static partial class DocumentViews
         var second = Path.Combine(folder, "Helper.rs");
         File.WriteAllText(first, "fn first() {}\n");
         File.WriteAllText(second, "fn second() {}\n");
-        var (firstPath, firstDocument) = RustSourcePath.Read(first, default);
-        var (secondPath, secondDocument) = RustSourcePath.Read(second, default);
+        var (firstPath, firstDocument) = VerifiedSourcePath.Read(first, default);
+        var (secondPath, secondDocument) = VerifiedSourcePath.Read(second, default);
         if (firstPath != first || secondPath != second || firstDocument.HasSameFileIdentity(secondDocument) ||
             firstDocument.Text == secondDocument.Text)
             throw new InvalidOperationException("Rust overlay paths conflated distinct Windows files that differ only in casing.");
@@ -106,7 +107,7 @@ internal static partial class DocumentViews
         var draft = Builder.Core.TextDocument.Open(alias);
         File.Move(saved, Path.Combine(root, "Rust original.rs"));
         File.WriteAllText(saved, draft.Text);
-        if (RustSourcePath.ResolveOverlay(alias, draft, default) is not null)
+        if (VerifiedSourcePath.ResolveOverlay(alias, draft, default) is not null)
             throw new InvalidOperationException("A stale casing alias claimed the overlay for a replacement file with identical text.");
     }
 

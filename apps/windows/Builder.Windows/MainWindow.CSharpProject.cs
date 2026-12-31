@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Builder.Extensions.Api;
+using Builder.Extensions.Files;
 using Builder.Windows.Extensions;
 using Microsoft.Win32;
 
@@ -172,7 +173,7 @@ public partial class MainWindow
             {
                 if (refreshing && CSharpResultsList.Items.Count > 0) CSharpResultsMessage.Text = "Couldn’t reload C# project: " + error.Message;
                 else ShowCSharpResult("Couldn’t load C# project", error.Message, []);
-                if (error is MsBuildLocalFile.SharingViolationException) return CSharpProjectLoadResult.Locked;
+                if (error is LocalFile.SharingViolationException) return CSharpProjectLoadResult.Locked;
             }
         }
         finally

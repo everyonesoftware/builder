@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using Builder.Core;
+using Builder.Extensions.Files;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
@@ -25,7 +26,7 @@ public partial class MainWindow
     private bool goEnabled => ExtensionEnabled(WorkspaceLanguage.Go);
     private int goVersion;
     private sealed record GoSnapshot(GoLanguageServer Server, TextDocument Document, int Version);
-    private sealed record GoApproval(string Root, MsBuildLocalFile.Identity Identity, bool Always, GoWarmupEvidence? Warmup = null);
+    private sealed record GoApproval(string Root, LocalFile.Identity Identity, bool Always, GoWarmupEvidence? Warmup = null);
     private sealed class GoWarmupEvidence(ExplorerFolder folder, string path, long scanRevision)
     {
         public volatile bool Rejected;
@@ -227,7 +228,7 @@ public partial class MainWindow
         var saved = HasWorkspaceExtensionApproval(approval.Root, WorkspaceLanguage.Go);
         var authorized = approval.Always ? ModeFor(WorkspaceLanguage.Go) == ExtensionMode.AlwaysEnabled
             : ModeFor(WorkspaceLanguage.Go) == ExtensionMode.FolderApproval && saved;
-        if (authorized && MsBuildLocalFile.DirectoryIdentity(approval.Root) == approval.Identity) return true;
+        if (authorized && LocalFile.DirectoryIdentity(approval.Root) == approval.Identity) return true;
         workspaceGoApproval = null;
         StopGoWorkspace(approval.Root);
         if (!authorized)
@@ -291,7 +292,7 @@ public partial class MainWindow
         var always = ModeFor(WorkspaceLanguage.Go) == ExtensionMode.AlwaysEnabled;
         if (always ? !workspaceHasGo && !documentDemand
             : !workspaceExtensionStates[root].GetValueOrDefault(WorkspaceLanguage.Go)) return;
-        if (MsBuildLocalFile.DirectoryIdentity(root) != identity) return;
+        if (LocalFile.DirectoryIdentity(root) != identity) return;
         var approval = new GoApproval(root, identity, always, always ? warmup : null);
         workspaceGoApproval = approval;
         DiscoverAndStartWorkspaceGo(approval, automaticWarmup: approval.Warmup is not null);
@@ -333,7 +334,7 @@ public partial class MainWindow
     }
 
     private GoLanguageServer RegisterGoWorkspace(string workspace, string go, string gopls,
-        MsBuildLocalFile.Identity? approvedIdentity = null, Func<bool>? isApproved = null)
+        LocalFile.Identity? approvedIdentity = null, Func<bool>? isApproved = null)
     {
         var server = new GoLanguageServer(go, gopls, workspace, approvedSessionOnly: approvedIdentity is not null,
             approvedIdentity: approvedIdentity, isApproved: isApproved ?? (() => goEnabled), approvalLock: goLaunchPolicyLock);
@@ -458,8 +459,8 @@ public partial class MainWindow
     private void StopStandaloneGoForWorkspace(string workspace)
     {
         var standalone = goServers.Keys.Where(root => root.Equals(workspace, StringComparison.Ordinal) ||
-            root.Equals(workspace, StringComparison.OrdinalIgnoreCase) && MsBuildLocalFile.DirectoryIdentity(root) is { } id &&
-                MsBuildLocalFile.DirectoryIdentity(workspace) == id ||
+            root.Equals(workspace, StringComparison.OrdinalIgnoreCase) && LocalFile.DirectoryIdentity(root) is { } id &&
+                LocalFile.DirectoryIdentity(workspace) == id ||
             IsInExtensionFolder(root, workspace) || IsInExtensionFolder(workspace, root)).ToArray();
         foreach (var root in standalone) StopGoWorkspace(root);
         foreach (var root in standalone) RefreshGoDocuments(root);

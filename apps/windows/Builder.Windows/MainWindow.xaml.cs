@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Navigation;
 using System.Windows.Threading;
 using Builder.Core;
+using Builder.Extensions.Files;
 using Builder.Windows.Extensions;
 using Microsoft.Win32;
 
@@ -233,7 +234,7 @@ public partial class MainWindow : Window
     {
         try { path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); }
         catch (Exception error) when (IsFileError(error)) { }
-        var localIdentity = MsBuildLocalFile.DirectoryIdentity(path);
+        var localIdentity = LocalFile.DirectoryIdentity(path);
         pendingWorkspaceFolder?.Dispose();
         var folder = new ExplorerFolder(path, Dispatcher, UpdateExplorer, OnWorkspaceInventoryChanged);
         pendingWorkspaceFolder = folder;
@@ -412,7 +413,7 @@ public partial class MainWindow : Window
         var token = request.Cancellation.Token;
         try
         {
-            var document = verifiedSearchDocument ?? (sourceLink ? await Task.Run(() => MsBuildLocalFile.ReadDefinition(path, token), token) :
+            var document = verifiedSearchDocument ?? (sourceLink ? await Task.Run(() => LocalSource.ReadDefinition(path, token), token) :
                 await readDocumentAsync(path, token));
             if (!token.IsCancellationRequested)
             {

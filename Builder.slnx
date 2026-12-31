@@ -4,6 +4,7 @@
   <Project Path="src/Builder.Extensions.Api/Builder.Extensions.Api.csproj" />
   <Project Path="src/Builder.Extensions.CSharp/Builder.Extensions.CSharp.csproj" />
   <Project Path="src/Builder.Extensions.Compose/Builder.Extensions.Compose.csproj" />
+  <Project Path="src/Builder.Extensions.Files/Builder.Extensions.Files.csproj" />
   <Project Path="src/Builder.Extensions.Json/Builder.Extensions.Json.csproj" />
   <Project Path="src/Builder.Extensions.Lsp/Builder.Extensions.Lsp.csproj" />
   <Project Path="src/Builder.Extensions.Markdown/Builder.Extensions.Markdown.csproj" />

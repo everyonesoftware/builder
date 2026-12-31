@@ -1,16 +1,17 @@
 using System.IO;
 using Builder.Core;
 using Builder.Extensions.Api;
+using Builder.Extensions.Files;
 
 namespace Builder.Windows.Extensions;
 
 // The approved folder, bound to the directory identity the user approved.
 internal sealed class LocalExtensionWorkspace : IExtensionWorkspace
 {
-    private readonly MsBuildLocalFile.Identity identity;
+    private readonly LocalFile.Identity identity;
     private readonly string rootPrefix;
 
-    internal LocalExtensionWorkspace(string root, MsBuildLocalFile.Identity identity)
+    internal LocalExtensionWorkspace(string root, LocalFile.Identity identity)
     {
         Root = Path.TrimEndingDirectorySeparator(RequireLocal(root));
         rootPrefix = Root + Path.DirectorySeparatorChar;
@@ -21,13 +22,13 @@ internal sealed class LocalExtensionWorkspace : IExtensionWorkspace
 
     public string? Resolve(string path)
     {
-        if (!MsBuildLocalFile.IsLocalPath(path)) return null;
+        if (!LocalFile.IsLocalPath(path)) return null;
         try
         {
             var full = NormalizeDrive(Path.GetFullPath(path));
             if (full.StartsWith(rootPrefix, StringComparison.Ordinal)) return full;
             if (!full.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) ||
-                MsBuildLocalFile.DirectoryIdentity(full[..Root.Length]) != identity) return null;
+                LocalFile.DirectoryIdentity(full[..Root.Length]) != identity) return null;
             // Only canonicalize the approved root. Case-sensitive child names are distinct.
             return rootPrefix + full[rootPrefix.Length..];
         }
@@ -36,7 +37,7 @@ internal sealed class LocalExtensionWorkspace : IExtensionWorkspace
 
     public bool IsRegularFile(string path)
     {
-        using var stream = MsBuildLocalFile.TryOpen(path, out _, ignoreCase: false);
+        using var stream = LocalFile.TryOpen(path, out _, ignoreCase: false);
         return stream is not null;
     }
 
@@ -44,7 +45,7 @@ internal sealed class LocalExtensionWorkspace : IExtensionWorkspace
         CancellationToken cancellation)
     {
         var found = new List<string>();
-        var pending = new Stack<(string Path, MsBuildLocalFile.Identity Identity)>();
+        var pending = new Stack<(string Path, LocalFile.Identity Identity)>();
         pending.Push((Root, identity));
         var seen = 0;
         var complete = true;
@@ -53,7 +54,7 @@ internal sealed class LocalExtensionWorkspace : IExtensionWorkspace
             cancellation.ThrowIfCancellationRequested();
             try
             {
-                using var pin = MsBuildLocalFile.PinDirectoryPath(directory.Path, directory.Identity);
+                using var pin = LocalFile.PinDirectoryPath(directory.Path, directory.Identity);
                 foreach (var entry in new DirectoryInfo(directory.Path).EnumerateFileSystemInfos("*", new EnumerationOptions
                 {
                     AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Offline | FileAttributes.Device,
@@ -66,7 +67,7 @@ internal sealed class LocalExtensionWorkspace : IExtensionWorkspace
                     {
                         if (include(entry.Name)) found.Add(entry.FullName);
                     }
-                    else if (!skipDirectory(entry.Name) && MsBuildLocalFile.DirectoryIdentity(entry.FullName) is { } child)
+                    else if (!skipDirectory(entry.Name) && LocalFile.DirectoryIdentity(entry.FullName) is { } child)
                         pending.Push((entry.FullName, child));
                 }
             }
@@ -81,7 +82,7 @@ internal sealed class LocalExtensionWorkspace : IExtensionWorkspace
         }
     }
 
-    public IDisposable HoldRoot() => MsBuildLocalFile.PinDirectoryPath(Root, identity);
+    public IDisposable HoldRoot() => LocalFile.PinDirectoryPath(Root, identity);
 
     public IDisposable? HoldFile(string path) => Hold(path, reportSharingViolation: true);
 
@@ -102,7 +103,7 @@ internal sealed class LocalExtensionWorkspace : IExtensionWorkspace
         finally { if (!keep) held.Dispose(); }
     }
 
-    internal static string RequireLocal(string path) => MsBuildLocalFile.IsLocalPath(path)
+    internal static string RequireLocal(string path) => LocalFile.IsLocalPath(path)
         ? NormalizeDrive(Path.GetFullPath(path)) : throw new ArgumentException("A fully qualified local path is required.", nameof(path));
 
     private static string NormalizeDrive(string path) => char.ToUpperInvariant(path[0]) + path[1..];
@@ -110,12 +111,12 @@ internal sealed class LocalExtensionWorkspace : IExtensionWorkspace
     private static HeldFile? Hold(string path, bool reportSharingViolation)
     {
         var parent = Path.GetDirectoryName(path)!;
-        if (MsBuildLocalFile.DirectoryIdentity(parent) is not { } parentIdentity) return null;
+        if (LocalFile.DirectoryIdentity(parent) is not { } parentIdentity) return null;
         IDisposable pins;
-        try { pins = MsBuildLocalFile.PinDirectoryPath(parent, parentIdentity); }
+        try { pins = LocalFile.PinDirectoryPath(parent, parentIdentity); }
         catch (IOException) { return null; }
         FileStream? file = null;
-        try { file = MsBuildLocalFile.TryOpen(path, out _, ignoreCase: false, pin: true, reportSharingViolation: reportSharingViolation); }
+        try { file = LocalFile.TryOpen(path, out _, ignoreCase: false, pin: true, reportSharingViolation: reportSharingViolation); }
         finally { if (file is null) pins.Dispose(); }
         return file is null ? null : new(pins, file);
     }

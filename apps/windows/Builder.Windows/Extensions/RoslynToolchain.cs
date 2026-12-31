@@ -1,9 +1,9 @@
-using System.Buffers;
 using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using Builder.Extensions.Files;
 
 namespace Builder.Windows.Extensions;
 
@@ -80,7 +80,8 @@ internal static class RoslynToolchain
                 81920, FileOptions.Asynchronous))
             {
                 await using (var source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false))
-                    await DownloadAsync(source, archive, packageLength, token).ConfigureAwait(false);
+                    await LocalInstall.CopyExactlyAsync(source, archive, packageLength, token)
+                        .ConfigureAwait(false);
                 archive.Position = 0;
                 var actualHash = await SHA256.HashDataAsync(archive, token).ConfigureAwait(false);
                 if (!actualHash.AsSpan().SequenceEqual(Convert.FromHexString(packageSha256)))
@@ -111,7 +112,8 @@ internal static class RoslynToolchain
 
             WritePayloadLengths(payload);
             token.ThrowIfCancellationRequested();
-            using (await LockPublicationAsync(Path.Combine(roslyn, ".install.lock"), token).ConfigureAwait(false))
+            var publicationLock = Path.Combine(roslyn, ".install.lock");
+            using (await LocalInstall.LockPublicationAsync(publicationLock, token).ConfigureAwait(false))
             {
                 token.ThrowIfCancellationRequested();
                 if (!reinstall && Discover(settingsDirectory) is { } winner) return winner;
@@ -137,38 +139,6 @@ internal static class RoslynToolchain
             try { Directory.Delete(staging, recursive: true); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
-    }
-
-    internal static async Task<FileStream> LockPublicationAsync(string path, CancellationToken token)
-    {
-        for (var attempt = 0; ; attempt++)
-        {
-            token.ThrowIfCancellationRequested();
-            try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-            catch (IOException error) when (attempt < 40 && (error.HResult & 0xffff) == 32)
-            {
-                await Task.Delay(125, token).ConfigureAwait(false);
-            }
-        }
-    }
-
-    internal static async Task DownloadAsync(Stream source, Stream target, long length, CancellationToken token)
-    {
-        var buffer = ArrayPool<byte>.Shared.Rent(81920);
-        try
-        {
-            long remaining = length;
-            while (true)
-            {
-                int read = await source.ReadAsync(buffer.AsMemory(0, buffer.Length), token).ConfigureAwait(false);
-                if (read == 0) break;
-                remaining -= read;
-                if (remaining < 0) throw new InvalidDataException("Roslyn package exceeded the pinned size.");
-                await target.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
-            }
-            if (remaining != 0) throw new InvalidDataException("Roslyn package download was incomplete.");
-        }
-        finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
 
     private static void WritePayloadLengths(string directory)

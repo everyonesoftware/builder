@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows.Threading;
 using Builder.Extensions.Api;
+using Builder.Extensions.Files;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
@@ -44,7 +45,7 @@ public partial class MainWindow
     }
 
     private bool CSharpProjectAllowed(string root) => appliedWorkspaceExtensionIdentity is { } id &&
-        MsBuildLocalFile.DirectoryIdentity(root) == id && (ModeFor(WorkspaceLanguage.CSharp) switch
+        LocalFile.DirectoryIdentity(root) == id && (ModeFor(WorkspaceLanguage.CSharp) switch
         {
             ExtensionMode.AlwaysEnabled => true,
             ExtensionMode.FolderApproval => HasWorkspaceExtensionApproval(root, WorkspaceLanguage.CSharp),
@@ -69,7 +70,7 @@ public partial class MainWindow
                 evidence ??= workspaceExtensionMatches.GetValueOrDefault(WorkspaceLanguage.CSharp)?.FirstPath;
             if (evidence is null) return;
         }
-        if (MsBuildLocalFile.DirectoryIdentity(root) != identity) return;
+        if (LocalFile.DirectoryIdentity(root) != identity) return;
         if (roslynExecutable is not { } executable || !string.Equals(executable, RoslynToolchain.Discover(csharpSettingsDirectory), StringComparison.OrdinalIgnoreCase))
         {
             csharpServerProblem = "C#/.NET: Open View → Extensions → Set up C#/.NET to install Roslyn.";
@@ -155,7 +156,7 @@ public partial class MainWindow
         RefreshExternalExtensionModes(onlyCSharp: true);
         if (appliedWorkspaceExtensionRoot is not { } root || appliedWorkspaceExtensionIdentity is not { } identity ||
             workspaceFolder != appliedWorkspaceExtensionFolder) return;
-        var valid = MsBuildLocalFile.DirectoryIdentity(root) == identity;
+        var valid = LocalFile.DirectoryIdentity(root) == identity;
         var approved = valid && HasWorkspaceExtensionApproval(root, WorkspaceLanguage.CSharp);
         var states = workspaceExtensionStates[root];
         var changed = states.GetValueOrDefault(WorkspaceLanguage.CSharp) != approved;

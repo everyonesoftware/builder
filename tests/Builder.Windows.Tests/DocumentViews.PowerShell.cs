@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using Builder.Extensions.Files;
 using Builder.Extensions.PowerShell;
 using Builder.Windows;
 using Builder.Windows.Extensions;
@@ -62,7 +63,7 @@ internal static partial class DocumentViews
         const string source = PowerShellLspChecks.Source;
         File.WriteAllText(path, source);
         var approval = Directory.CreateDirectory(Path.Combine(settings, "workspace-extension-approvals")).FullName;
-        var identity = MsBuildLocalFile.DirectoryIdentity(workspace)!.Value;
+        var identity = LocalFile.DirectoryIdentity(workspace)!.Value;
         File.WriteAllText(Path.Combine(approval, $"{identity.Volume:x16}-{identity.High:x16}-{identity.Low:x16}.PowerShell"), workspace);
         File.WriteAllText(Path.Combine(settings, "extension-modes.json"), "{\"powershell\":\"Always enabled\"}");
         var window = new MainWindow(settings);

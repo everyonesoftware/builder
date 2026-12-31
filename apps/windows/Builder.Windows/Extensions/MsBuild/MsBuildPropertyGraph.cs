@@ -2,6 +2,7 @@ using System.IO;
 using System.Text;
 using System.Xml;
 using Builder.Core;
+using Builder.Extensions.Files;
 
 namespace Builder.Windows.Extensions;
 
@@ -12,7 +13,7 @@ internal sealed class MsBuildPropertyGraph(string sourcePath, TextDocument sourc
     private const int MaxPreview = 320;
     private const int MaxProjectCandidates = 6;
     private readonly Dictionary<string, ParsedFile?> files = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, MsBuildLocalFile.Identity> identities = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LocalFile.Identity> identities = new(StringComparer.Ordinal);
     private int remainingCharacters = 8 * 1024 * 1024;
 
     private sealed record ParsedFile(Operation[] Operations, bool Incomplete);
@@ -23,7 +24,7 @@ internal sealed class MsBuildPropertyGraph(string sourcePath, TextDocument sourc
     internal MsBuildPropertyTrace Trace(string? preferredProject, string[] openProjects)
     {
         if (MsBuildAnalysis.IsProject(sourcePath)) return ToTrace(sourcePath, Walk(sourcePath, project: true));
-        using var current = MsBuildLocalFile.TryOpen(sourcePath, out var sourceIdentity);
+        using var current = LocalFile.TryOpen(sourcePath, out var sourceIdentity);
         if (preferredProject is not null)
         {
             var preferred = Walk(preferredProject, project: true);
@@ -137,7 +138,7 @@ internal sealed class MsBuildPropertyGraph(string sourcePath, TextDocument sourc
         try
         {
             if (current) return files[path] = source.HasLongLines ? null : Parse(source);
-            using var stream = MsBuildLocalFile.TryOpen(path, out var identity);
+            using var stream = LocalFile.TryOpen(path, out var identity);
             if (stream is null) return null;
             var document = TextDocument.ReadForAnalysis(stream, cancellation);
             if ((remainingCharacters -= document.Text.Length) < 0) return null;
@@ -244,7 +245,7 @@ internal sealed class MsBuildPropertyGraph(string sourcePath, TextDocument sourc
         catch (Exception error) when (error is IOException or ArgumentException or NotSupportedException) { return null; }
     }
 
-    private static bool IsLocalPath(string path) => MsBuildLocalFile.IsLocalPath(path);
+    private static bool IsLocalPath(string path) => LocalFile.IsLocalPath(path);
 
     private static string Clip(string text) => text.Length <= MaxPreview ? text : text[..MaxPreview] + "…";
     private static string? Combine(string? outer, string? inner) => string.IsNullOrWhiteSpace(inner) ? outer :

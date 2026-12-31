@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.Rust;
 
 // Inline rust-project.json payload, independent of how trusted metadata was produced.
 internal sealed record RustWorkspaceGraph(

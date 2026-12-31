@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows.Threading;
 using Builder.Extensions.Api;
 using Builder.Extensions.CSharp;
+using Builder.Extensions.Files;
 using Builder.Windows;
 using Builder.Windows.Extensions;
 
@@ -31,7 +32,7 @@ internal static class CodeStructureChecks
         Write("B/B.csproj", "<Project />");
         Write("B/Two.cs", "class Two { }");
 
-        var identity = MsBuildLocalFile.DirectoryIdentity(folder)!.Value;
+        var identity = LocalFile.DirectoryIdentity(folder)!.Value;
         var space = new LocalExtensionWorkspace(folder, identity);
         using var structure = new CSharpCodeStructure();
         structure.Start(space, new ExtensionGrant(() => true, new object()));
@@ -131,7 +132,7 @@ internal static class CodeStructureChecks
             }
             """);
         var space = new LocalExtensionWorkspace(folder,
-            MsBuildLocalFile.DirectoryIdentity(folder)!.Value);
+            LocalFile.DirectoryIdentity(folder)!.Value);
         using var structure = new CSharpCodeStructure();
         structure.Start(space, new ExtensionGrant(() => true, new object()));
         var detail = structure.DescribeGroupAsync(
@@ -159,7 +160,7 @@ internal static class CodeStructureChecks
         File.WriteAllText(source, "class One { }");
         File.WriteAllText(Path.Combine(folder, "Two.cs"), "class Two { }");
         var space = new LocalExtensionWorkspace(folder,
-            MsBuildLocalFile.DirectoryIdentity(folder)!.Value);
+            LocalFile.DirectoryIdentity(folder)!.Value);
 
         (string Types, int Declarations) Load(string? unsaved = null)
         {

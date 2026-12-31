@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.Versioning;
 using Builder.Core;
+using Builder.Extensions.Files;
 using Builder.Extensions.Json;
 using Builder.Extensions.Lsp;
 using Builder.Windows;
@@ -16,7 +17,7 @@ internal static class ExtensionChecks
         CheckMsBuildAnalysis();
         CheckMsBuildAttributes();
         CheckMsBuildContexts(root);
-        CheckMsBuildLocalFiles(root);
+        CheckLocalFiles(root);
         CheckMsBuildInlayXml();
         var hook = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "Builder.exe"))
         {
@@ -251,7 +252,7 @@ internal static class ExtensionChecks
         Console.WriteLine("PASS exact SDK import XML, default compile rule, true tag anchors, and unsupported forms");
     }
 
-    private static void CheckMsBuildLocalFiles(string root)
+    private static void CheckLocalFiles(string root)
     {
         var real = Directory.CreateDirectory(Path.Combine(root, "real-msbuild-import")).FullName;
         var junction = Path.Combine(root, "redirected-msbuild-import");
@@ -268,13 +269,13 @@ internal static class ExtensionChecks
         try
         {
             var linkedFile = Path.Combine(junction, "Defaults.props");
-            if (TextDocument.Open(linkedFile).Text != source || MsBuildLocalFile.ReadDefinition(path, default).Text != source)
+            if (TextDocument.Open(linkedFile).Text != source || LocalSource.ReadDefinition(path, default).Text != source)
                 throw new InvalidOperationException("The junction fixture and the direct local definition must both be readable by their permitted routes.");
-            using var implicitOpen = MsBuildLocalFile.TryOpen(linkedFile, out _);
+            using var implicitOpen = LocalFile.TryOpen(linkedFile, out _);
             if (implicitOpen is not null) throw new InvalidOperationException("MSBuild must not implicitly traverse a directory junction.");
             try
             {
-                MsBuildLocalFile.ReadDefinition(linkedFile, default);
+                LocalSource.ReadDefinition(linkedFile, default);
                 throw new InvalidOperationException("Navigating from a source link must not traverse a directory junction.");
             }
             catch (IOException) { }

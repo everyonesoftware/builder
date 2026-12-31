@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using Builder.Core;
 using Builder.Extensions.Api;
+using Builder.Extensions.Files;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
@@ -16,10 +17,10 @@ public partial class MainWindow
     public static readonly DependencyProperty WhiteboardTabActionsProperty = WhiteboardTabActionsPropertyKey.DependencyProperty;
     public FrameworkElement? WhiteboardTabActions => (FrameworkElement?)GetValue(WhiteboardTabActionsProperty);
 
-    private MsBuildLocalFile.Identity? whiteboardFolderIdentity;
+    private LocalFile.Identity? whiteboardFolderIdentity;
     private ICodeStructureProvider? codeStructure;
     private IExtensionWorkspace? codeStructureFolder;
-    private (string, MsBuildLocalFile.Identity, ExtensionMode)? codeStructureKey;
+    private (string, LocalFile.Identity, ExtensionMode)? codeStructureKey;
     private ProjectWhiteboardView? ActiveWhiteboard => DocumentTabs.Items.OfType<TabItem>()
         .Select(tab => tab.Content).OfType<ProjectWhiteboardView>().FirstOrDefault();
 
@@ -81,10 +82,10 @@ public partial class MainWindow
     {
         using var root = folder.HoldRoot();
         var parent = Path.GetDirectoryName(path)!;
-        if (folder.Resolve(path) != path || MsBuildLocalFile.DirectoryIdentity(parent) is not { } identity)
+        if (folder.Resolve(path) != path || LocalFile.DirectoryIdentity(parent) is not { } identity)
             throw new IOException("This file is no longer in the folder.");
-        using var pin = MsBuildLocalFile.PinDirectoryPath(parent, identity);
-        using var stream = MsBuildLocalFile.TryOpen(path, out _, ignoreCase: false);
+        using var pin = LocalFile.PinDirectoryPath(parent, identity);
+        using var stream = LocalFile.TryOpen(path, out _, ignoreCase: false);
         if (stream is null) throw new IOException("This file is no longer a regular file.");
         return TextDocument.Read(stream, token);
     }
@@ -97,7 +98,7 @@ public partial class MainWindow
             // "Always enabled" waits until the folder has C# in it, or the user asks to see it.
             (ModeFor(WorkspaceLanguage.CSharp) != ExtensionMode.AlwaysEnabled || codeStructure is not null || ActiveWhiteboard is not null ||
                 workspaceExtensionMatches.ContainsKey(WorkspaceLanguage.CSharp))
-            ? (root, identity, ModeFor(WorkspaceLanguage.CSharp)) : ((string, MsBuildLocalFile.Identity, ExtensionMode)?)null;
+            ? (root, identity, ModeFor(WorkspaceLanguage.CSharp)) : ((string, LocalFile.Identity, ExtensionMode)?)null;
         if (wanted == codeStructureKey) return;
         codeStructure?.Dispose();
         codeStructure = null;

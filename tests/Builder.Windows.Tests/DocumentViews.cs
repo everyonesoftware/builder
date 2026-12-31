@@ -1,4 +1,3 @@
-using Builder.Extensions.CSharp;
 using System.Collections.Specialized;
 using System.Diagnostics;
 using System.IO;
@@ -17,7 +16,9 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Builder.Extensions.CSharp;
 using Builder.Extensions.Compose;
+using Builder.Extensions.Files;
 using Builder.Extensions.Markdown;
 using Builder.Windows;
 using Builder.Windows.Extensions;
@@ -1058,8 +1059,8 @@ internal static partial class DocumentViews
         tabs.SelectedItem = originalTab;
         WaitFor(window, () => parent.IsCompleted && HasDiagnostic(view));
         var aliasRoot = Path.GetDirectoryName(Path.GetDirectoryName(caseAlias))!;
-        if (Directory.Exists(aliasRoot) && MsBuildLocalFile.DirectoryIdentity(aliasRoot) is { } aliasId &&
-            MsBuildLocalFile.DirectoryIdentity(folder.FullName) == aliasId)
+        if (Directory.Exists(aliasRoot) && LocalFile.DirectoryIdentity(aliasRoot) is { } aliasId &&
+            LocalFile.DirectoryIdentity(folder.FullName) == aliasId)
         {
             var reopenAlias = window.OpenStartupPath(aliasRoot);
             WaitFor(window, () => reopenAlias.IsCompleted && HasDiagnostic(view));
@@ -1272,7 +1273,7 @@ internal static partial class DocumentViews
         var moved = parent.FullName + "-moved";
         var inspected = false;
         using var server = new GoLanguageServer(exitsImmediately, exitsImmediately, pinned, approvedSessionOnly: true,
-            approvedIdentity: MsBuildLocalFile.DirectoryIdentity(pinned) ?? throw new InvalidOperationException("Missing Go fixture identity."),
+            approvedIdentity: LocalFile.DirectoryIdentity(pinned) ?? throw new InvalidOperationException("Missing Go fixture identity."),
             isApproved: () =>
             {
                 try
@@ -3543,7 +3544,7 @@ internal static partial class DocumentViews
         File.WriteAllText(latePath, lateText);
         CSharpProjectChecks.RestoreAsync(late, lateProject).GetAwaiter().GetResult();
         var oldApproval = Directory.CreateDirectory(Path.Combine(root, "installed-roslyn", "workspace-extension-approvals"));
-        var identity = MsBuildLocalFile.DirectoryIdentity(fixtureRoot) ?? throw new InvalidOperationException("Fixture identity missing.");
+        var identity = LocalFile.DirectoryIdentity(fixtureRoot) ?? throw new InvalidOperationException("Fixture identity missing.");
         File.WriteAllText(Path.Combine(oldApproval.FullName, $"{identity.Volume:x16}-{identity.High:x16}-{identity.Low:x16}.CSharp"), fixtureRoot);
         var query = window.OpenStartupPath(fixtureRoot);
         WaitFor(window, () => query.IsCompleted, timeoutMs: 60_000);

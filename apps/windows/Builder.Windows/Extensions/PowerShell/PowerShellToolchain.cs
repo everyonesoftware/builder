@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
+using Builder.Extensions.Files;
 
 namespace Builder.Windows.Extensions;
 
@@ -58,7 +59,7 @@ internal static class PowerShellToolchain
             RequireLocalNtfs(candidate);
             using var identity = WindowsIdentity.GetCurrent();
             var user = identity.User ?? throw new IOException("Cannot determine the PowerShell tools owner.");
-            verified.Add(MsBuildLocalFile.PinDirectoryPath(candidate, MsBuildLocalFile.DirectoryIdentity(candidate)
+            verified.Add(LocalFile.PinDirectoryPath(candidate, LocalFile.DirectoryIdentity(candidate)
                 ?? throw new IOException("The PowerShell payload is unavailable.")));
             using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var buffer = new byte[128 * 1024];
@@ -80,12 +81,12 @@ internal static class PowerShellToolchain
                     var name = Path.GetFileName(child);
                     if (expected.Directories.TryGetValue(name, out var nested))
                     {
-                        verified.Add(MsBuildLocalFile.PinDirectory(child));
+                        verified.Add(LocalFile.PinDirectory(child));
                         CheckDirectory(child, nested);
                     }
                     else if (expected.Files.TryGetValue(name, out var file))
                     {
-                        var stream = MsBuildLocalFile.TryOpen(child, out _, ignoreCase: false, pin: true)
+                        var stream = LocalFile.TryOpen(child, out _, ignoreCase: false, pin: true)
                             ?? throw new IOException("A PowerShell payload file is unavailable.");
                         verified.Add(stream);
                         RequireSealed(new FileInfo(child).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner),
@@ -112,7 +113,7 @@ internal static class PowerShellToolchain
 
     private static void RequireLocalNtfs(string path)
     {
-        if (!MsBuildLocalFile.IsLocalPath(path) || new DriveInfo(Path.GetPathRoot(path)!) is not
+        if (!LocalFile.IsLocalPath(path) || new DriveInfo(Path.GetPathRoot(path)!) is not
             { DriveType: DriveType.Fixed, DriveFormat: "NTFS" })
             throw new IOException("PowerShell Editor Services tools require a local NTFS volume.");
     }
@@ -130,13 +131,6 @@ internal static class PowerShellToolchain
             throw new IOException("The PowerShell payload does not have the required read-only tool permissions.");
     }
 
-    internal static bool NormalizePayloadOwner(FileSystemSecurity security, SecurityIdentifier user)
-    {
-        if (user.Equals(security.GetOwner(typeof(SecurityIdentifier)))) return false;
-        security.SetOwner(user);
-        return true;
-    }
-
     private static void NormalizeChildOwners(DirectoryInfo directory, SecurityIdentifier user, CancellationToken cancellation)
     {
         foreach (var entry in directory.EnumerateFileSystemInfos())
@@ -147,13 +141,13 @@ internal static class PowerShellToolchain
             if (entry is DirectoryInfo child)
             {
                 var security = child.GetAccessControl(AccessControlSections.Owner);
-                if (NormalizePayloadOwner(security, user)) child.SetAccessControl(security);
+                if (LocalInstall.NormalizeOwner(security, user)) child.SetAccessControl(security);
                 NormalizeChildOwners(child, user, cancellation);
             }
             else if (entry is FileInfo file)
             {
                 var security = file.GetAccessControl(AccessControlSections.Owner);
-                if (NormalizePayloadOwner(security, user)) file.SetAccessControl(security);
+                if (LocalInstall.NormalizeOwner(security, user)) file.SetAccessControl(security);
             }
         }
     }
@@ -161,7 +155,7 @@ internal static class PowerShellToolchain
     private static DirectorySecurity PrivatePayloadAcl(SecurityIdentifier user, FileSystemRights rights)
     {
         var security = new DirectorySecurity();
-        NormalizePayloadOwner(security, user);
+        LocalInstall.NormalizeOwner(security, user);
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         security.AddAccessRule(new FileSystemAccessRule(user, rights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
             PropagationFlags.None, AccessControlType.Allow));
@@ -220,13 +214,13 @@ internal static class PowerShellToolchain
         foreach (var parent in new[] { settings, Path.Combine(settings, "tools"), directory })
         {
             Directory.CreateDirectory(parent);
-            if (MsBuildLocalFile.DirectoryIdentity(parent) is null) throw new IOException("The PowerShell tools location is redirected.");
+            if (LocalFile.DirectoryIdentity(parent) is null) throw new IOException("The PowerShell tools location is redirected.");
         }
         // Pin the settings root rather than the tools directory itself: Windows needs
         // write sharing on the destination parent to publish the staged directory.
-        using var pins = MsBuildLocalFile.PinDirectoryPath(settings, MsBuildLocalFile.DirectoryIdentity(settings)
+        using var pins = LocalFile.PinDirectoryPath(settings, LocalFile.DirectoryIdentity(settings)
             ?? throw new IOException("The PowerShell settings location is unavailable."));
-        var installIdentity = MsBuildLocalFile.DirectoryIdentity(directory)
+        var installIdentity = LocalFile.DirectoryIdentity(directory)
             ?? throw new IOException("The PowerShell tools location is unavailable.");
         var staging = Path.Combine(directory, $".install-{Guid.NewGuid():N}");
         var candidate = Path.Combine(staging, VersionDirectory);
@@ -251,16 +245,16 @@ internal static class PowerShellToolchain
             payloadDirectory.SetAccessControl(PrivatePayloadAcl(user, SealedRights));
             using (Verify(candidate, cancellation)) { }
 
-            using (await RoslynToolchain.LockPublicationAsync(Path.Combine(directory, ".install.lock"), cancellation).ConfigureAwait(false))
+            using (await LocalInstall.LockPublicationAsync(Path.Combine(directory, ".install.lock"), cancellation).ConfigureAwait(false))
             {
                 cancellation.ThrowIfCancellationRequested();
-                if (MsBuildLocalFile.DirectoryIdentity(directory) != installIdentity)
+                if (LocalFile.DirectoryIdentity(directory) != installIdentity)
                     throw new IOException("The PowerShell tools location changed during installation.");
                 if (!reinstall && Discover(settings, cancellation) is { } winner) return winner;
                 var movedPrevious = Directory.Exists(destination);
                 if (movedPrevious)
                 {
-                    if (MsBuildLocalFile.DirectoryIdentity(destination) is null) throw new IOException("The old PowerShell installation is redirected.");
+                    if (LocalFile.DirectoryIdentity(destination) is null) throw new IOException("The old PowerShell installation is redirected.");
                     Directory.Move(destination, previous);
                 }
                 try
@@ -294,7 +288,7 @@ internal static class PowerShellToolchain
         await using var file = new FileStream(zipPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
             81920, FileOptions.Asynchronous | FileOptions.DeleteOnClose);
         await using (var source = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false))
-            await RoslynToolchain.DownloadAsync(source, file, package.Size, cancellation).ConfigureAwait(false);
+            await LocalInstall.CopyExactlyAsync(source, file, package.Size, cancellation).ConfigureAwait(false);
         file.Position = 0;
         var actual = await SHA256.HashDataAsync(file, cancellation).ConfigureAwait(false);
         if (!actual.AsSpan().SequenceEqual(Convert.FromHexString(package.Sha256)))

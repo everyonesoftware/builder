@@ -1,5 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <PackageReference Include="Tomlyn" Version="[0.19.0]" />
+    <None Update="Tomlyn.LICENSE.txt" TargetPath="ThirdPartyLicenses/Tomlyn.txt"
+          CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Builder.Extensions.Files/Builder.Extensions.Files.csproj" />
     <ProjectReference Include="../Builder.Extensions.Api/Builder.Extensions.Api.csproj" />
     <ProjectReference Include="../Builder.Extensions.Lsp/Builder.Extensions.Lsp.csproj" />
     <InternalsVisibleTo Include="Builder" />

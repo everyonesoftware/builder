@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using Builder.Extensions.Rust;
 using Builder.Windows.Extensions;
 
 internal static class RustToolchainChecks
