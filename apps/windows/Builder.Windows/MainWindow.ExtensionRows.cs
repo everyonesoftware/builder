@@ -79,17 +79,7 @@ public partial class MainWindow
             return mark;
         }
 
-        var drawing = new DrawingGroup();
-        foreach (var shape in icon.Shapes)
-        {
-            var pen = shape.Stroke is null ? null : new Pen(Brush(shape.Stroke), shape.StrokeWidth)
-                { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
-            drawing.Children.Add(new GeometryDrawing(shape.Fill is null ? null : Brush(shape.Fill), pen, Geometry.Parse(shape.Path)));
-        }
-        var image = new DrawingImage(drawing);
-        image.Freeze();
-        return new Image { Source = image, Style = (Style)FindResource("ExtensionIcon") };
-
-        static SolidColorBrush Brush(string color) => new((Color)ColorConverter.ConvertFromString(color));
+        return new Image
+            { Source = ExtensionArtwork.Draw(icon), Style = (Style)FindResource("ExtensionIcon") };
     }
 }

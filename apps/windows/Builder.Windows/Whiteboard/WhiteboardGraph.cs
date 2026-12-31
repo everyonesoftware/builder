@@ -10,6 +10,7 @@ internal sealed record MapNode(string Id, string? Parent, string Name, MapKind K
     /// <summary>The extension's own word for this, such as "C# project".</summary>
     internal string Label { get; init; } = Kind.ToString();
     internal bool IsTestProject { get; init; }
+    internal ExtensionIcon? Icon { get; init; }
     public override string ToString() => Name;
 }
 internal sealed record MapEdge(string From, string To, string Verb, int Count = 1)
@@ -39,7 +40,8 @@ internal sealed record WhiteboardGraph(IReadOnlyDictionary<string, MapNode> Node
                 CodeItemShape.Type => MapKind.Type,
                 CodeItemShape.Function => MapKind.Function,
                 _ => MapKind.Member,
-            }, item.Detail, item.Source) { Label = item.Kind });
+            }, item.Detail, item.Source)
+                { Label = item.Kind, Icon = detail?.KindIcons?.GetValueOrDefault(item.Kind) });
         var edges = top.Links.Concat(detail?.Links ?? []).Where(link => nodes.ContainsKey(link.FromId) && nodes.ContainsKey(link.ToId))
             .Select(link => new MapEdge(link.FromId, link.ToId, link.Kind switch
             {

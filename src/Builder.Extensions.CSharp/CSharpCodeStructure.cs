@@ -122,7 +122,8 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
     {
         var current = await CurrentAsync(cancellation);
         return current.Projects.TryGetValue(groupId, out var project)
-            ? new([], project.Items, project.Links, current.Top.Notice) : null;
+            ? new([], project.Items, project.Links, current.Top.Notice, CSharpTypeIcons.ByKind)
+            : null;
     }
 
     public void Dispose()

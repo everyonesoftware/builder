@@ -14,7 +14,9 @@ namespace Builder.Windows;
 
 internal sealed class ProjectWhiteboardView : UserControl, IDisposable
 {
-    private const double CardWidth = 211, CardHeight = 79, ProjectCardHeight = 50, GapX = 80, GapY = 59, MapPadding = 30, DropGap = 16;
+    private const double IconSize = 16, IconGap = 7;
+    private const double CardWidth = 211, CardHeight = 36, ProjectCardHeight = 50,
+        GapX = 80, GapY = 59, MapPadding = 30, DropGap = 16;
     private readonly OverviewCanvas canvas = new() { Focusable = true, ClipToBounds = true };
     private readonly Canvas world = new();
     private readonly ScaleTransform scale = new();
@@ -26,7 +28,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
     private readonly Dictionary<string, (Button Card, Rect Box)> cards = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Rect> placements = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, (Point Point, bool Pinned)>> savedLayouts = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, TextBlock> pinLabels = new(StringComparer.Ordinal);
     private readonly List<(string From, string To, EdgeEnd End, bool Reciprocal, Shape[] Shapes)> lines = [];
     private ImmutableStack<Scene> trail = ImmutableStack<Scene>.Empty;
     private NavigationState? pendingNavigationState;
@@ -364,7 +365,6 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         completedCardClick = null;
         world.Children.Clear();
         cards.Clear();
-        pinLabels.Clear();
         lines.Clear();
         crumbs.Children.Clear();
         canvas.ContextMenu = null;
@@ -430,7 +430,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         if (nodes.Length == 0) return;
         var saved = savedLayouts.GetValueOrDefault(scope);
         var columns = nodes.Length > 24 ? (int)Math.Ceiling(Math.Sqrt(nodes.Length * .7)) : Math.Min(nodes.Length, nodes.Length > 8 ? 4 : nodes.Length > 3 ? 3 : 2);
-        var size = new Size(CardWidth, scope == WhiteboardGraph.Root ? ProjectCardHeight : CardHeight);
+        var size = scope == WhiteboardGraph.Root
+            ? new Size(CardWidth, ProjectCardHeight) : new Size(WidthFor(nodes), CardHeight);
         var gaps = new Vector(GapX, GapY);
         // Keep the default positions stable when returning with a saved camera. Fit and resize
         // only move the camera; resetting the overview can choose a new arrangement.
@@ -467,7 +468,8 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             var rect = placements[node.Id];
             var card = new Button
             {
-                Content = CardContent(node), Width = rect.Width, Height = rect.Height, Padding = new(11, 5, 10, 5),
+                Content = CardContent(node), Width = rect.Width, Height = rect.Height,
+                Padding = node.Kind == MapKind.Project ? new(11, 5, 10, 5) : new(9, 0, 9, 0),
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,
                 ToolTip = $"{node.Name} — {Kind(node)}\n{node.Detail}",
             };
@@ -478,7 +480,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             }
             else card.SetResourceReference(BackgroundProperty, "SolidBackgroundFillColorSecondaryBrush");
             AutomationProperties.SetName(card, $"{node.Name}, {Kind(node)}");
-            if (node.Kind == MapKind.Project) SetProjectCardDetails(card, node);
+            SetCardDetails(card, node);
             var menu = new ContextMenu();
             menu.Opened += (_, _) => PopulateCardMenu(menu, card, node);
             card.ContextMenu = menu;
@@ -530,19 +532,39 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
             return row;
         }
 
-        var label = new StackPanel();
-        var kind = new TextBlock { Text = Kind(node).ToUpperInvariant(), FontSize = 9.5, TextTrimming = TextTrimming.CharacterEllipsis };
-        kind.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
-        label.Children.Add(kind);
-        pinLabels[node.Id] = kind;
-        if (IsPinned(node.Id)) kind.Text += " · PINNED";
-        name.Margin = new(0, 3, 0, 3);
-        label.Children.Add(name);
-        label.Children.Add(new TextBlock { Text = node.Detail, FontSize = 10.5, TextTrimming = TextTrimming.CharacterEllipsis });
-        return label;
+        var title = new DockPanel();
+        name.FontSize = 12.5;
+        name.VerticalAlignment = VerticalAlignment.Center;
+        if (node.Icon is { } artwork)
+        {
+            var mark = new Image
+            {
+                Source = ExtensionArtwork.Draw(artwork), Width = IconSize, Height = IconSize,
+                Margin = new(0, 0, IconGap, 0), IsHitTestVisible = false,
+            };
+            DockPanel.SetDock(mark, Dock.Left);
+            title.Children.Add(mark);
+        }
+        title.Children.Add(name);
+        return title;
     }
 
-    private void SetProjectCardDetails(Button card, MapNode node)
+    // Wide enough for the longest name on the board, within limits.
+    private static double WidthFor(MapNode[] nodes)
+    {
+        var longest = 0d;
+        foreach (var node in nodes)
+        {
+            var name = new TextBlock
+                { Text = node.Name, FontWeight = FontWeights.SemiBold, FontSize = 12.5 };
+            name.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+            longest = Math.Max(longest, name.DesiredSize.Width);
+        }
+        // Room for the icon, the padding and the border.
+        return Math.Clamp(Math.Ceiling(longest) + IconSize + IconGap + 22, 120, 260);
+    }
+
+    private void SetCardDetails(Button card, MapNode node)
     {
         var type = node.Label;
         if (IsPinned(node.Id)) type += " · Pinned";
@@ -1157,8 +1179,7 @@ internal sealed class ProjectWhiteboardView : UserControl, IDisposable
         }
         Place(id, drop, pinned: true);
         var node = graph.Nodes[id];
-        if (node.Kind == MapKind.Project) SetProjectCardDetails(card.Card, node);
-        else pinLabels[id].Text = Kind(node).ToUpperInvariant() + " · PINNED";
+        SetCardDetails(card.Card, node);
         resetLayout.IsEnabled = true;
         if (settlingOffsets.Count != 0 && SystemParameters.ClientAreaAnimation) AnimateSettle((id, point));
         else { settlingOffsets.Clear(); RedrawMovedBoard(); }
