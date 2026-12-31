@@ -82,7 +82,7 @@ internal static class WhiteboardChecks
         Write("Empty/Empty.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>");
         Write("Not.Tests/Not.Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><IsTestProject>false</IsTestProject></PropertyGroup></Project>");
         Write("Tools.Tests/Tools.Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"/>");
-        Write("App/Entry.cs", "// This comment keeps the declaration at a nonzero offset.\nclass Entry { void Run() { } }");
+        Write("App/Entry.cs", "// This comment keeps the declaration at a nonzero offset.\nclass Entry { class Run { } }");
         Write("App/Shapes.cs", "namespace App.Shapes { interface IShape { } class Shape : IShape { } class Circle : Shape { public int Radius; public Circle(int r) { } } }");
         Write("App/Parts/Feature.cs", "partial class Feature { }");
         Write("App/Other/Feature.cs", "partial class Feature { }");
@@ -315,23 +315,20 @@ internal static class WhiteboardChecks
                     PumpUntil(() => board.Graph!.Nodes.ContainsKey(entryId), "unlocking the source adds it without a file change notification");
                     var appGraph = board.Graph!;
                     var inApp = appGraph.Children(appOverview.Id);
-                    Require(inApp.Count(n => n.Name == "Feature") == 1 && inApp.Any(n => n is { Name: "App.Shapes", Label: "Namespace", Kind: MapKind.Group }) &&
+                    Require(inApp.Count(n => n.Name == "Feature") == 1 && inApp.All(n => n.Kind == MapKind.Type) &&
                         !appGraph.Nodes.Values.Any(n => n.Name is "OwnedByNested" or "OwnedByBroken" or "MustNotAppear" or "External"),
-                        "a project holds its namespaces and types, merges partial types and skips nested projects and build output");
-                    var space = inApp.Single(n => n.Name == "App.Shapes");
-                    var shapes = appGraph.Children(space.Id);
-                    string Id(string name) => shapes.Single(n => n.Name == name).Id;
+                        "a project holds its types, merges partial types and skips nested projects and build output");
+                    string Id(string name) => inApp.Single(n => n.Name == name).Id;
                     Require(appGraph.Edges.Contains(new MapEdge(Id("Circle"), Id("Shape"), "Inherits")) &&
                         appGraph.Edges.Contains(new MapEdge(Id("Shape"), Id("IShape"), "Implements")),
                         "declared base types and interfaces are linked");
-                    Require(appGraph.Children(Id("Circle")).Select(n => (n.Name, n.Label)).Order().SequenceEqual(
-                        [("Circle(int)", "Constructor"), ("Radius", "Field")]), "types hold their members");
+                    Require(appGraph.Children(Id("Circle")).Count == 0 &&
+                        appGraph.Children(entryId).Single() is { Name: "Run", Kind: MapKind.Type },
+                        "a type holds its nested types, not its members");
                     var reference = Actions("Entry, Class");
                     Require(reference.Any(a => AutomationProperties.GetName(a) == "Open source: Entry.cs"), "a type offers its source");
-                    Click("App.Shapes, Namespace");
-                    Click("Open App.Shapes");
-                    Require(Find("Circle, Class").IsEnabled && Find("IShape, Interface").IsEnabled, "namespaces can be drilled into");
-                    Click("Return to the previous view");
+                    Require(Find("Circle, Class").IsEnabled && Find("IShape, Interface").IsEnabled,
+                        "types from a namespace are on the project's board");
                     Click("Return to the previous view");
                     var follow = Actions("App, C# project").Single(action => AutomationProperties.GetName(action).StartsWith("References · ", StringComparison.Ordinal));
                     follow.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, follow));
@@ -351,7 +348,7 @@ internal static class WhiteboardChecks
                     Click("Open App");
                     Click("Entry, Class");
                     Click("Open Entry");
-                    Require(Find("Run(), Method").IsEnabled, "members can be drilled into");
+                    Require(Find("Run, Class").IsEnabled, "nested types can be drilled into");
                     Click("Zoom in");
                     var beforeUp = Camera();
                     Click("Return to the previous view");
@@ -361,7 +358,7 @@ internal static class WhiteboardChecks
                     PumpUntil(() => board.Scope == entryId, "Back restores the type");
                     Layout();
                     Require(Camera() == beforeUp, "Back restores the child camera");
-                    Require(PressMouseButton(Find("Run(), Method"), MouseButton.XButton2) && board.Scope == appOverview.Id,
+                    Require(PressMouseButton(Find("Run, Class"), MouseButton.XButton2) && board.Scope == appOverview.Id,
                         "Forward redoes the explicit Up");
 
                     CheckModelRefresh();
@@ -371,7 +368,7 @@ internal static class WhiteboardChecks
                     {
                         Click("Entry, Class");
                         Click("Open Entry");
-                        Click("Run(), Method");
+                        Click("Run, Class");
                         Click("Zoom in");
                         var scene = board.CaptureNavigationState()!.Scene;
                         Write("AAA/Added.csproj", "<Project />");
@@ -382,10 +379,10 @@ internal static class WhiteboardChecks
                         Layout();
                         Require(board.CaptureNavigationState()!.Scene == scene, "a model change keeps the scope, selection and camera");
 
-                        model.DocumentChanged(entryPath, "class Entry { void Run() { } void Unsaved() { } }");
-                        PumpUntil(() => board.Graph!.Children(entryId).Any(n => n.Name == "Unsaved()"), "unsaved text is mapped");
+                        model.DocumentChanged(entryPath, "class Entry { class Run { } class Unsaved { } }");
+                        PumpUntil(() => board.Graph!.Children(entryId).Any(n => n.Name == "Unsaved"), "unsaved text is mapped");
                         model.DocumentChanged(entryPath, null);
-                        PumpUntil(() => !board.Graph!.Children(entryId).Any(n => n.Name == "Unsaved()"), "discarding the text returns to the file");
+                        PumpUntil(() => !board.Graph!.Children(entryId).Any(n => n.Name == "Unsaved"), "discarding the text returns to the file");
 
                         var appManifest = Path.Combine(workspace.FullName, "App", "App.csproj");
                         using (File.Open(appManifest, FileMode.Open, FileAccess.Read, FileShare.None))

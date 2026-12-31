@@ -12,7 +12,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Builder.Extensions.CSharp;
 
 /// <summary>
-/// Projects, namespaces, types and members, read from project files and source text. It never evaluates,
+/// Projects and their types, read from project files and source text. It never evaluates,
 /// restores or builds anything, so unusual build settings (conditions, imports, globs) aren't reflected.
 /// </summary>
 internal sealed class CSharpCodeStructure : ICodeStructureProvider
@@ -58,13 +58,12 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
     // Completes once there is nothing left to do, including what callers don't wait for.
     internal Task Settled { get { lock (gate) return work; } }
 
-    private sealed record Project(CodeGroup Group, List<CodeGroup> Namespaces, List<CodeItem> Items, List<CodeLink> Links);
+    private sealed record Project(CodeGroup Group, List<CodeItem> Items, List<CodeLink> Links);
     // A file's text as last read, a hash of it, and the parsed form once something has needed it.
     private sealed record Source(string Text, string Hash, SyntaxTree? Tree = null);
     // A project's declarations, and the path and content of each file they came from.
     private sealed record Declared(string[] Inputs, Project Project, bool Partial);
-    private sealed record Cached(string[] Inputs, List<CodeGroup> Namespaces, List<CodeItem> Items,
-        List<CodeLink> Links);
+    private sealed record Cached(string[] Inputs, List<CodeItem> Items, List<CodeLink> Links);
     private sealed record Cache(string Version, Dictionary<string, Cached> Projects);
     private sealed record Model(CodeGroupDetail Top, IReadOnlyDictionary<string, Project> Projects)
     {
@@ -72,7 +71,7 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
 
         internal bool SameAs(Model other) => Same(Top, other.Top) && Projects.Count == other.Projects.Count &&
             Projects.All(pair => other.Projects.TryGetValue(pair.Key, out var project) &&
-                pair.Value.Namespaces.SequenceEqual(project.Namespaces) && pair.Value.Items.SequenceEqual(project.Items) &&
+                pair.Value.Items.SequenceEqual(project.Items) &&
                 pair.Value.Links.SequenceEqual(project.Links));
 
         private static bool Same(CodeGroupDetail a, CodeGroupDetail b) =>
@@ -123,7 +122,7 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
     {
         var current = await CurrentAsync(cancellation);
         return current.Projects.TryGetValue(groupId, out var project)
-            ? new(project.Namespaces, project.Items, project.Links, current.Top.Notice) : null;
+            ? new([], project.Items, project.Links, current.Top.Notice) : null;
     }
 
     public void Dispose()
@@ -310,7 +309,7 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
             Parsing, cancellationToken: CancellationToken.None);
         var count = 0;
         var partial = false;
-        var project = new Project(new("warm", null, "warm", "", ""), [], [], []);
+        var project = new Project(new("warm", null, "warm", "", ""), [], []);
         if (!token.IsCancellationRequested)
             Declare(project, [tree], ref count, ref partial, CancellationToken.None);
     }
@@ -435,7 +434,7 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
             var target = Setting("TargetFramework") ?? Setting("TargetFrameworks");
             var relative = Path.GetRelativePath(folder.Root, path);
             var project = new Project(new("project:" + path, null, name, test ? "C# test project" : "C# project",
-                target is null ? relative : target + " · " + relative, new(path), test), [], [], []);
+                target is null ? relative : target + " · " + relative, new(path), test), [], []);
             projects.Add(project.Group.Id, project);
             AddReferences(path, xml, found.ContainsKey, links, ref partial);
 
@@ -469,7 +468,7 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
             var known = declared.TryGetValue(id, out var last) && !last.Partial &&
                 last.Inputs.SequenceEqual(inputs) ? last.Project
                 : stored.TryGetValue(id, out var saved) && saved.Inputs.SequenceEqual(inputs)
-                    ? new Project(project.Group, saved.Namespaces, saved.Items, saved.Links) : null;
+                    ? new Project(project.Group, saved.Items, saved.Links) : null;
             var truncated = false;
             if (known is not null && itemCount + known.Items.Count <= MaxItems)
             {
@@ -488,7 +487,7 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
             if (onDisk && !truncated &&
                 !(stored.TryGetValue(id, out var kept) && kept.Inputs.SequenceEqual(inputs)))
             {
-                stored[id] = new([.. inputs], project.Namespaces, project.Items, project.Links);
+                stored[id] = new([.. inputs], project.Items, project.Links);
                 storedChanged = true;
             }
         }
@@ -691,7 +690,6 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
         var compilation = CSharpCompilation.Create(null, trees); // A file name needn't be a valid assembly name.
         var types = new Dictionary<INamedTypeSymbol, string>(SymbolEqualityComparer.Default);
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        var namespaces = new HashSet<string>(StringComparer.Ordinal);
         foreach (var tree in trees)
         {
             var semantics = compilation.GetSemanticModel(tree);
@@ -703,7 +701,9 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
                 if (!types.TryGetValue(type, out var id))
                 {
                     if (count == MaxItems) { partial = true; return; }
-                    var parent = type.ContainingType is { } outer && types.TryGetValue(outer, out var outerId) ? outerId : Namespace(type);
+                    // A nested type sits inside the type that declares it.
+                    var parent = type.ContainingType is { } outer &&
+                        types.TryGetValue(outer, out var outerId) ? outerId : project.Group.Id;
                     id = project.Group.Id + ":type:" + type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "`" + type.Arity;
                     if (!ids.Add(id)) continue;
                     types.Add(type, id);
@@ -713,9 +713,6 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
                     project.Items.Add(new(id, parent, shortName, CodeItemShape.Type, kind, "", location));
                     count++;
                 }
-                if (declaration is TypeDeclarationSyntax container) Members(container, id, ref count, ref partial);
-                else if (declaration is EnumDeclarationSyntax values)
-                    foreach (var value in values.Members) Add(value, id, value.Identifier, "", CodeItemShape.Member, "Enum value", ref count, ref partial);
             }
         }
         foreach (var (type, id) in types.OrderBy(pair => pair.Value, StringComparer.Ordinal))
@@ -727,56 +724,6 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
                     project.Links.Add(new(id, contractId, type.TypeKind == TypeKind.Interface ? CodeLinkKind.Inherits : CodeLinkKind.Implements));
         }
         LinkTypes(project, compilation, trees, types, ref partial, token);
-
-        string Namespace(INamedTypeSymbol type)
-        {
-            if (type.ContainingNamespace is not { IsGlobalNamespace: false } space) return project.Group.Id;
-            var name = space.ToDisplayString();
-            var id = project.Group.Id + ":namespace:" + name;
-            if (namespaces.Add(id)) project.Namespaces.Add(new(id, project.Group.Id, name, "Namespace", ""));
-            return id;
-        }
-
-        void Members(TypeDeclarationSyntax type, string id, ref int count, ref bool partial)
-        {
-            foreach (var member in type.Members)
-                switch (member)
-                {
-                    case MethodDeclarationSyntax method:
-                        Add(method, id, method.Identifier, Parameters(method.ParameterList), CodeItemShape.Function, "Method", ref count, ref partial);
-                        break;
-                    case ConstructorDeclarationSyntax constructor:
-                        Add(constructor, id, constructor.Identifier, Parameters(constructor.ParameterList), CodeItemShape.Function, "Constructor", ref count, ref partial);
-                        break;
-                    case PropertyDeclarationSyntax property:
-                        Add(property, id, property.Identifier, "", CodeItemShape.Member, "Property", ref count, ref partial);
-                        break;
-                    case EventDeclarationSyntax declared:
-                        Add(declared, id, declared.Identifier, "", CodeItemShape.Member, "Event", ref count, ref partial);
-                        break;
-                    case BaseFieldDeclarationSyntax field:
-                        foreach (var variable in field.Declaration.Variables)
-                            Add(variable, id, variable.Identifier, "", CodeItemShape.Member,
-                                field is EventFieldDeclarationSyntax ? "Event" : "Field", ref count, ref partial);
-                        break;
-                }
-        }
-
-        void Add(SyntaxNode node, string parent, SyntaxToken identifier, string parameters, CodeItemShape shape, string kind,
-            ref int count, ref bool partial)
-        {
-            if (identifier.ValueText.Length == 0) return;
-            if (count == MaxItems) { partial = true; return; }
-            var name = identifier.ValueText + parameters;
-            // Position changes when unrelated declarations are edited, so it isn't part of the identity.
-            var id = parent + ":member:" + name;
-            for (var i = 2; !ids.Add(id); i++) id = parent + ":member:" + name + ":" + i;
-            project.Items.Add(new(id, parent, name, shape, kind, "", Location(identifier)));
-            count++;
-        }
-
-        static string Parameters(ParameterListSyntax list) =>
-            "(" + string.Join(", ", list.Parameters.Select(p => p.Type?.ToString() ?? p.Identifier.ValueText)) + ")";
 
         static CodeLocation Location(SyntaxToken token)
         {
