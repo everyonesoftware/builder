@@ -211,6 +211,9 @@ internal static class WhiteboardLayout
 
     internal static Rect[] Place(MapNode[] cards, MapEdge[] edges, int columns, Size size, Vector gaps, bool flow = true)
     {
+        if (flow && edges.Length != 0 &&
+            cards.Length is > 24 and <= WhiteboardStressLayout.MaxCards)
+            return WhiteboardStressLayout.Place(cards, edges, size, gaps);
         if (cards.Length > 24 && edges.Length != 0) return PlaceGroups(cards, edges, size, gaps, flow);
         var stepX = size.Width + gaps.X;
         var stepY = size.Height + gaps.Y;

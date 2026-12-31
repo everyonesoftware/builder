@@ -770,6 +770,28 @@ internal static class WhiteboardChecks
         Require(fanBoxes.Max(b => b.Bottom) - fanBoxes.Min(b => b.Top) < 1300 && fanBoxes.Skip(1).All(b => b.X > fanBoxes[0].X),
             "a broad dependency fan uses canvas width instead of a single tall column");
 
+        // A large board: two chains, a hub, and cards with no links at all.
+        var many = Enumerable.Range(0, 60)
+            .Select(i => new MapNode($"m{i}", "project", $"m{i}", MapKind.Type, "")).ToArray();
+        var ties = Enumerable.Range(1, 19).Select(i => (From: 0, To: i))
+            .Concat(Enumerable.Range(21, 14).Select(i => (From: i - 1, To: i)))
+            .Concat(Enumerable.Range(36, 14).Select(i => (From: i - 1, To: i)))
+            .Select(e => new MapEdge(many[e.From].Id, many[e.To].Id, "Uses type")).ToArray();
+        var large = WhiteboardLayout.Place(many, ties, 7, new(160, 36), new(80, 59));
+        var again = WhiteboardLayout.Place(many, ties, 7, new(160, 36), new(80, 59));
+        Require(large.SequenceEqual(again), "a large board is laid out the same way every time");
+        for (var i = 0; i < large.Length; i++)
+        for (var j = i + 1; j < large.Length; j++)
+        {
+            var padded = large[i];
+            padded.Inflate(15, 15);
+            Require(!padded.IntersectsWith(large[j]), "a large board keeps its cards apart");
+        }
+        double Apart(int a, int b) => (large[a].TopLeft - large[b].TopLeft).Length;
+        Require(ties.Average(e => Apart(int.Parse(e.From[1..]), int.Parse(e.To[1..]))) <
+            Enumerable.Range(0, 49).Average(i => Apart(i, (i + 25) % 50)) * .6,
+            "linked cards sit much closer together than cards in general");
+
         var cards = Enumerable.Range(0, 12).Select(i => new MapNode(i.ToString(), null, i.ToString(), MapKind.Function, "")).ToArray();
         var edges = (from a in cards from b in cards where a != b select new MapEdge(a.Id, b.Id, "Calls", a == cards[0] ? 9 : 1)).ToArray();
         var boxes = WhiteboardLayout.Place(cards, edges, 4, new(211, 79), new(80, 59));
