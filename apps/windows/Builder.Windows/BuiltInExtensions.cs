@@ -1,6 +1,7 @@
 using Builder.Extensions.Api;
 using Builder.Extensions.Compose;
 using Builder.Extensions.CSharp;
+using Builder.Extensions.Go;
 using Builder.Extensions.Json;
 using Builder.Extensions.Lsp;
 using Builder.Extensions.Markdown;
@@ -20,5 +21,5 @@ internal static class BuiltInExtensions
     internal static ILanguageServerExtension ProjectServer { get; } = new CSharpExtension();
 
     internal static IReadOnlyList<ISnapshotLanguageExtension> SnapshotServers { get; } =
-        [new PowerShellExtension(), new RustExtension()];
+        [new GoExtension(), new PowerShellExtension(), new RustExtension()];
 }

@@ -1,5 +1,5 @@
 using System.IO;
-using Builder.Windows.Extensions;
+using Builder.Extensions.Go;
 
 internal static class GoToolchainChecks
 {

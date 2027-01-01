@@ -19,7 +19,6 @@ public partial class MainWindow
     private string extensionModesFile = "";
     private string? extensionModesSnapshot;
     private bool syncingExtensionModes;
-    internal Func<bool>? ConfirmAlwaysEnabledGo { get; set; }
     internal Func<bool>? ConfirmAlwaysEnabledProjectServer { get; set; }
 
     private static string ExtensionModeKey(string language) => language switch
@@ -210,21 +209,19 @@ public partial class MainWindow
         var changed = workspaceLanguages.Where(entry => ModeFor(entry.Language) != next[entry.Language]).ToArray();
         if (changed.Length == 0) return false;
         var expected = extensionModesSnapshot;
-        var alwaysGo = ModeFor(WorkspaceLanguage.Go) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.Go] == ExtensionMode.AlwaysEnabled;
         var alwaysProject = ModeFor(projectLanguage) != ExtensionMode.AlwaysEnabled && next[projectLanguage] == ExtensionMode.AlwaysEnabled;
         var alwaysSnapshot = snapshotLanguages.Where(language =>
             ModeFor(language.Id) != ExtensionMode.AlwaysEnabled &&
             next[language.Id] == ExtensionMode.AlwaysEnabled).ToArray();
-        if (alwaysGo || alwaysProject || alwaysSnapshot.Length > 0)
+        if (alwaysProject || alwaysSnapshot.Length > 0)
         {
             SyncExtensionModeControls();
-            var names = string.Join(", ", new[] { alwaysGo ? "Go" : null, alwaysProject ? projectExtension.Name : null }
+            var names = string.Join(", ", new[] { alwaysProject ? projectExtension.Name : null }
                 .OfType<string>().Concat(alwaysSnapshot.Select(language => language.Name)));
-            var consequences = (alwaysGo ? "Go runs your Go toolchain. Standalone Go files still require separate approval.\n\n" : "") +
-                (alwaysProject ? $"{projectExtension.TrustHint}\n\n" : "") +
+            var consequences = (alwaysProject ? $"{projectExtension.TrustHint}\n\n" : "") +
                 string.Concat(alwaysSnapshot.Select(language => $"{language.Extension.TrustHint} " +
                     $"Standalone {language.Name} files still require separate approval.\n\n"));
-            var confirm = alwaysGo ? ConfirmAlwaysEnabledGo : alwaysProject ? ConfirmAlwaysEnabledProjectServer : ConfirmAlwaysEnabledSnapshotServer;
+            var confirm = alwaysProject ? ConfirmAlwaysEnabledProjectServer : ConfirmAlwaysEnabledSnapshotServer;
             if (!(confirm?.Invoke() ?? MessageBox.Show(this,
                 $"Always enable {names} for opened folders?\n\n{consequences}Builder will use installed tools in matching folders without asking for folder approval. Choose Always enabled only if you trust the folders you open.",
                 $"Always enable {names}", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)) return false;
@@ -239,7 +236,7 @@ public partial class MainWindow
             File.WriteAllText(temporary, payload);
             // The worker holds this same lock from its final policy check through process creation.
             // Do not wait for a server to stop while holding it (startup also holds the server lock).
-            lock (goLaunchPolicyLock)
+            lock (launchPolicyLock)
             {
                 using var transaction = LockExtensionModeStore();
                 stale = expected != extensionModesSnapshot || expected != ReadExtensionModesSnapshot() ||
@@ -279,10 +276,9 @@ public partial class MainWindow
 
     private WorkspaceLanguageInfo[] PublishExtensionModes(Dictionary<string, ExtensionMode> next, string? snapshot, bool bulk)
     {
-        lock (goLaunchPolicyLock)
+        lock (launchPolicyLock)
         {
             var changed = workspaceLanguages.Where(entry => ModeFor(entry.Language) != next[entry.Language]).ToArray();
-            if (ModeFor(WorkspaceLanguage.Go) != next[WorkspaceLanguage.Go]) workspaceGoApproval = null;
             if (ModeFor(projectLanguage) != next[projectLanguage]) projectServerGrant = null;
             extensionModeUndo = bulk ? extensionModes : null;
             extensionModes = next;
@@ -297,24 +293,20 @@ public partial class MainWindow
         CloseWorkspaceExtensionPopup();
         foreach (var entry in changed)
         {
-            if (entry.Language == WorkspaceLanguage.Go) ApplyGoMode();
-            else
+            if (!ExtensionEnabled(entry.Language) &&
+                BuiltInExtensions.Documents.FirstOrDefault(extension => extension.Id == entry.Language) is { } stopped)
+                StopAnalyzer(stopped);
+            if (entry.Language == projectLanguage)
             {
-                if (!ExtensionEnabled(entry.Language) &&
-                    BuiltInExtensions.Documents.FirstOrDefault(extension => extension.Id == entry.Language) is { } stopped)
-                    StopAnalyzer(stopped);
-                if (entry.Language == projectLanguage)
-                {
-                    ResetProjectFolder();
-                    RestoreProjectFolder(useInventory: true);
-                }
-                if (SnapshotLanguageNamed(entry.Language) is { } snapshot)
-                {
-                    StopSnapshotSessions(snapshot);
-                    RestoreSnapshotFolder(snapshot);
-                }
-                RefreshWorkspaceExtensionDocuments(entry);
+                ResetProjectFolder();
+                RestoreProjectFolder(useInventory: true);
             }
+            if (SnapshotLanguageNamed(entry.Language) is { } snapshot)
+            {
+                StopSnapshotSessions(snapshot);
+                RestoreSnapshotFolder(snapshot);
+            }
+            RefreshWorkspaceExtensionDocuments(entry);
         }
         RenderWorkspaceExtensions();
     }

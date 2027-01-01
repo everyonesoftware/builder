@@ -10,6 +10,8 @@ public partial class MainWindow
 {
     private ILanguageServer? projectServer;
     private volatile ProjectServerGrant? projectServerGrant;
+    // Notices a grant, mode or folder that changed outside this window.
+    private readonly DispatcherTimer projectFolderMonitor = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer projectServerIdle = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
     private string? projectServerProblem;
     private bool projectManuallyUnloaded;
@@ -92,7 +94,7 @@ public partial class MainWindow
                 MatchesWarmupEvidence(folder, evidence, revision)) return true;
             grant.WarmupRejected = true;
             return false;
-        }, goLaunchPolicyLock, Authorized, LockExtensionModeStore);
+        }, launchPolicyLock, Authorized, LockExtensionModeStore);
         projectServerGrant = grant;
         projectServer = server;
         server.SemanticTokensRefreshRequested += () => _ = Dispatcher.InvokeAsync(() =>
@@ -137,7 +139,7 @@ public partial class MainWindow
     private async Task ObserveProjectServerAsync(ILanguageServer server, ProjectServerGrant grant)
     {
         try { await server.RunApprovedSessionAsync(); }
-        catch (Exception error) when (GoError(error)) { System.Diagnostics.Debug.WriteLine(error); }
+        catch (Exception error) when (ServerError(error)) { System.Diagnostics.Debug.WriteLine(error); }
         if (!ReferenceEquals(projectServer, server)) return;
         ReleaseProject(preserveSelection: true);
         if (grant.WarmupRejected)
@@ -199,7 +201,7 @@ public partial class MainWindow
         if (projectExtension.Supports(path)) codeStructure?.DocumentChanged(path, null);
         if (projectServer is not { } server || !projectExtension.Supports(path) || ProjectServerFolderFor(path) is null) return;
         try { await server.CloseAsync(path); }
-        catch (Exception error) when (GoError(error)) { System.Diagnostics.Debug.WriteLine(error); }
+        catch (Exception error) when (ServerError(error)) { System.Diagnostics.Debug.WriteLine(error); }
     }
 
     private void RetryProjectServer(object sender, System.Windows.RoutedEventArgs e)

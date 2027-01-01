@@ -53,6 +53,20 @@ public interface ISnapshotLanguageExtension : IExtension
     string? NoResultNotice => null;
 
     /// <summary>
+    /// Whether to stop an approved folder's server once the folder has no matching file, on disk or open.
+    /// </summary>
+    bool StopsWhenUnused => false;
+
+    /// <summary>Whether the servers can find where a symbol is defined.</summary>
+    bool ProvidesDefinitions => true;
+
+    /// <summary>
+    /// The folder to serve for a file opened outside an approved folder, which the host asks the user to
+    /// approve for the session. Null analyzes the file by itself, through <see cref="PlanFile"/>.
+    /// </summary>
+    string? StandaloneRoot(string filePath) => null;
+
+    /// <summary>
     /// Reads an approved folder and decides how to serve it. The host keeps the folder from being replaced
     /// meanwhile. Throws <see cref="ExtensionRejectedException"/> if the folder can't be served.
     /// </summary>
@@ -112,6 +126,47 @@ public interface IRepairableServerTool : ISnapshotServerTool
         CancellationToken cancellation);
 }
 
+/// <summary>
+/// A server tool the user may already have, or installs in steps. The host draws its setup dialog from
+/// what the tool says.
+/// </summary>
+public interface IGuidedServerTool : ISnapshotServerTool
+{
+    /// <summary>Finds what is installed and what to do next.</summary>
+    GuidedSetupState Inspect(string settingsDirectory);
+
+    /// <summary>A program the user can point to instead of installing it, or null.</summary>
+    ExistingProgram? Existing => null;
+
+    /// <summary>
+    /// Remembers the program the user chose. Throws <see cref="ExtensionRejectedException"/> if it isn't
+    /// one this tool can use.
+    /// </summary>
+    void UseExisting(string settingsDirectory, string path) => throw new NotSupportedException();
+}
+
+/// <param name="Path">Where it was found, or null.</param>
+/// <param name="Missing">What to show when it wasn't.</param>
+public sealed record ToolComponent(string Name, string? Path, string Missing);
+
+/// <param name="Next">The step that installs what is missing, or null when the tool is ready.</param>
+public sealed record GuidedSetupState(IReadOnlyList<ToolComponent> Components, string Summary,
+    GuidedSetupStep? Next);
+
+/// <param name="Action">The button's caption.</param>
+/// <param name="Question">What the user must agree to first, under <paramref name="Title"/>.</param>
+/// <param name="Warn">Whether agreeing runs code already on this computer.</param>
+/// <param name="Run">Does the step, reporting what it is doing.</param>
+/// <param name="Failure">What to say if it fails.</param>
+/// <param name="Undetected">What to say if it finishes but nothing new is found.</param>
+public sealed record GuidedSetupStep(string Action, string Title, string Question, bool Warn,
+    Func<Action<string>, CancellationToken, Task> Run, string Failure, string Undetected);
+
+/// <param name="Action">The button and menu caption.</param>
+/// <param name="PickerTitle">The file picker's title.</param>
+/// <param name="Filter">The file picker's filter.</param>
+public sealed record ExistingProgram(string Action, string PickerTitle, string Filter);
+
 public interface IVerifiedServerTool : IDisposable
 {
     /// <summary>How to start the program in a private working directory.</summary>
@@ -144,6 +199,18 @@ public interface ISnapshotLanguageServer : IAsyncSourceAnalysisExtension
     void Stop();
 
     Task<string?> HoverAsync(IExtensionDocument document, int offset, CancellationToken cancellation);
+
+    /// <summary>
+    /// Raised off the UI thread when the server revises what it said about a snapshot it was given.
+    /// </summary>
+    event Action<IExtensionDocument, SourceAnalysis>? AnalysisChanged { add { } remove { } }
+
+    /// <summary>Whether to ask <see cref="SymbolHoverAsync"/> for hovers instead.</summary>
+    bool ProvidesSymbolHover => false;
+
+    /// <summary>A hover with the symbol's signature apart from its description.</summary>
+    Task<SourceSymbolHover?> SymbolHoverAsync(IExtensionDocument document, int offset,
+        CancellationToken cancellation) => Task.FromResult<SourceSymbolHover?>(null);
 
     Task<SourceLocation?> DefinitionAsync(IExtensionDocument document, int offset, CancellationToken cancellation);
 

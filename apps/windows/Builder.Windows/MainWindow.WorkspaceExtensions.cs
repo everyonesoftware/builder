@@ -15,12 +15,11 @@ namespace Builder.Windows;
 
 public partial class MainWindow
 {
-    private const string WorkspaceGoTrustHint = "Go runs your Go toolchain. Only enable it in folders you trust.";
     // Identifiers of the extensions the app names itself. The rest arrive in BuiltInExtensions.
     private static class WorkspaceLanguage
     {
         internal const string Json = "Json", MsBuild = "MsBuild",
-            WebScript = "WebScript", Go = "Go";
+            WebScript = "WebScript";
     }
     private static string projectLanguage => BuiltInExtensions.ProjectServer.Id;
     private enum ExtensionScanStatus { Complete, Incomplete, Capped }
@@ -44,14 +43,10 @@ public partial class MainWindow
     private string? appliedWorkspaceExtensionRoot;
     private ExplorerFolder? appliedWorkspaceExtensionFolder;
     private LocalFile.Identity? appliedWorkspaceExtensionIdentity;
-    private volatile GoApproval? workspaceGoApproval;
-    private bool workspaceHasGo;
     private readonly DispatcherTimer workspaceExtensionRefresh = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
     private long workspaceExtensionRevision = -1;
     private long activeWorkspaceExtensionRevision = -1;
-    private long workspaceGoPresenceRevision = -1;
     private ExtensionScanStatus workspaceExtensionScanStatus;
-    private bool workspaceGoAbsenceVerified;
     private bool scanningWorkspaceExtensions;
     private bool syncingWorkspaceSwitches;
     private string? workspaceExtensionWriteError;
@@ -72,7 +67,6 @@ public partial class MainWindow
                 projectExtension.MatchesFolder, AnalyzeProjectSource, ClearProjectSource),
             new(WorkspaceLanguage.WebScript, "TypeScript / JavaScript", WebScriptExtensionIcon, path => WebScriptAnalysis.GrammarFor(path) is not null,
                 AnalyzeStandaloneSyntax, view => view.ShowSyntax(null)),
-            new(WorkspaceLanguage.Go, "Go", GoExtensionIcon, IsGo, AnalyzeGo, ClearGoView),
             .. snapshotLanguages.Select(language => new WorkspaceLanguageInfo(language.Id, language.Name,
                 AddSnapshotLanguageControls(language), language.Extension.MatchesFolder, AnalyzeSnapshot,
                 ClearSnapshotView)),
@@ -113,38 +107,30 @@ public partial class MainWindow
         ExtensionMode.Disabled => false,
         ExtensionMode.AlwaysEnabled => true,
         // The legacy approval boundary applies to opened workspaces. Outside them, offline
-        // analysis is still available and Go still has its independent standalone consent.
+        // analysis is still available and language servers keep their standalone consent.
         _ => ExtensionFolderFor(path) is not { } folder || workspaceExtensionStates[folder].GetValueOrDefault(language)
     };
 
     private void ResetWorkspaceExtensionDiscovery()
     {
         workspaceExtensionRefresh.Stop();
-        workspaceGoIdle.Stop();
+        snapshotIdle.Stop();
         workspaceExtensionRevision = -1;
         activeWorkspaceExtensionRevision = -1;
-        workspaceGoPresenceRevision = -1;
-        workspaceGoAbsenceVerified = false;
+        snapshotPresenceRevision = -1;
+        foreach (var language in snapshotLanguages) language.AbsenceVerified = false;
         StopRequest(ref workspaceExtensionDiscovery);
-        workspaceGoApprovalMonitor.Stop();
+        projectFolderMonitor.Stop();
         CloseWorkspaceExtensionPopup();
         workspaceExtensionMatches = [];
         workspaceExtensionPreviews.Clear();
-        workspaceHasGo = false;
         SetWorkspaceExtensionScanning(false);
         // Keep the previous root for document refresh, but make it ineligible before
-        // refreshing Go views; Always enabled must not restart the folder we are leaving.
+        // refreshing server views; Always enabled must not restart the folder we are leaving.
         appliedWorkspaceExtensionFolder = null;
         StopSnapshotServers();
         ClearSnapshotDocuments();
         ResetProjectFolder();
-        if (workspaceGoApproval is { } approved)
-        {
-            workspaceGoApproval = null;
-            workspaceGoError = null;
-            StopGoWorkspace(approved.Root);
-            RefreshWorkspaceExtensionDocuments(workspaceLanguages.Single(entry => entry.Language == WorkspaceLanguage.Go), approved.Root);
-        }
     }
 
     private void ApplyWorkspaceExtensionScope(string? openedPath)
@@ -157,18 +143,10 @@ public partial class MainWindow
         if (root is not null)
         {
             workspaceExtensionStates.TryAdd(root, []);
-            StopStandaloneGoForWorkspace(root);
             LoadWorkspaceExtensionApprovals(root);
-            // Explorer already read the top level. Don't wait for the recursive flyout scan
-            // to tell us about a Go file it has already found.
-            var topLevelGo = appliedWorkspaceExtensionFolder?.Children.Select(node => node.Entry).FirstOrDefault(entry =>
-                entry is { IsFolder: false } && IsGo(entry.Path) && IsRegularExtensionFile(entry.Path));
-            workspaceHasGo = topLevelGo is not null && IsLocalExtensionDirectory(root);
-            RestoreWorkspaceGo(workspaceHasGo && appliedWorkspaceExtensionFolder is { } sourceFolder && topLevelGo is { } source
-                ? new GoWarmupEvidence(sourceFolder, source.Path, sourceFolder.InventoryRevision) : null);
             RestoreProjectFolder();
             RestoreSnapshotFolders();
-            if (appliedWorkspaceExtensionIdentity is not null) workspaceGoApprovalMonitor.Start();
+            if (appliedWorkspaceExtensionIdentity is not null) projectFolderMonitor.Start();
         }
         foreach (var language in workspaceLanguages)
         {
@@ -262,7 +240,7 @@ public partial class MainWindow
         var revision = folder.InventoryRevision;
         if (folder != appliedWorkspaceExtensionFolder || revision == workspaceExtensionRevision || revision == activeWorkspaceExtensionRevision) return;
         ClearWorkspaceExtensionPreviews();
-        workspaceGoIdle.Stop();
+        snapshotIdle.Stop();
         workspaceExtensionRefresh.Stop();
         workspaceExtensionRefresh.Start();
     }
@@ -279,21 +257,19 @@ public partial class MainWindow
         var limit = WorkspaceExtensionScanLimit;
         Dictionary<string, LanguageMatches> matches;
         ExtensionScanStatus status;
-        string? goFile;
         var published = false;
         try
         {
             if (BeforeWorkspaceExtensionScan is { } beforeScan) await beforeScan(token);
-            (matches, status, goFile) = await Task.Run(() => ScanWorkspaceExtensionNames(root, token, limit, (language, path, suffix) =>
+            (matches, status) = await Task.Run(() => ScanWorkspaceExtensionNames(root, token, limit, (language, path, suffix) =>
             {
                 _ = Dispatcher.InvokeAsync(() =>
                 {
                     if (published || !IsCurrentScan()) return;
                     var preview = !workspaceExtensionMatches.ContainsKey(language) && (initial || !WorkspaceExtensionApproved(language));
-                    var warmupGo = initial && language == WorkspaceLanguage.Go;
                     var warmupSnapshot = initial && ModeFor(language) == ExtensionMode.AlwaysEnabled
                         ? SnapshotLanguageNamed(language) : null;
-                    if (!preview && !warmupGo && warmupSnapshot is null) return;
+                    if (!preview && warmupSnapshot is null) return;
                     if (identity is { } id && LocalFile.DirectoryIdentity(root) != id || !IsCurrentScan()) return;
                     if (preview)
                     {
@@ -304,9 +280,6 @@ public partial class MainWindow
                             AnnounceWorkspaceExtensionUpdate(WorkspaceExtensionCount);
                         }
                     }
-                    if (warmupGo && scanningWorkspaceExtensions && IsRegularExtensionFile(path) &&
-                        IsLocalExtensionDirectory(FilePath.GetDirectoryName(path)!) && IsCurrentScan())
-                        FoundWorkspaceGo(new GoWarmupEvidence(folder, path, revision));
                     if (warmupSnapshot is not null && IsCurrentScan()) RestoreSnapshotFolder(warmupSnapshot, path);
                 });
             }), token);
@@ -314,7 +287,7 @@ public partial class MainWindow
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
         if (!IsCurrentScan()) return;
         if (identity is { } id && LocalFile.DirectoryIdentity(root) != id)
-            (matches, status, goFile) = ([], ExtensionScanStatus.Incomplete, null);
+            (matches, status) = ([], ExtensionScanStatus.Incomplete);
         var changed = scanningWorkspaceExtensions || workspaceExtensionPreviews.Count != 0 ||
             matches.Count != workspaceExtensionMatches.Count || matches.Any(pair =>
             !workspaceExtensionMatches.TryGetValue(pair.Key, out var old) || old.Count != pair.Value.Count || !old.Suffixes.SetEquals(pair.Value.Suffixes));
@@ -326,12 +299,11 @@ public partial class MainWindow
         workspaceExtensionRevision = revision;
         workspaceExtensionScanStatus = status;
         SetWorkspaceExtensionScanning(false);
-        workspaceHasGo = goFile is not null;
-        workspaceGoAbsenceVerified = !workspaceHasGo && status == ExtensionScanStatus.Complete;
-        if (initial && goFile is not null && IsCurrentScan()) FoundWorkspaceGo(new GoWarmupEvidence(folder, goFile, revision));
+        foreach (var language in snapshotLanguages)
+            language.AbsenceVerified = status == ExtensionScanStatus.Complete && !matches.ContainsKey(language.Id);
         if (initial && IsCurrentScan()) RestoreProjectFolder(useInventory: true);
         if (initial && IsCurrentScan()) RestoreSnapshotFolders();
-        UpdateWorkspaceGoIdle();
+        UpdateSnapshotIdle();
         UpdateProjectServerIdle();
         if (changed)
         {
@@ -350,60 +322,23 @@ public partial class MainWindow
         RenderWorkspaceExtensions();
     }
 
-    private void EnsureWorkspaceGoPresence()
-    {
-        if (workspaceExtensionScanStatus != ExtensionScanStatus.Capped || workspaceHasGo || workspaceGoAbsenceVerified ||
-            appliedWorkspaceExtensionFolder is not { } folder || workspaceFolder != folder ||
-            appliedWorkspaceExtensionRoot is not { } root || !goServers.ContainsKey(root) ||
-            appliedWorkspaceExtensionIdentity is not { } identity || workspaceExtensionDiscovery is not { } request) return;
-        var revision = workspaceExtensionRevision;
-        if (revision < 0 || revision == workspaceGoPresenceRevision || revision != folder.InventoryRevision) return;
-        workspaceGoPresenceRevision = revision;
-        _ = VerifyWorkspaceGoPresenceAsync(root, folder, identity, revision, request.Token);
-    }
-
-    private async Task VerifyWorkspaceGoPresenceAsync(string root, ExplorerFolder folder, LocalFile.Identity identity,
-        long revision, CancellationToken token)
-    {
-        // The cap limits the flyout inventory, not the evidence needed to retire
-        // a live worker. Check only Go, short-circuit on a match, and never infer
-        // absence from a read failure or a superseded workspace revision.
-        try
-        {
-            var presence = await Task.Run(() => ScanWorkspaceExtensionNames(root, token, maxEntries: null, foundMatch: null), token);
-            if (token.IsCancellationRequested || workspaceFolder != folder || LocalFile.DirectoryIdentity(root) != identity ||
-                revision != folder.InventoryRevision) return;
-            workspaceHasGo = presence.GoFile is not null;
-            workspaceGoAbsenceVerified = !workspaceHasGo && presence.Status == ExtensionScanStatus.Complete;
-            UpdateWorkspaceGoIdle();
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-    }
-
-    private void FoundWorkspaceGo(GoWarmupEvidence evidence)
-    {
-        workspaceHasGo = true;
-        if (ModeFor(WorkspaceLanguage.Go) != ExtensionMode.AlwaysEnabled || workspaceGoApproval is not null) return;
-        RestoreWorkspaceGo(evidence);
-        if (workspaceGoApproval is { } approval) RefreshGoDocuments(approval.Root);
-    }
-
     private static bool IsRegularExtensionFile(string path)
     {
         try { return (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0; }
         catch (Exception error) when (IsFileError(error)) { return false; }
     }
 
-    private (Dictionary<string, LanguageMatches> Matches, ExtensionScanStatus Status, string? GoFile) ScanWorkspaceExtensionNames(
-        string root, CancellationToken token, int? maxEntries, Action<string, string, string>? foundMatch)
+    // With `only`, looks for that extension's first match alone.
+    private (Dictionary<string, LanguageMatches> Matches, ExtensionScanStatus Status) ScanWorkspaceExtensionNames(
+        string root, CancellationToken token, int? maxEntries, Action<string, string, string>? foundMatch,
+        string? only = null)
     {
         var matches = new Dictionary<string, LanguageMatches>();
-        if (!IsLocalExtensionDirectory(root)) return (matches, ExtensionScanStatus.Incomplete, null);
+        if (!IsLocalExtensionDirectory(root)) return (matches, ExtensionScanStatus.Incomplete);
         var pending = new Stack<string>();
         pending.Push(root);
         var entries = 0;
         var complete = true;
-        string? goFile = null;
         var options = new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint };
         while (pending.TryPop(out var directory))
         {
@@ -414,7 +349,7 @@ public partial class MainWindow
                 foreach (var entry in Directory.EnumerateFileSystemEntries(directory, "*", options))
                 {
                     token.ThrowIfCancellationRequested();
-                    if (maxEntries is { } limit && ++entries > limit) return (matches, ExtensionScanStatus.Capped, goFile);
+                    if (maxEntries is { } limit && ++entries > limit) return (matches, ExtensionScanStatus.Capped);
                     try
                     {
                         var attributes = File.GetAttributes(entry);
@@ -424,27 +359,22 @@ public partial class MainWindow
                             if (!string.Equals(FilePath.GetFileName(entry), ".git", StringComparison.OrdinalIgnoreCase)) pending.Push(entry);
                             continue;
                         }
-                        if (maxEntries is null)
-                        {
-                            if (!IsGo(entry)) continue;
-                            return (matches, ExtensionScanStatus.Complete, entry);
-                        }
                         var suffix = FilePath.GetExtension(entry).ToLowerInvariant();
-                        if (suffix.Length == 0) continue;
+                        if (suffix.Length == 0 && only is null) continue;
                         foreach (var language in workspaceLanguages)
                         {
-                            if (!language.Matches(entry)) continue;
+                            if (only is not null && language.Language != only || !language.Matches(entry)) continue;
                             var matchType = SnapshotLanguageNamed(language.Language)?.Extension.MatchLabel(entry) ?? suffix;
                             if (!matches.TryGetValue(language.Language, out var match))
                             {
                                 matches.Add(language.Language, match = new() { FirstPath = entry });
-                                if (language.Language == WorkspaceLanguage.Go) goFile = entry;
                                 // Report only the first hit per language. Final counts stay on the worker until the scan finishes.
                                 foundMatch?.Invoke(language.Language, entry, matchType);
                                 AfterFirstWorkspaceExtensionMatch?.Invoke(entry, token);
                             }
                             match.Count++;
                             match.Suffixes.Add(matchType);
+                            if (only is not null) return (matches, ExtensionScanStatus.Complete);
                         }
                     }
                     catch (Exception error) when (IsFileError(error)) { complete = false; }
@@ -452,7 +382,7 @@ public partial class MainWindow
             }
             catch (Exception error) when (IsFileError(error)) { complete = false; }
         }
-        return (matches, complete ? ExtensionScanStatus.Complete : ExtensionScanStatus.Incomplete, goFile);
+        return (matches, complete ? ExtensionScanStatus.Complete : ExtensionScanStatus.Incomplete);
     }
 
     private static bool IsLocalExtensionDirectory(string path)
@@ -506,8 +436,6 @@ public partial class MainWindow
 
         var enabled = extensions.Count(entry => WorkspaceExtensionApproved(entry.Language));
         var masterAction = enabled == extensions.Length ? "Disable all extensions" : "Enable all extensions";
-        if (extensions.Any(entry => entry.Language == WorkspaceLanguage.Go) && !WorkspaceExtensionApproved(WorkspaceLanguage.Go))
-            masterAction += $". {WorkspaceGoTrustHint}";
         if (extensions.Any(entry => entry.Language == projectLanguage) && !WorkspaceExtensionApproved(projectLanguage))
             masterAction += $". {projectExtension.TrustHint}";
         foreach (var language in snapshotLanguages)
@@ -552,7 +480,6 @@ public partial class MainWindow
         AutomationProperties.SetAutomationId(toggle, $"WorkspaceExtension{extension.Language}Switch");
         var trust = extension.Language switch
         {
-            WorkspaceLanguage.Go => WorkspaceGoTrustHint,
             var id when id == projectLanguage => projectExtension.TrustHint,
             _ => SnapshotLanguageNamed(extension.Language)?.Extension.TrustHint
         };
@@ -601,9 +528,9 @@ public partial class MainWindow
         var identity = appliedWorkspaceExtensionIdentity;
         var states = workspaceExtensionStates[root];
         var changes = extensions.Where(entry => states.GetValueOrDefault(entry.Language) != enabled).ToArray();
-        // The switch grants approval for this folder only. Go requires a verified directory identity.
+        // The switch grants approval for this folder only. Servers require a verified directory identity.
         if (enabled && (identity is { } idToVerify ? LocalFile.DirectoryIdentity(root) != idToVerify :
-                changes.Any(entry => entry.Language == projectLanguage || entry.Language == WorkspaceLanguage.Go ||
+                changes.Any(entry => entry.Language == projectLanguage ||
                     SnapshotLanguageNamed(entry.Language) is not null)))
         {
             workspaceExtensionWriteError = "Builder couldn’t verify this folder. Reopen it before enabling extensions.";
@@ -620,7 +547,7 @@ public partial class MainWindow
                 {
                     if (extension.Language == projectLanguage)
                     {
-                        lock (goLaunchPolicyLock)
+                        lock (launchPolicyLock)
                         {
                             using var transaction = LockExtensionModeStore();
                             if (enabled && DurableProjectServerMode() != ExtensionMode.FolderApproval)
@@ -631,7 +558,7 @@ public partial class MainWindow
                     }
                     else if (SnapshotLanguageNamed(extension.Language) is not null)
                     {
-                        lock (goLaunchPolicyLock)
+                        lock (launchPolicyLock)
                         {
                             using var transaction = LockExtensionModeStore();
                             if (enabled && (DurableExtensionMode(extension.Language) != ExtensionMode.FolderApproval ||
@@ -649,13 +576,6 @@ public partial class MainWindow
                 continue;
             }
             states[extension.Language] = enabled;
-            if (extension.Language == WorkspaceLanguage.Go)
-            {
-                workspaceGoApproval = null;
-                workspaceGoError = null;
-                StopGoWorkspace(root);
-                if (enabled) RestoreWorkspaceGo();
-            }
             if (extension.Language == projectLanguage)
             {
                 ResetProjectFolder();
@@ -674,11 +594,8 @@ public partial class MainWindow
 
     private void RenderWorkspaceExtensionError()
     {
-        var goProblem = !scanningWorkspaceExtensions && appliedWorkspaceExtensionRoot is not null &&
-            workspaceFolder == appliedWorkspaceExtensionFolder && WorkspaceGoErrorAllowed() ? workspaceGoError : null;
         var error = workspaceExtensionWriteError;
         if (projectServerProblem is { } projectProblem) error = error is null ? projectProblem : $"{error}\n{projectProblem}";
-        if (goProblem is not null) error = error is null ? goProblem.Message : $"{error}\n{goProblem.Message}";
         var problems = snapshotLanguages.Select(language => (Language: language,
             Problem: !scanningWorkspaceExtensions && SnapshotWorkspaceScope(language) is { } scope &&
                 DurableSnapshotAllowed(language, scope) ? language.WorkspaceProblem : null)).ToArray();
@@ -688,27 +605,12 @@ public partial class MainWindow
         var changed = WorkspaceExtensionError.Text != message;
         WorkspaceExtensionError.Text = message;
         WorkspaceExtensionError.Visibility = WorkspaceExtensionError.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        RetryWorkspaceGo.Visibility = goProblem?.Action == GoWorkspaceAction.Retry ? Visibility.Visible : Visibility.Collapsed;
         foreach (var (language, problem) in problems)
         {
             language.Retry.Content = problem?.Setup == true ? $"Set up {language.Name}…" : $"Retry {language.Name}";
             language.Retry.Visibility = problem is not null ? Visibility.Visible : Visibility.Collapsed;
         }
         if (changed) AnnounceWorkspaceExtensionUpdate(WorkspaceExtensionError);
-    }
-
-    private bool WorkspaceGoErrorAllowed() => ModeFor(WorkspaceLanguage.Go) switch
-    {
-        ExtensionMode.AlwaysEnabled => true,
-        ExtensionMode.FolderApproval => WorkspaceExtensionApproved(WorkspaceLanguage.Go),
-        _ => false
-    };
-
-    private void RetryWorkspaceGoClick(object sender, RoutedEventArgs e)
-    {
-        if (!WorkspaceExtensionFlyoutOpen) return;
-        if (RetryWorkspaceGo.IsKeyboardFocused) WorkspaceExtensionClose.Focus();
-        RetryWorkspaceGoSession();
     }
 
     private static void AnnounceWorkspaceExtensionUpdate(TextBlock text)
@@ -730,7 +632,8 @@ public partial class MainWindow
                 tab.Content is not FileDocumentView { AnalysisDocument: not null } view) continue;
             CancelAnalysis(tab);
             CancelEditAnalysis(tab);
-            if (extension.Language == WorkspaceLanguage.Go && !WorkspaceAllows(WorkspaceLanguage.Go, path)) CloseGoFile(path);
+            if (SnapshotLanguageNamed(extension.Language) is not null &&
+                !WorkspaceAllows(extension.Language, path)) CloseSnapshotFile(path, closing: false);
             // Refreshes in the same active server session are not deactivation.
             if (!preserveProjectAnnotations || extension.Language != projectLanguage || ProjectServerFor(path) is null)
                 extension.Clear(view);

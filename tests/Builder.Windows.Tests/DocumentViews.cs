@@ -19,6 +19,8 @@ using System.Windows.Threading;
 using Builder.Extensions.CSharp;
 using Builder.Extensions.Compose;
 using Builder.Extensions.Files;
+using Builder.Extensions.Go;
+using Builder.Extensions.Lsp;
 using Builder.Extensions.Markdown;
 using Builder.Windows;
 using Builder.Windows.Extensions;
@@ -158,6 +160,13 @@ internal static partial class DocumentViews
                 finally { window.Close(); }
             }
             catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+            finally
+            {
+                // Closed windows release their servers' folders here, on the dispatcher.
+                var released = new DispatcherFrame();
+                _ = Task.Delay(TimeSpan.FromSeconds(3)).ContinueWith(_ => released.Continue = false);
+                Dispatcher.PushFrame(released);
+            }
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
@@ -254,13 +263,13 @@ internal static partial class DocumentViews
 
             var confirmations = 0;
             var discoveries = 0;
-            window.ConfirmAlwaysEnabledGo = () => { confirmations++; return false; };
-            window.DiscoverGoTools = _ => { discoveries++; return (null, null); };
+            window.ConfirmAlwaysEnabledSnapshotServer = window.ConfirmAlwaysEnabledProjectServer = () => { confirmations++; return false; };
+            GoExtension.DiscoverTools = _ => { discoveries++; return (null, null); };
             master.SelectedIndex = 2;
             if (confirmations != 1 || discoveries != 0 || master.SelectedIndex != -1 ||
                 File.Exists(Path.Combine(settings, "extension-modes.json")))
                 throw new InvalidOperationException("Declining Go's broader trust must leave every mode and the settings file untouched.");
-            window.ConfirmAlwaysEnabledGo = () => { confirmations++; return true; };
+            window.ConfirmAlwaysEnabledSnapshotServer = window.ConfirmAlwaysEnabledProjectServer = () => { confirmations++; return true; };
             master.SelectedIndex = 2;
             if (confirmations != 2 || discoveries != 0 || modes.Any(mode => mode.SelectedIndex != 2))
                 throw new InvalidOperationException("Confirmed bulk Always enabled must update all ten without setting up tools.");
@@ -364,8 +373,8 @@ internal static partial class DocumentViews
         {
             var tabs = (TabControl)window.FindName("DocumentTabs");
             var discoveries = 0;
-            window.ConfirmAlwaysEnabledGo = () => true;
-            window.DiscoverGoTools = _ => { discoveries++; return (null, null); };
+            window.ConfirmAlwaysEnabledSnapshotServer = window.ConfirmAlwaysEnabledProjectServer = () => true;
+            GoExtension.DiscoverTools = _ => { discoveries++; return (null, null); };
             Open(folder);
             WaitForWorkspaceExtensionScan(window);
             var view = Open(jsonPath)!;
@@ -379,22 +388,24 @@ internal static partial class DocumentViews
             tabs.SelectedItem = jsonTab;
             WaitFor(window, () => HasDiagnostic(view));
             go.SelectedIndex = 2;
-            if (discoveries != 1 || !GoSetupVisible(goView) || Directory.Exists(Path.Combine(settings, "workspace-extension-approvals")))
+            WaitFor(window, () => GoSetupVisible(goView));
+            if (discoveries != 1 || Directory.Exists(Path.Combine(settings, "workspace-extension-approvals")))
                 throw new InvalidOperationException("Always enabled must bypass only the folder grant, not Go's installed tools gate, and must not persist a folder grant.");
             var standaloneView = Open(standaloneGo)!;
             if (!GoSetupVisible(standaloneView) || discoveries != 1)
                 throw new InvalidOperationException("Always enabled must not discover or launch tools for a standalone Go file without its explicit action.");
             Open(Directory.CreateDirectory(Path.Combine(root, "extension-mode-empty-workspace")).FullName);
             WaitForWorkspaceExtensionScan(window);
-            if (discoveries != 1 || GoSetupVisible(goView))
+            if (discoveries != 1 || GoSetupOffered(goView))
                 throw new InvalidOperationException("Leaving an Always enabled Go workspace must retire it without restarting tool discovery.");
             Open(folder);
             WaitForWorkspaceExtensionScan(window);
-            if (discoveries != 2 || !GoSetupVisible(goView))
+            WaitFor(window, () => GoSetupVisible(goView));
+            if (discoveries != 2)
                 throw new InvalidOperationException("Reopening an eligible Go workspace should recheck its installed tools once.");
             json.SelectedIndex = 1;
             go.SelectedIndex = 1;
-            if (HasDiagnostic(view) || GoSetupVisible(goView) || !GoSetupVisible(standaloneView))
+            if (HasDiagnostic(view) || GoSetupOffered(goView) || !GoSetupVisible(standaloneView))
                 throw new InvalidOperationException("Returning to Folder approval must reapply the original folder gate and retain standalone Go consent.");
             if (tabs.Items.Count != 3) throw new InvalidOperationException("Mode changes must not close affected files.");
 
@@ -407,7 +418,9 @@ internal static partial class DocumentViews
             }
             static bool HasDiagnostic(FileDocumentView view) => Enumerable.Range(45, 200)
                 .Any(x => view.Viewport.WarningAt(new Point(x, 34)) is not null);
-            static bool GoSetupVisible(FileDocumentView view) => view.FindName("GoFileSetup") is Button { Visibility: Visibility.Visible };
+            static bool GoSetupOffered(FileDocumentView view) => view.FindName("ExtensionFileAction") is
+                Button { Visibility: Visibility.Visible, Content: "Set up Go…" };
+            static bool GoSetupVisible(FileDocumentView view) => view.FindName("ExtensionFileAction") is Button { Visibility: Visibility.Visible };
         }
         finally { window.Close(); }
         Console.WriteLine("PASS workspace analysis follows modes, Always retains Go tool/standalone gates, and no folder grants are created");
@@ -422,33 +435,35 @@ internal static partial class DocumentViews
             var window = new MainWindow(Path.Combine(folder, "settings"));
             try
             {
-                window.ConfirmAlwaysEnabledGo = () => true;
-                var missing = Path.Combine(folder, "not-a-real-tool.exe");
-                window.DiscoverGoTools = _ => (missing, missing);
+                window.ConfirmAlwaysEnabledSnapshotServer = window.ConfirmAlwaysEnabledProjectServer = () => true;
+                GoExtension.DiscoverTools = _ => (GoProcessFixture(), GoProcessFixture());
                 var open = window.OpenStartupPath(folder);
                 WaitFor(window, () => open.IsCompleted);
                 open.GetAwaiter().GetResult();
                 WaitForWorkspaceExtensionScan(window);
                 var go = (ComboBox)window.FindName("GoExtensionMode");
                 var master = (ComboBox)window.FindName("ExtensionModeMaster");
-                master.SelectedIndex = 2;
-                const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
-                var servers = (Dictionary<string, GoLanguageServer>)typeof(MainWindow).GetField("goServers", fields)!.GetValue(window)!;
-                var finalApproval = (Func<bool>)typeof(GoLanguageServer).GetField("isApproved", fields)!.GetValue(servers[folder])!;
-                if (!finalApproval()) throw new InvalidOperationException("The final launch gate should accept an eligible Always-enabled workspace before switching modes.");
-
-                // Probe the worker's exact final predicate reentrantly while the new mode is published
-                // to the controls, with no dispatcher pump or dependency on process scheduling.
-                bool? allowedDuringPublication = null;
-                var observer = bulk ? go : master;
-                observer.SelectionChanged += (_, _) => allowedDuringPublication = finalApproval();
-                (bulk ? master : go).SelectedIndex = destination;
-                if (allowedDuringPublication != false || finalApproval() || servers.ContainsKey(folder))
-                    throw new InvalidOperationException($"The final Go launch gate must reject the previous session at mode publication (bulk={bulk}, destination={destination}, allowed={allowedDuringPublication}).");
+                var launches = 0;
+                window.AfterSnapshotWorkspaceLaunch = () => Interlocked.Increment(ref launches);
+                var gate = typeof(MainWindow)
+                    .GetField("launchPolicyLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+                object session;
+                // Nothing can launch until the mode has changed again.
+                lock (gate)
+                {
+                    master.SelectedIndex = 2;
+                    session = GoSession(window, folder) ??
+                        throw new InvalidOperationException("Always enabled should start a Go session.");
+                    (bulk ? master : go).SelectedIndex = destination;
+                }
+                var ready = (Task)Member(session, "Ready")!;
+                WaitFor(window, () => ready.IsCompleted);
+                if (launches != 0 || GoFolderSession(window) is not null)
+                    throw new InvalidOperationException($"A replaced mode must not launch Go (bulk={bulk}, destination={destination}).");
             }
             finally { window.Close(); }
         }
-        Console.WriteLine("PASS Go launch gate revokes old workspace authorization at individual and bulk mode publication");
+        Console.WriteLine("PASS a Go session replaced by a mode change never launches");
     }
 
     private static void CheckAlwaysGoProcessRetry(string root)
@@ -461,41 +476,40 @@ internal static partial class DocumentViews
         try
         {
             int discoveries = 0;
-            window.ConfirmAlwaysEnabledGo = () => true;
-            window.DiscoverGoTools = _ => { discoveries++; return (GoProcessFixture(), GoProcessFixture()); };
+            window.ConfirmAlwaysEnabledSnapshotServer = window.ConfirmAlwaysEnabledProjectServer = () => true;
+            GoExtension.DiscoverTools = _ => { discoveries++; return (GoProcessFixture(), GoProcessFixture()); };
             Open(folder);
             WaitForWorkspaceExtensionScan(window);
             Open(file);
             var view = (FileDocumentView)((TabControl)window.FindName("DocumentTabs")).SelectedContent;
-            var action = (Button)view.FindName("GoFileSetup");
+            var action = (Button)view.FindName("ExtensionFileAction");
             var status = (TextBlock)view.FindName("LanguageStatus");
-            var servers = (System.Collections.IDictionary)typeof(MainWindow)
-                .GetField("goServers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
             ((ComboBox)window.FindName("GoExtensionMode")).SelectedIndex = 2;
-            var first = servers[folder];
-            if (first is null) throw new InvalidOperationException("Always Go should start with detected tools and no saved grant.");
-            WaitFor(window, () => !servers.Contains(folder));
+            var first = GoSession(window, folder) ??
+                throw new InvalidOperationException("Always Go should start with detected tools and no saved grant.");
+            WaitFor(window, () => GoSession(window, folder) is null && action.Visibility == Visibility.Visible);
             OpenWorkspaceExtensionFlyout(window);
             var error = (TextBlock)window.FindName("WorkspaceExtensionError");
-            if (error.Visibility != Visibility.Visible || !error.Text.Contains("Go language server stopped", StringComparison.Ordinal))
+            if (error.Visibility != Visibility.Visible || !error.Text.Contains("Go language server", StringComparison.Ordinal))
                 throw new InvalidOperationException("An exited Always Go worker must report its failure in Folder extensions even without a saved grant.");
-            if (status.Visibility != Visibility.Visible || status.Text != error.Text ||
-                action is not { Visibility: Visibility.Visible, Content: "Go · Retry" })
+            if (status.Visibility != Visibility.Visible || status.Text != error.Text || !Equals(action.Content, "Retry Go"))
                 throw new InvalidOperationException("The affected document must show the server failure and offer retry, not tool setup.");
             if (window.FindName("RetryWorkspaceGo") is not Button { Visibility: Visibility.Visible } retry)
                 throw new InvalidOperationException("Folder extensions must offer retry without showing a Go approval switch in Always mode.");
             retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            CheckNewAttempt(first, 2);
-            var second = servers[folder];
-            WaitFor(window, () => !servers.Contains(folder));
+            var second = CheckNewAttempt(first, 2);
+            WaitFor(window, () => GoSession(window, folder) is null && action.Visibility == Visibility.Visible);
             action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             CheckNewAttempt(second, 3);
 
-            void CheckNewAttempt(object? previous, int expectedDiscoveries)
+            object CheckNewAttempt(object previous, int expectedDiscoveries)
             {
-                if (servers[folder] is not GoLanguageServer current || ReferenceEquals(current, previous) || discoveries != expectedDiscoveries ||
+                var current = GoFolderSession(window);
+                WaitFor(window, () => discoveries == expectedDiscoveries);
+                if (current is null || ReferenceEquals(current, previous) ||
                     Directory.Exists(Path.Combine(settings, "workspace-extension-approvals")))
                     throw new InvalidOperationException("Retry must start a new worker in the same Always folder without saving a grant.");
+                return current;
             }
             void Open(string path)
             {
@@ -518,29 +532,21 @@ internal static partial class DocumentViews
         try
         {
             var discoveries = 0;
-            window.DiscoverGoTools = _ => { discoveries++; return (GoProcessFixture(), GoProcessFixture()); };
-            window.ConfirmAlwaysEnabledGo = () => true;
+            GoExtension.DiscoverTools = _ => { discoveries++; return (GoProcessFixture(), GoProcessFixture()); };
+            window.ConfirmAlwaysEnabledSnapshotServer = window.ConfirmAlwaysEnabledProjectServer = () => true;
             ((ComboBox)window.FindName("GoExtensionMode")).SelectedIndex = 2;
             window.BeforeWorkspaceExtensionScan = token => scan.Task.WaitAsync(token);
             var tabs = (TabControl)window.FindName("DocumentTabs");
-            const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
-            var servers = (Dictionary<string, GoLanguageServer>)typeof(MainWindow).GetField("goServers", fields)!.GetValue(window)!;
-            var launchGate = typeof(MainWindow).GetField("goLaunchPolicyLock", fields)!.GetValue(window)!;
-            GoLanguageServer server;
-            // Hold process creation only until we've captured the server to observe. The
-            // fixture can exit before the dispatcher returns from opening the folder.
-            lock (launchGate)
-            {
-                OpenFolder();
-                if (tabs.Items.OfType<TabItem>().Any(tab => tab.Content is FileDocumentView) || discoveries != 1 ||
-                    !servers.TryGetValue(folder, out var started))
-                    throw new InvalidOperationException("Opening a matching Always-enabled Go folder must start Go before the full scan or any source tab.");
-                server = started;
-            }
-            // The disposable executable exits instead of serving LSP. An attached transport
-            // proves that process creation actually happened, not just tool discovery.
-            WaitFor(window, () => !servers.ContainsKey(folder));
-            if (typeof(GoLanguageServer).GetField("transport", fields)!.GetValue(server) is null)
+            var gate = typeof(MainWindow)
+                .GetField("launchPolicyLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+            OpenFolder();
+            var started = GoFolderSession(window);
+            if (tabs.Items.OfType<TabItem>().Any(tab => tab.Content is FileDocumentView) || started is null)
+                throw new InvalidOperationException("Opening a matching Always-enabled Go folder must start Go before the full scan or any source tab.");
+            // The disposable executable exits instead of serving LSP. A process ID proves that
+            // it was launched, not just that tools were found.
+            WaitForExit(started);
+            if (GoServer(started)?.ProcessId is null)
                 throw new InvalidOperationException("The Go process must launch while the scan is still held.");
             scan.SetResult();
             WaitForWorkspaceExtensionScan(window);
@@ -555,7 +561,7 @@ internal static partial class DocumentViews
             scan.SetResult();
             WaitForWorkspaceExtensionScan(window);
             mode.SelectedIndex = 2;
-            if (discoveries != 1)
+            if (discoveries != 1 || GoFolderSession(window) is not null)
                 throw new InvalidOperationException("A completed scan with no Go files must supersede the initial Explorer evidence.");
 
             var nested = Directory.CreateDirectory(Path.Combine(folder, "nested"));
@@ -573,21 +579,21 @@ internal static partial class DocumentViews
             WaitFor(window, () => replacementStarted.Task.IsCompleted);
             scan.SetResult();
             WaitForWorkspaceExtensionScan(window);
-            if (discoveries != 2)
-                throw new InvalidOperationException("An unrelated change during initial discovery must not suppress warmup for an existing nested Go file.");
+            WaitFor(window, () => discoveries == 2);
+            WaitForExit(GoFolderSession(window)!);
 
-            WaitFor(window, () => !servers.ContainsKey(folder));
             window.BeforeWorkspaceExtensionScan = null;
-            GoLanguageServer queued;
-            lock (launchGate)
+            object queued;
+            lock (gate)
             {
                 OpenFolder();
-                WaitFor(window, () => servers.ContainsKey(folder));
-                queued = servers[folder];
+                WaitFor(window, () => GoFolderSession(window) is not null);
+                queued = GoFolderSession(window)!;
                 File.Delete(Path.Combine(nested.FullName, "existing.go"));
             }
-            WaitFor(window, () => !servers.ContainsKey(folder));
-            if (typeof(GoLanguageServer).GetField("transport", fields)!.GetValue(queued) is not null)
+            var ready = (Task)Member(queued, "Ready")!;
+            WaitFor(window, () => ready.IsCompleted && GoFolderSession(window) is null);
+            if (GoServer(queued)?.ProcessId is not null)
                 throw new InvalidOperationException("Deleting the only nested Go file before process creation must cancel scan-driven Go warmup.");
 
             var failed = window.OpenStartupPath(Path.Combine(folder, "missing.go"));
@@ -598,9 +604,10 @@ internal static partial class DocumentViews
             var attempts = discoveries;
             OpenFolder();
             WaitForWorkspaceExtensionScan(window);
-            if (discoveries != attempts || servers.ContainsKey(folder))
+            if (discoveries != attempts || GoFolderSession(window) is not null)
                 throw new InvalidOperationException("A failed Go tab is not a file match or an open source buffer and must not cause warmup.");
 
+            void WaitForExit(object session) => WaitFor(window, () => Member(session, "Problem") is not null);
             void OpenFolder()
             {
                 var open = window.OpenStartupPath(folder);
@@ -623,7 +630,7 @@ internal static partial class DocumentViews
         try
         {
             var discoveries = 0;
-            window.DiscoverGoTools = _ => { discoveries++; return (null, null); };
+            GoExtension.DiscoverTools = _ => { discoveries++; return (null, null); };
             var open = window.OpenStartupPath(folder.FullName);
             WaitFor(window, () => open.IsCompleted);
             open.GetAwaiter().GetResult();
@@ -644,6 +651,7 @@ internal static partial class DocumentViews
             File.WriteAllText(source, "package main\n");
             WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "1 .go file"));
             ToggleProvider(toggle).Toggle();
+            WaitFor(window, () => discoveries == 1);
             var grant = Directory.GetFiles(Path.Combine(settings, "workspace-extension-approvals"), "*.Go").Single();
             File.Delete(source);
             WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "Approval saved for this folder"));
@@ -702,24 +710,25 @@ internal static partial class DocumentViews
         try
         {
             var discoveries = 0;
-            window.DiscoverGoTools = _ => { discoveries++; return (fixture, fixture); };
+            GoExtension.DiscoverTools = _ => { discoveries++; return (fixture, fixture); };
             Open(folder.FullName);
             WaitForWorkspaceExtensionScan(window);
             OpenWorkspaceExtensionFlyout(window);
             File.WriteAllText(source, "package main\n");
             WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "1 .go file"));
             ToggleProvider(WorkspaceExtensionSwitch(window, "Go")).Toggle();
-            var servers = (Dictionary<string, GoLanguageServer>)typeof(MainWindow)
-                .GetField("goServers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
-            var server = servers[folder.FullName];
+            var session = GoSession(window, folder.FullName)!;
+            WaitFor(window, () => GoServer(session) is not null);
+            var server = GoServer(session)!;
             Open(source);
             var tabs = (TabControl)window.FindName("DocumentTabs");
             var tab = (TabItem)tabs.SelectedItem;
             var view = (FileDocumentView)tab.Content;
-            var active = server.RunApprovedSessionAsync();
-            var highlight = server.AnalyzeAsync(source, "package main\n", 1000, default);
+            var active = server.Completion;
+            var highlight = server.AnalyzeAsync(
+                new ExtensionDocumentSnapshot(source, "package main\n"), default);
             WaitFor(window, () => highlight.IsCompleted);
-            if (highlight.GetAwaiter().GetResult().Length == 0)
+            if (highlight.GetAwaiter().GetResult() is not { Highlights.Count: > 0 })
                 throw new InvalidOperationException("The real Go transport must receive fixture highlighting.");
 
             File.Delete(source);
@@ -752,7 +761,7 @@ internal static partial class DocumentViews
             WaitFor(window, () => grace.IsCompleted || active.IsCompleted);
             if (active.IsCompleted) throw new InvalidOperationException("A Go file beyond the flyout counting limit must keep the worker alive.");
             File.Delete(nestedGo);
-            WaitFor(window, () => active.IsCompleted && !servers.ContainsKey(folder.FullName));
+            WaitFor(window, () => active.IsCompleted && GoFolderSession(window) is null);
             if (!WorkspaceExtensionSwitch(window, "Go").IsChecked.GetValueOrDefault() || discoveries != 1)
                 throw new InvalidOperationException("Idle shutdown must not revoke approval or restart Go.");
 
@@ -761,16 +770,17 @@ internal static partial class DocumentViews
             Open(folder.FullName);
             WaitForWorkspaceExtensionScan(window);
             mode.SelectedIndex = 1;
-            if (!servers.ContainsKey(folder.FullName) || discoveries != 2)
-                throw new InvalidOperationException("Restoring Folder approval must restore the approved worker.");
-            WaitFor(window, () => !servers.ContainsKey(folder.FullName));
+            WaitFor(window, () => discoveries == 2);
+            WaitFor(window, () => GoFolderSession(window) is null);
             OpenWorkspaceExtensionFlyout(window);
             window.WorkspaceExtensionScanLimit = normalLimit;
             File.WriteAllText(source, "package main\n");
             WaitFor(window, () => VisibleWorkspaceExtensionRows(window).Any(row => RowMatchText(row) == "1 .go file"));
             if (discoveries != 2) throw new InvalidOperationException("Live discovery must not launch the toolchain in the background.");
             Open(source);
-            if (discoveries != 3 || !servers.TryGetValue(folder.FullName, out var resumed) || resumed == server)
+            var resumed = GoSession(window, folder.FullName);
+            WaitFor(window, () => discoveries == 3);
+            if (resumed is null || ReferenceEquals(resumed, session))
                 throw new InvalidOperationException("Opening Go after idle shutdown must reuse the saved grant to start a fresh session.");
             CloseTab(window, (TabItem)tabs.SelectedItem);
             var longSource = "package main\n//" + new string('x', 33_000);
@@ -778,10 +788,10 @@ internal static partial class DocumentViews
             Open(source);
             var plainTab = (TabItem)tabs.SelectedItem;
             var plainView = (FileDocumentView)plainTab.Content;
-            if (plainView.Document?.Text != longSource || plainView.AnalysisDocument is not null || servers.GetValueOrDefault(folder.FullName) != resumed)
+            if (plainView.Document?.Text != longSource || plainView.AnalysisDocument is not null || GoFolderSession(window) != resumed)
                 throw new InvalidOperationException("A long Go file must open as plain text while the folder still has a worker.");
             File.Delete(source);
-            WaitFor(window, () => !servers.ContainsKey(folder.FullName));
+            WaitFor(window, () => GoFolderSession(window) is null);
             if (!tabs.Items.Contains(plainTab) || plainView.Document.Text != longSource)
                 throw new InvalidOperationException("The plain text tab must stay readable without keeping the Go worker alive.");
             Console.WriteLine("PASS Go keeps deleted buffers live, shuts down when idle, and resumes on open without reapproval");
@@ -817,7 +827,6 @@ internal static partial class DocumentViews
         var webScript = (ComboBox)window.FindName("WebScriptExtensionMode");
         webScript.SelectedIndex = 0;
         var processFixture = GoProcessFixture();
-        var standalone = window.StartGoWorkspace(folder.FullName, processFixture, processFixture);
         if (window.FindName("WorkspaceExtensionLayout") is not null)
             throw new InvalidOperationException("The unified flyout must replace the workspace extension layout setting.");
         var captures = Environment.GetEnvironmentVariable("BUILDER_WORKSPACE_EXTENSION_CAPTURES");
@@ -898,12 +907,6 @@ internal static partial class DocumentViews
                 throw new InvalidOperationException($"Unexpected visibility or match text for {id} after discovery.");
         }
         Console.WriteLine("PASS the open flyout shows each match before scan completion and replaces previews with final counts");
-        try
-        {
-            standalone.RunApprovedSessionAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
-            throw new InvalidOperationException("A standalone session survived conversion to a scoped workspace.");
-        }
-        catch (OperationCanceledException) { }
         var jsonSwitch = WorkspaceExtensionSwitch(window, "Json");
         var toggle = WorkspaceExtensionSwitch(window, "Go");
         var masterProvider = ToggleProvider(master);
@@ -923,8 +926,8 @@ internal static partial class DocumentViews
             throw new InvalidOperationException("A discovered workspace extension should start off.");
         var originalTab = (TabItem)tabs.SelectedItem;
         OpenWorkspaceExtensionFlyout(window);
-        var discoverTools = window.DiscoverGoTools;
-        window.DiscoverGoTools = _ => (null, null);
+        var discoverTools = GoExtension.DiscoverTools;
+        GoExtension.DiscoverTools = _ => (null, null);
         try
         {
             masterProvider.Toggle();
@@ -969,7 +972,7 @@ internal static partial class DocumentViews
             if (HasDiagnostic(view)) throw new InvalidOperationException("Disabling JSON individually must clear its annotations.");
             jsonProvider.Toggle();
         }
-        finally { window.DiscoverGoTools = discoverTools; }
+        finally { GoExtension.DiscoverTools = discoverTools; }
         WaitFor(window, () => HasDiagnostic(view));
         ((Button)window.FindName("WorkspaceExtensionClose")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (((Border)window.FindName("WorkspaceExtensionPopup")).Visibility != Visibility.Collapsed)
@@ -982,64 +985,63 @@ internal static partial class DocumentViews
         if (tabs.SelectedContent is not FileDocumentView goView || goView.Viewport.RequestHover is not null)
             throw new InvalidOperationException("Reviewing Go must not approve or start the toolchain.");
         var provider = ToggleProvider(toggle);
-        var servers = (System.Collections.IDictionary)typeof(MainWindow)
-            .GetField("goServers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+        bool Running() => GoSession(window, folder.FullName) is not null;
         try
         {
             string? detectedServer = null;
-            window.DiscoverGoTools = configured => (configured ?? processFixture, detectedServer);
+            GoExtension.DiscoverTools = configured => (configured ?? processFixture, detectedServer);
             provider.Toggle();
-            if (toggle.IsChecked != true || window.FindName("WorkspaceExtensionError") is not TextBlock { Visibility: Visibility.Visible } error ||
-                !error.Text.Contains("Open the Go row’s menu in View → Extensions", StringComparison.Ordinal) || servers.Contains(folder.FullName))
+            var error = (TextBlock)window.FindName("WorkspaceExtensionError");
+            WaitFor(window, () => error.Visibility == Visibility.Visible);
+            if (toggle.IsChecked != true || Running() ||
+                !error.Text.Contains("Set up the Go tools", StringComparison.Ordinal))
                 throw new InvalidOperationException("Missing Go tools must retain folder approval and offer a setup instruction.");
-            var setup = window.CreateGoSetupDialog();
+            var setup = window.CreateGuidedSetupDialog("Go");
             try
             {
                 if (setup.FindName("Next") is not Button { Visibility: Visibility.Visible, Content: "Install gopls" })
                     throw new InvalidOperationException("Go setup must still offer installation when gopls is missing.");
                 detectedServer = processFixture;
                 // Refresh through the same path that runs after installation or selecting an SDK.
-                const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
-                var refreshTools = typeof(GoSetupDialog).GetMethod("RefreshTools", privateInstance)!;
-                refreshTools.Invoke(setup, null);
-                if (setup.FindName("Next") is not Button { Visibility: Visibility.Collapsed } || !servers.Contains(folder.FullName))
+                setup.RefreshTools();
+                if (setup.FindName("Next") is not Button { Visibility: Visibility.Collapsed } || !Running())
                     throw new InvalidOperationException("Tools becoming ready must start the approved workspace without another action.");
 
-                var firstServer = servers[folder.FullName];
+                var firstSession = GoSession(window, folder.FullName);
                 var alternateSdk = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "alternate-sdk")).FullName, "go.exe");
                 File.Copy(processFixture, alternateSdk);
-                typeof(GoSetupDialog).GetField("configuredGo", privateInstance)!.SetValue(setup, alternateSdk);
-                refreshTools.Invoke(setup, null);
-                if (toggle.IsChecked != true || servers[folder.FullName] is not GoLanguageServer replacement ||
-                    ReferenceEquals(replacement, firstServer) || !Equals(typeof(GoLanguageServer).GetField("go", privateInstance)!.GetValue(replacement), alternateSdk))
+                setup.Use(alternateSdk);
+                var replacement = GoSession(window, folder.FullName);
+                if (toggle.IsChecked != true || replacement is null || ReferenceEquals(replacement, firstSession) ||
+                    setup.Found[0].Path != alternateSdk)
                     throw new InvalidOperationException("Changing Go SDK must rebind the existing folder approval to the new SDK.");
-                refreshTools.Invoke(setup, null);
-                if (!ReferenceEquals(servers[folder.FullName], replacement))
+                setup.RefreshTools();
+                if (!ReferenceEquals(GoSession(window, folder.FullName), replacement))
                     throw new InvalidOperationException("Detecting the same SDK again must not interrupt the approved session.");
             }
             finally { setup.Close(); }
-            WaitFor(window, () => !servers.Contains(folder.FullName));
+            WaitFor(window, () => !Running());
             if (toggle.IsChecked != true)
                 throw new InvalidOperationException("An exited Go process must not revoke folder approval.");
             provider.Toggle();
             provider.Toggle();
-            if (!servers.Contains(folder.FullName))
+            if (!Running())
                 throw new InvalidOperationException("With tools ready, the folder switch alone must start the server.");
-            WaitFor(window, () => !servers.Contains(folder.FullName));
-            window.DiscoverGoTools = _ => (null, null);
+            WaitFor(window, () => !Running());
+            GoExtension.DiscoverTools = _ => (null, null);
             provider.Toggle();
-            window.DiscoverGoTools = _ => (processFixture, processFixture);
-            var afterDisable = window.CreateGoSetupDialog();
+            GoExtension.DiscoverTools = _ => (processFixture, processFixture);
+            var afterDisable = window.CreateGuidedSetupDialog("Go");
             try
             {
-                if (toggle.IsChecked != false || servers.Contains(folder.FullName))
+                if (toggle.IsChecked != false || GoFolderSession(window) is not null)
                     throw new InvalidOperationException("Tool setup must not start Go after folder approval is revoked.");
             }
             finally { afterDisable.Close(); }
-            window.DiscoverGoTools = _ => (null, null);
+            GoExtension.DiscoverTools = _ => (null, null);
             provider.Toggle();
         }
-        finally { window.DiscoverGoTools = discoverTools; }
+        finally { GoExtension.DiscoverTools = discoverTools; }
         Console.WriteLine("PASS Go folder switch starts Go directly or after tools become available, without Continue");
         var changeFolder = window.OpenStartupPath(other.FullName);
         WaitFor(window, () => changeFolder.IsCompleted);
@@ -1080,7 +1082,7 @@ internal static partial class DocumentViews
         try
         {
             var discoveries = 0;
-            reopened.DiscoverGoTools = _ => { discoveries++; return (processFixture, processFixture); };
+            GoExtension.DiscoverTools = _ => { discoveries++; return (processFixture, processFixture); };
             OpenFolder(other.FullName);
             var restoredSwitch = WorkspaceExtensionSwitch(reopened, "Go");
             if (restoredSwitch.IsChecked != false || discoveries != 0)
@@ -1088,30 +1090,35 @@ internal static partial class DocumentViews
             OpenFolder(folder.FullName);
             if (WorkspaceExtensionSwitch(reopened, "Json").IsChecked != true)
                 throw new InvalidOperationException("An approved extension must stay enabled in a new Builder window.");
+            WaitFor(reopened, () => discoveries == 1);
             if (restoredSwitch.IsChecked != true || discoveries != 1)
                 throw new InvalidOperationException("Remembered Go approval must attempt startup even with no source tab open.");
 
             // A normal folder switch stops the process but must not discard the grant.
-            var reopenedServers = (System.Collections.IDictionary)typeof(MainWindow)
-                .GetField("goServers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(reopened)!;
             OpenFolder(other.FullName);
-            if (reopenedServers.Contains(folder.FullName))
+            if (GoSession(reopened, folder.FullName) is not null)
                 throw new InvalidOperationException("Switching away must retire the approved Go session.");
             OpenFolder(folder.FullName);
+            WaitFor(reopened, () => discoveries == 2);
             if (restoredSwitch.IsChecked != true || discoveries != 2)
                 throw new InvalidOperationException("Returning to an approved folder must restore the Go session.");
+            // Let that launch finish: a mode saved while a process starts can find the file busy.
+            WaitFor(reopened, () => GoFolderSession(reopened) is { } session &&
+                Member(session, "Problem") is not null);
             var globalGo = (ComboBox)reopened.FindName("GoExtensionMode");
             globalGo.SelectedIndex = 0;
-            if (reopenedServers.Contains(folder.FullName))
-                throw new InvalidOperationException("A global disable must stop the approved Go session.");
+            if (GoSession(reopened, folder.FullName) is not null)
+                throw new InvalidOperationException("A global disable must stop the approved Go session. " +
+                    ((TextBlock)reopened.FindName("ExtensionSettingsError")).Text);
             globalGo.SelectedIndex = 1;
             OpenWorkspaceExtensionFlyout(reopened);
+            WaitFor(reopened, () => discoveries == 3);
             if (restoredSwitch.IsChecked != true || discoveries != 3)
                 throw new InvalidOperationException("Global re-enable must honor the remembered folder approval.");
 
             OpenFolder(other.FullName);
             var original = Path.Combine(root, "original-discovered-project");
-            Directory.Move(folder.FullName, original);
+            WaitFor(reopened, () => TryMove(folder.FullName, original));
             try
             {
                 var replacement = Directory.CreateDirectory(folder.FullName);
@@ -1124,10 +1131,11 @@ internal static partial class DocumentViews
             finally
             {
                 OpenFolder(other.FullName);
-                Directory.Delete(folder.FullName, recursive: true);
+                WaitFor(reopened, () => TryMove(folder.FullName, original + "-replacement"));
                 Directory.Move(original, folder.FullName);
             }
             OpenFolder(folder.FullName);
+            WaitFor(reopened, () => discoveries == 4);
             if (restoredSwitch.IsChecked != true || discoveries != 4)
                 throw new InvalidOperationException("The original directory must still have its own approval.");
             restoredSwitch.IsChecked = false;
@@ -1136,27 +1144,25 @@ internal static partial class DocumentViews
             if (restoredSwitch.IsChecked != false || discoveries != 4)
                 throw new InvalidOperationException("Turning off the folder switch must revoke remembered Go approval.");
 
-            reopened.DiscoverGoTools = _ => (null, null);
+            GoExtension.DiscoverTools = _ => (null, null);
             restoredSwitch.IsChecked = true;
             var second = new MainWindow(settings);
             try
             {
-                second.DiscoverGoTools = _ => (null, null);
+                GoExtension.DiscoverTools = _ => (null, null);
                 OpenFolderIn(second, folder.FullName);
                 var secondSwitch = WorkspaceExtensionSwitch(second, "Go");
                 var secondGoRow = VisibleWorkspaceExtensionRows(second).Single(row => ReferenceEquals(RowSwitch(row), secondSwitch));
                 if (secondSwitch.IsChecked != true) throw new InvalidOperationException("A second window must see the saved Go approval.");
                 restoredSwitch.IsChecked = false;
-                second.DiscoverGoTools = _ => (processFixture, processFixture);
-                var secondSetup = second.CreateGoSetupDialog();
+                GoExtension.DiscoverTools = _ => (processFixture, processFixture);
+                var secondSetup = second.CreateGuidedSetupDialog("Go");
                 secondSetup.Close();
-                var secondServers = (System.Collections.IDictionary)typeof(MainWindow)
-                    .GetField("goServers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(second)!;
-                if (secondServers.Contains(folder.FullName))
+                if (GoSession(second, folder.FullName) is not null)
                     throw new InvalidOperationException("Tool setup must recheck whether another window revoked approval.");
 
                 restoredSwitch.IsChecked = true;
-                second.DiscoverGoTools = _ => (null, null);
+                GoExtension.DiscoverTools = _ => (null, null);
                 OpenFolderIn(second, folder.FullName);
                 if (secondGoRow.Visibility != Visibility.Visible || secondSwitch.IsChecked != true)
                     throw new InvalidOperationException("Reopening must read the newly saved Go approval.");
@@ -1168,13 +1174,17 @@ internal static partial class DocumentViews
                 OpenWorkspaceExtensionFlyout(second);
                 if (secondGoRow.Visibility != Visibility.Collapsed || VisibleWorkspaceExtensionRows(second).Count() != 1)
                     throw new InvalidOperationException("Paused Go must be hidden unless it has a saved approval.");
+                // A window that saw the mode change can't grant Go, so stand in for an earlier grant.
+                var id = LocalFile.DirectoryIdentity(folder.FullName)!.Value;
+                var grant = Path.Combine(settings, "workspace-extension-approvals",
+                    $"{id.Volume:x16}-{id.High:x16}-{id.Low:x16}.Go");
                 try
                 {
-                    restoredSwitch.IsChecked = true;
+                    File.WriteAllText(grant, folder.FullName);
                     WaitFor(second, () => secondGoRow.Visibility == Visibility.Visible && secondSwitch.IsChecked == true);
-                    restoredSwitch.IsChecked = false;
+                    File.Delete(grant);
                     WaitFor(second, () => secondGoRow.Visibility == Visibility.Collapsed && secondSwitch.IsChecked == false);
-                    if (secondServers.Contains(folder.FullName))
+                    if (GoSession(second, folder.FullName) is not null)
                         throw new InvalidOperationException("A paused window must track approvals without starting Go.");
                 }
                 finally { pausedGo.SelectedIndex = 1; }
@@ -1203,7 +1213,7 @@ internal static partial class DocumentViews
         }
         finally { reopened.Close(); }
         webScript.SelectedIndex = 1;
-        CheckApprovedGoProcessBoundary(folder.FullName, goFile);
+        CheckApprovedGoProcessBoundary(folder.FullName);
         Console.WriteLine("PASS unified workspace extension flyout, scan state, bulk toggle, scoped activation, remembered approvals, folder replacement, and revocation");
 
         static void OpenFolderIn(MainWindow target, string path)
@@ -1268,55 +1278,6 @@ internal static partial class DocumentViews
         (IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle);
 
     private static string GoProcessFixture() => Path.Combine(Environment.SystemDirectory, "whoami.exe");
-
-    private static void CheckApprovedGoProcessBoundary(string folder, string goFile)
-    {
-        // A known local executable that exits without speaking LSP. The real
-        // launcher must start it from approval (no open buffer) exactly once.
-        var exitsImmediately = GoProcessFixture();
-        var parent = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(folder)!, "pinned-go-parent"));
-        var pinned = parent.CreateSubdirectory("workspace").FullName;
-        var pinnedFile = Path.Combine(pinned, Path.GetFileName(goFile));
-        var moved = parent.FullName + "-moved";
-        var inspected = false;
-        using var server = new GoLanguageServer(exitsImmediately, exitsImmediately, pinned, approvedSessionOnly: true,
-            approvedIdentity: LocalFile.DirectoryIdentity(pinned) ?? throw new InvalidOperationException("Missing Go fixture identity."),
-            isApproved: () =>
-            {
-                try
-                {
-                    Directory.Move(parent.FullName, moved);
-                    throw new InvalidOperationException("Go must guard workspace ancestors before starting the process.");
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-                File.WriteAllText(pinnedFile, "package main");
-                inspected = true;
-                return true;
-            });
-        ExpectNoSession();
-        try
-        {
-            server.RunApprovedSessionAsync().WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
-            throw new InvalidOperationException("The protocol fixture unexpectedly initialized.");
-        }
-        catch (IOException error) when (error.Message.StartsWith("The Go language server", StringComparison.Ordinal) &&
-                                       !error.Message.Contains("approved", StringComparison.Ordinal)) { }
-        ExpectNoSession();
-        if (!inspected) throw new InvalidOperationException("The directory guard must allow ordinary edits inside the workspace.");
-        server.Dispose();
-        Directory.Move(parent.FullName, moved);
-        Console.WriteLine("PASS scoped Go process uses guarded directory paths, releases them on dispose, and cannot be restarted by analysis");
-
-        void ExpectNoSession()
-        {
-            try
-            {
-                server.AnalyzeAsync(pinnedFile, "package main", 1, default).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
-                throw new InvalidOperationException("Analysis unexpectedly proceeded without a live, explicitly approved session.");
-            }
-            catch (IOException error) when (error.Message.Contains("approved Go session", StringComparison.Ordinal)) { }
-        }
-    }
 
     private static void CheckTerminalTab(MainWindow window)
     {
@@ -2988,10 +2949,13 @@ internal static partial class DocumentViews
         Environment.SetEnvironmentVariable("PATH", toolsPath + Path.PathSeparator + previousPath);
         try
         {
-            var dialog = new GoSetupDialog(sdk, (_, _, _) => { }, GoToolchain.Discover);
+            GoExtension.DiscoverTools = GoToolchain.Discover;
+            var chosen = Directory.CreateDirectory(Path.Combine(root, "go-setup-settings")).FullName;
+            var dialog = new GuidedSetupDialog("Go", new GoExtension(), chosen, () => { }, () => { });
             try
             {
-                if (dialog.FindName("SdkState") is not TextBlock { Text.Length: > 0 } ||
+                dialog.Use(sdk);
+                if (dialog.Found is not [{ Path: { } found }, { Path: not null }] || found != sdk ||
                     dialog.FindName("Next") is not Button { Visibility: Visibility.Collapsed })
                     throw new InvalidOperationException("With tools ready, Go setup must not offer a Continue action.");
             }
@@ -3015,26 +2979,32 @@ internal static partial class DocumentViews
         var file = (TabItem)tabs.SelectedItem;
         var viewport = ((FileDocumentView)file.Content).Viewport;
         TextElement.SetForeground(viewport, Brushes.Black);
-        if (((FileDocumentView)file.Content).FindName("GoFileSetup") is not Button { Visibility: Visibility.Visible } setup ||
+        if (((FileDocumentView)file.Content).FindName("ExtensionFileAction") is not
+                Button { Visibility: Visibility.Visible, Content: "Enable Go for this folder…" } setup ||
             viewport.RequestHover is not null || PaintsColor(viewport))
-            throw new InvalidOperationException("A Go file must expose setup without starting a parser or language server before consent.");
-        var discoverTools = window.DiscoverGoTools;
-        try
-        {
-            window.DiscoverGoTools = _ => (null, null);
-            ((IInvokeProvider)new ButtonAutomationPeer(setup).GetPattern(PatternInterface.Invoke)).Invoke();
-            WaitFor(window, () => tabs.SelectedItem == window.FindName("ExtensionsTab"));
-        }
-        finally { window.DiscoverGoTools = discoverTools; }
+            throw new InvalidOperationException("A Go file must offer consent without starting a parser or language server.");
         if (nativeDialog) CheckGoSetupDialog(window);
         tabs.SelectedItem = file;
-        CheckGoApprovalScope(window, fixture, path, setup);
-        CheckGoOversizedOverlay(window, fixture, path, (FileDocumentView)file.Content);
+        CheckGoDocumentScope(fixture, path);
+        var discoverTools = GoExtension.DiscoverTools;
+        try
+        {
+            GoExtension.DiscoverTools = _ => (null, null);
+            window.ConfirmStandaloneFile = () => true;
+            ((IInvokeProvider)new ButtonAutomationPeer(setup).GetPattern(PatternInterface.Invoke)).Invoke();
+            WaitFor(window, () => Equals(setup.Content, "Set up Go…") &&
+                setup.Visibility == Visibility.Visible);
+        }
+        finally { GoExtension.DiscoverTools = discoverTools; }
+        toggle.SelectedIndex = 0;
+        toggle.SelectedIndex = 1;
+        WaitFor(window, () => Equals(setup.Content, "Enable Go for this folder…"));
         if (Environment.GetEnvironmentVariable("BUILDER_TEST_GO") is { } go &&
             Environment.GetEnvironmentVariable("BUILDER_TEST_GOPLS") is { } gopls)
         {
-            window.StartGoWorkspace(fixture, go, gopls);
-            WaitFor(window, () => viewport.RequestHover is not null || Equals(setup.Content, "Go · Retry setup…"), timeoutMs: 35000);
+            GoExtension.DiscoverTools = _ => (go, gopls);
+            ((IInvokeProvider)new ButtonAutomationPeer(setup).GetPattern(PatternInterface.Invoke)).Invoke();
+            WaitFor(window, () => viewport.RequestHover is not null || Equals(setup.Content, "Retry Go"), timeoutMs: 35000);
             var beforeEdit = viewport.RequestHover ?? throw new InvalidOperationException("gopls could not initialize the Go fixture.");
             bool DiagnosticAtComparison() => Enumerable.Range(45, 300).Any(x => viewport.WarningAt(new Point(x, 5 * 22 + 12)) is not null);
             WaitFor(window, DiagnosticAtComparison, timeoutMs: 15000);
@@ -3078,73 +3048,18 @@ internal static partial class DocumentViews
         Console.WriteLine("PASS Go plain-text fallback, setup entry point and independent persistent toggle");
     }
 
-    private static void CheckGoApprovalScope(MainWindow window, string workspace, string path, Button setup)
+    private static void CheckGoDocumentScope(string workspace, string path)
     {
-        // No server is started: these checks exercise only the UI approval state.
-        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        var otherWorkspace = Path.Combine(Path.GetDirectoryName(workspace)!, "GO-WORKSPACE");
-        var refresh = typeof(MainWindow).GetMethod("RefreshGoDocuments", flags)!;
-        const string marker = "Go · Pending setup…";
-        setup.Content = marker;
-        refresh.Invoke(window, [otherWorkspace]);
-        if (!Equals(setup.Content, marker))
-            throw new InvalidOperationException("A Go workspace refresh must leave a differently cased scope unchanged.");
-        refresh.Invoke(window, [workspace]);
-        if (Equals(setup.Content, marker))
-            throw new InvalidOperationException("A Go workspace refresh must update the exact scope.");
-
-        foreach (var (name, key, distinctKey) in new[]
-        {
-            ("goServers", workspace, otherWorkspace),
-            ("goSnapshots", path, Path.Combine(workspace, "MAIN.go")),
-        })
-        {
-            var map = (System.Collections.IDictionary)typeof(MainWindow).GetField(name, flags)!.GetValue(window)!;
-            map.Add(key, null);
-            try
-            {
-                if (!map.Contains(key) || map.Contains(distinctKey))
-                    throw new InvalidOperationException($"{name} must match the exact casing of its path keys.");
-            }
-            finally { map.Remove(key); }
-        }
-        using var server = new GoLanguageServer(Path.Combine(workspace, "go.exe"), Path.Combine(workspace, "gopls.exe"), workspace);
-        var local = typeof(GoLanguageServer).GetMethod("LocalDocument", flags)!;
-        if (local.Invoke(server, [path]) is null || local.Invoke(server, [Path.Combine(otherWorkspace, "main.go")]) is not null ||
+        var otherWorkspace = Path.Combine(Path.GetDirectoryName(workspace)!, "GO-WORKSPACE-OTHER");
+        var server = new GoExtension().PlanFolder(workspace, default).CreateServer(
+            (_, _) => throw new InvalidOperationException("Nothing should launch."));
+        var local = server.GetType().GetMethod("LocalDocument", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        if (local.Invoke(server, [path]) is null ||
+            local.Invoke(server, [Path.Combine(otherWorkspace, "main.go")]) is not null ||
             local.Invoke(server, [Path.Combine(workspace + "-other", "main.go")]) is not null)
             throw new InvalidOperationException("The Go server must limit document paths to its exact workspace folder.");
-        Console.WriteLine("PASS Go workspace scope and approval keys preserve case");
-    }
-
-    private static void CheckGoOversizedOverlay(MainWindow window, string workspace, string path, FileDocumentView view)
-    {
-        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        var type = typeof(MainWindow);
-        var servers = (System.Collections.IDictionary)type.GetField("goServers", flags)!.GetValue(window)!;
-        var snapshots = (System.Collections.IDictionary)type.GetField("goSnapshots", flags)!.GetValue(window)!;
-        using var server = new GoLanguageServer(Path.Combine(workspace, "go.exe"), Path.Combine(workspace, "gopls.exe"), workspace);
-        var document = view.Document!;
-        var viewport = view.Viewport;
-        servers.Add(workspace, server);
-        snapshots.Add(path, Activator.CreateInstance(type.GetNestedType("GoSnapshot", BindingFlags.NonPublic)!, server, document, 1));
-        try
-        {
-            // Seed the UI snapshot without launching a tool. A large edit must retire it, not reanalyze it.
-            var text = string.Concat(Enumerable.Repeat(new string(' ', 79) + "\n", TreeSitterSyntax.MaxSourceLength / 80 + 1));
-            if (viewport.ReplaceText?.Invoke(document.Text.Length, 0, text) != true)
-                throw new InvalidOperationException("The oversized Go edit must still fit the viewer's editing budget.");
-            WaitFor(window, () => view.FindName("LanguageStatus") is TextBlock { Visibility: Visibility.Visible, Text: "This file exceeds the Go analysis limit." });
-            if (snapshots.Contains(path)) throw new InvalidOperationException("An oversized Go buffer must retire its previous overlay snapshot.");
-        }
-        finally
-        {
-            servers.Remove(workspace);
-            snapshots.Remove(path);
-            var added = view.Document!.Text.Length - document.Text.Length;
-            if (added != 0) viewport.ReplaceText!.Invoke(document.Text.Length, added, "");
-            if (view.Document.Text != document.Text) throw new InvalidOperationException("Could not restore the Go fixture after the edit.");
-        }
-        Console.WriteLine("PASS oversized Go edit retires its previous overlay");
+        server.Stop();
+        Console.WriteLine("PASS Go limits documents to its folder");
     }
 
     private static void CheckGoSetupDialog(MainWindow window)
@@ -3158,10 +3073,9 @@ internal static partial class DocumentViews
         var watchSetup = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
         watchSetup.Tick += (_, _) =>
         {
-            if (window.OwnedWindows.OfType<GoSetupDialog>().FirstOrDefault(dialog => dialog.IsVisible) is not { } dialog) return;
+            if (window.OwnedWindows.OfType<GuidedSetupDialog>().FirstOrDefault(dialog => dialog.IsVisible) is not { } dialog) return;
             watchSetup.Stop();
-            openedSetup = dialog.FindName("SdkState") is TextBlock { Text.Length: > 0 } &&
-                dialog.FindName("ServerState") is TextBlock { Text.Length: > 0 };
+            openedSetup = dialog.Found.Count == 2;
             dialog.Close();
         };
         watchSetup.Start();

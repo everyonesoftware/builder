@@ -61,7 +61,6 @@ public partial class FileDocumentView : UserControl
     internal TextDocument? AnalysisDocument => Document is { HasLongLines: false } document ? document : null;
     internal TextDocument? SavedDocument { get; set; }
     internal Task<bool>? PendingSave { get; set; }
-    internal event Action? GoSetupRequested;
     private Action? extensionAction;
     private void RequestExtensionAction(object sender, RoutedEventArgs e) => extensionAction?.Invoke();
 
@@ -79,14 +78,6 @@ public partial class FileDocumentView : UserControl
         ExtensionFileAction.Visibility = caption is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void RequestGoSetup(object sender, RoutedEventArgs e) => GoSetupRequested?.Invoke();
-
-    internal void SetGoSetup(string? caption)
-    {
-        GoFileSetup.Content = caption;
-        AutomationProperties.SetName(GoFileSetup, caption ?? "");
-        GoFileSetup.Visibility = caption is null ? Visibility.Collapsed : Visibility.Visible;
-    }
     internal bool IsDirty => Document is { } current && SavedDocument is { } saved && current.Text != saved.Text;
     internal string? MsBuildProject { get; set; }
     internal int? DefinitionLine { get; set; }

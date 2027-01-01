@@ -14,6 +14,7 @@
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Compose/Builder.Extensions.Compose.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Oak/Builder.Extensions.Oak.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Files/Builder.Extensions.Files.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Go/Builder.Extensions.Go.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Json/Builder.Extensions.Json.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Lsp/Builder.Extensions.Lsp.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Markdown/Builder.Extensions.Markdown.csproj" /></ItemGroup>

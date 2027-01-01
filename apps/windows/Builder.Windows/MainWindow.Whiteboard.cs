@@ -112,7 +112,7 @@ public partial class MainWindow
         codeStructureFolder = new LocalExtensionWorkspace(folderRoot, folderIdentity);
         codeStructure = projectExtension.CreateCodeStructure();
         codeStructure.Start(codeStructureFolder,
-            new ExtensionGrant(Authorized, goLaunchPolicyLock,
+            new ExtensionGrant(Authorized, launchPolicyLock,
                 lockDurablePolicy: LockExtensionModeStore),
             CodeStructureCacheFile(folderRoot));
         foreach (var (path, tab) in fileTabs)

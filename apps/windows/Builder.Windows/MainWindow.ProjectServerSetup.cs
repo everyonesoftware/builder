@@ -28,7 +28,7 @@ public partial class MainWindow
             }
         }
         catch (Exception error) when (IsFileError(error)) { }
-        workspaceGoApprovalMonitor.Tick += (_, _) => ReconcileProjectFolder();
+        projectFolderMonitor.Tick += (_, _) => ReconcileProjectFolder();
     }
 
 
@@ -132,10 +132,10 @@ public partial class MainWindow
                     var hover = (await server.HoverAsync(path, document.Text, offset, token)).ToViewport();
                     return IsCurrent() ? hover : null;
                 }
-                catch (Exception error) when (GoError(error)) { return null; }
+                catch (Exception error) when (ServerError(error)) { return null; }
             });
         }
-        catch (Exception error) when (GoError(error))
+        catch (Exception error) when (ServerError(error))
         {
             if (!cancellation.IsCancellationRequested) System.Diagnostics.Debug.WriteLine(error);
         }

@@ -52,14 +52,42 @@ public partial class MainWindow
         }
     }
 
-    // A row with a "Set up" button, listed last.
-    private FrameworkElement AddSnapshotPageRow(ISnapshotLanguageExtension extension, Action setUp)
+    // A row listed last, with a "Set up" button, or a menu for a tool the user may already have.
+    private FrameworkElement AddSnapshotPageRow(SnapshotLanguage language)
     {
+        var extension = language.Extension;
         var icon = AddExtensionPageRow(extension, extension.Icon, before: null);
-        var actions = AddExtensionActionsButton(extension, $"Set up {extension.Name}…",
-            $"Set up {extension.Name}");
-        actions.Click += (_, _) => setUp();
+        if ((extension.Tool as IGuidedServerTool)?.Existing is not { } existing)
+        {
+            var button = AddExtensionActionsButton(extension, $"Set up {extension.Name}…",
+                $"Set up {extension.Name}");
+            button.Click += (_, _) => ShowSnapshotSetup(language);
+            return icon;
+        }
+
+        var actions = AddExtensionActionsButton(extension, $"More {extension.Name} actions",
+            $"More {extension.Name} actions");
+        var menu = new ContextMenu { Placement = PlacementMode.Bottom };
+        Add($"Set up {extension.Name}…", chooseExisting: false);
+        Add(existing.Action, chooseExisting: true);
+        actions.ContextMenu = menu;
+        actions.Click += (_, _) =>
+        {
+            menu.PlacementTarget = actions;
+            menu.IsOpen = true;
+        };
         return icon;
+
+        void Add(string header, bool chooseExisting)
+        {
+            var item = new MenuItem { Header = header };
+            item.Click += (_, _) =>
+            {
+                ShowSnapshotSetup(language, chooseExisting);
+                actions.Focus();
+            };
+            menu.Items.Add(item);
+        }
     }
 
     // The "…" button at the end of an extension's row.

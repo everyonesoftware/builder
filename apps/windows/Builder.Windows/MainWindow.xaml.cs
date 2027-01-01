@@ -49,7 +49,6 @@ public partial class MainWindow : Window
         OpenFileItem.CommandTarget = OpenFolderItem.CommandTarget = this;
         extensionSettings = settingsDirectory;
         InitializeSnapshotServers(settingsDirectory);
-        InitializeGo(settingsDirectory);
         InitializeProjectSetup(settingsDirectory);
         InitializeProjectServer();
         InitializeWorkspaceExtensions(settingsDirectory);
@@ -175,9 +174,8 @@ public partial class MainWindow : Window
         if (tab.Tag is string path)
         {
             fileTabs.Remove(path);
-            CloseGoFile(path);
             CloseSnapshotFile(path, closing: true);
-            if (IsGo(path)) UpdateWorkspaceGoIdle();
+            UpdateSnapshotIdle();
             CloseProjectSource(path);
             if (projectExtension.Supports(path)) UpdateProjectServerIdle();
         }
@@ -396,7 +394,6 @@ public partial class MainWindow : Window
     private void ConfigureFileDocument(string path, FileDocumentView view)
     {
         ConfigureProjectSource(path, view);
-        if (IsGo(path)) view.GoSetupRequested += () => RequestGoForFile(path);
         view.Viewport.DocumentationRequested += uri => OpenInBrowser(uri.AbsoluteUri);
         view.Viewport.DefinitionRequested += async (source, project) =>
             await OpenFileAsync(source.Path, definition: source, msBuildProject: project);
@@ -442,7 +439,7 @@ public partial class MainWindow : Window
             {
                 pendingFiles.Remove(tab);
                 request.Cancellation.Dispose();
-                if (IsGo(path) && view.AnalysisDocument is null) UpdateWorkspaceGoIdle();
+                if (view.AnalysisDocument is null) UpdateSnapshotIdle();
                 if (projectExtension.Supports(path) && view.AnalysisDocument is null) UpdateProjectServerIdle();
             }
         }
@@ -455,7 +452,6 @@ public partial class MainWindow : Window
         AnalyzeProjectSource(path, tab, view);
         AnalyzeSnapshot(path, tab, view);
         AnalyzeStandaloneSyntax(path, tab, view);
-        AnalyzeGo(path, tab, view);
     }
 
     private void CancelFileOpen(TabItem tab)
@@ -496,11 +492,10 @@ public partial class MainWindow : Window
         }
         StopExtensions();
         workspaceExtensionRefresh.Stop();
-        workspaceGoIdle.Stop();
+        snapshotIdle.Stop();
+        projectFolderMonitor.Stop();
         StopRequest(ref workspaceExtensionDiscovery);
         CloseWorkspaceExtensionPopup();
-        workspaceGoApprovalMonitor.Stop();
-        StopGo();
         StopSnapshotServers();
         foreach (var tab in pendingEditAnalysis.Keys.ToArray()) CancelEditAnalysis(tab);
         ReleaseProject();

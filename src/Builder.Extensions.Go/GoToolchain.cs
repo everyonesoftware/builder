@@ -8,7 +8,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.Go;
 
 internal static class GoToolchain
 {

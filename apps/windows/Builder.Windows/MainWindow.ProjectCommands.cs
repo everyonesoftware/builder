@@ -210,7 +210,7 @@ public partial class MainWindow
     private void ReleaseProject(bool preserveSelection = false, bool automaticReload = false)
     {
         if (!automaticReload) projectReloading = false;
-        lock (goLaunchPolicyLock) projectServerGrant = null;
+        lock (launchPolicyLock) projectServerGrant = null;
         projectServerIdle.Stop();
         projectRefresh.Stop();
         var old = projectServer;
