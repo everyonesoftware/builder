@@ -27,7 +27,7 @@ internal static class WhiteboardChecks
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
             try
             {
-                var window = new MainWindow(Path.Combine(root, "whiteboard-approval-settings")) { ConfirmAlwaysEnabledCSharp = () => true };
+                var window = new MainWindow(Path.Combine(root, "whiteboard-approval-settings")) { ConfirmAlwaysEnabledProjectServer = () => true };
                 try
                 {
                     var open = typeof(MainWindow).GetMethod("OpenFolderAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;

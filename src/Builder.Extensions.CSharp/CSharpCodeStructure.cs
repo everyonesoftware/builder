@@ -500,7 +500,8 @@ internal sealed class CSharpCodeStructure : ICodeStructureProvider
             declared.Remove(gone);
         foreach (var gone in stored.Keys.Except(projects.Keys, StringComparer.Ordinal).ToArray())
             storedChanged |= stored.Remove(gone);
-        return new(new(groups, [], links.Distinct().ToArray(), notice), projects);
+        return new(new(groups, [], links.Distinct().ToArray(), notice,
+            GroupIcon: CSharpArtwork.Project), projects);
     }
 
     private static string? Owner(string source, string directory, HashSet<string> projectDirectories)

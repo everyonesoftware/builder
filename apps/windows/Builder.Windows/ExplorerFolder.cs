@@ -7,7 +7,7 @@ using Builder.Core;
 namespace Builder.Windows;
 
 [Flags]
-internal enum WorkspaceChanges { Extensions = 1, Whiteboard = 2, CSharpProject = 4, All = Extensions | Whiteboard | CSharpProject }
+internal enum WorkspaceChanges { Extensions = 1, Whiteboard = 2, Project = 4, All = Extensions | Whiteboard | Project }
 
 internal sealed class ExplorerFolder : IDisposable
 {
@@ -137,12 +137,12 @@ internal sealed class ExplorerFolder : IDisposable
         var relative = Path.GetRelativePath(root.Path, path);
         var changes = AffectsStructure(path, structural) ? WorkspaceChanges.Whiteboard : 0;
         if (structural && AffectsInventory(path)) changes |= WorkspaceChanges.Extensions;
-        if (BuiltInExtensions.CSharp.AffectsProject(relative, structural, directoryChange)) changes |= WorkspaceChanges.CSharpProject;
+        if (BuiltInExtensions.ProjectServer.AffectsProject(relative, structural, directoryChange)) changes |= WorkspaceChanges.Project;
         return changes;
     }
 
     private bool AffectsStructure(string path, bool structural) =>
-        BuiltInExtensions.CSharp.AffectsCodeStructure(
+        BuiltInExtensions.ProjectServer.AffectsCodeStructure(
             Path.GetRelativePath(root.Path, path), structural);
 
     private bool AffectsInventory(string path)

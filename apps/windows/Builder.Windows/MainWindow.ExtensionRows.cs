@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Media;
 using Builder.Extensions.Api;
@@ -16,25 +17,59 @@ public partial class MainWindow
     private FrameworkElement AddExtensionPageRow(IDocumentExtension extension) =>
         AddExtensionPageRow(extension, extension.Icon, before: MsBuildExtensionRow);
 
+    // A row with a menu of the server's actions, listed before PowerShell.
+    private FrameworkElement AddProjectServerPageRow()
+    {
+        var extension = BuiltInExtensions.ProjectServer;
+        var icon = AddExtensionPageRow(extension, extension.Icon, before: PowerShellExtensionRow);
+        var actions = AddExtensionActionsButton(extension, $"More {extension.Name} actions",
+            $"More {extension.Name} actions");
+        var menu = new ContextMenu { Placement = PlacementMode.Bottom };
+        Add($"Set up {extension.Name}…", ShowProjectServerSetup);
+        Add($"Retry {extension.Name}", RetryProjectServer);
+        actions.ContextMenu = menu;
+        actions.Click += (_, _) =>
+        {
+            menu.PlacementTarget = actions;
+            menu.IsOpen = true;
+        };
+        return icon;
+
+        void Add(string header, RoutedEventHandler click)
+        {
+            var item = new MenuItem { Header = header };
+            item.Click += click;
+            menu.Items.Add(item);
+        }
+    }
+
     // A row with a "Set up" button, listed last.
     private FrameworkElement AddSnapshotPageRow(ISnapshotLanguageExtension extension, Action setUp)
     {
         var icon = AddExtensionPageRow(extension, extension.Icon, before: null);
+        var actions = AddExtensionActionsButton(extension, $"Set up {extension.Name}…",
+            $"Set up {extension.Name}");
+        actions.Click += (_, _) => setUp();
+        return icon;
+    }
+
+    // The "…" button at the end of an extension's row.
+    private Button AddExtensionActionsButton(IExtension extension, string toolTip, string name)
+    {
         var dots = new ShapePath { Data = Geometry.Parse("M4,9 L4.1,9 M9,9 L9.1,9 M14,9 L14.1,9"),
             StrokeThickness = 3, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
         dots.SetBinding(System.Windows.Shapes.Shape.StrokeProperty, new Binding(nameof(Button.Foreground))
             { RelativeSource = new(RelativeSourceMode.FindAncestor, typeof(Button), 1) });
         var glyph = new Grid { Width = 18, Height = 18, IsHitTestVisible = false };
         glyph.Children.Add(dots);
-        var actions = new Button { Content = glyph, Style = (Style)MsBuildExtensionRow.FindResource("ExtensionModeAction"),
-            ToolTip = $"Set up {extension.Name}…" };
-        AutomationProperties.SetName(actions, $"Set up {extension.Name}");
-        actions.Click += (_, _) => setUp();
+        var actions = new Button { Content = glyph,
+            Style = (Style)MsBuildExtensionRow.FindResource("ExtensionModeAction"), ToolTip = toolTip };
+        AutomationProperties.SetName(actions, name);
         Grid.SetColumn(actions, 2);
         var row = (Border)FindName(extension.Id + "ExtensionRow");
         ((Grid)row.Child).Children.Add(actions);
         RegisterName(extension.Id + "ExtensionActions", actions);
-        return icon;
+        return actions;
     }
 
     private FrameworkElement AddExtensionPageRow(IExtension extension, ExtensionIcon description,

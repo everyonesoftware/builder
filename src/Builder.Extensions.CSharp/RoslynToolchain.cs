@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Builder.Extensions.Files;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.CSharp;
 
 internal static class RoslynToolchain
 {

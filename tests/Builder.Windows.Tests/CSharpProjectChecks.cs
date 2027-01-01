@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 
-internal static class CSharpProjectChecks
+internal static class ProjectChecks
 {
     // Pass a disposable directory. Restore the fixture explicitly; don't build it.
     internal static (string EntryPath, string UsePath, string DefinitionPath) CreateFixture(string root)

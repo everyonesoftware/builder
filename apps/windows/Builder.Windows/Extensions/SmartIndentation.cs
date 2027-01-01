@@ -2,9 +2,6 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Xml;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using TextDocument = Builder.Core.TextDocument;
 
 namespace Builder.Windows.Extensions;
@@ -64,15 +61,13 @@ internal static class SmartIndentation
         return null;
     }
 
-    internal static string? CSharp(IndentationContext context)
+    // A language server extension says whether the text opens a block.
+    internal static string? Block(IndentationContext context, Func<string, bool> opensBlock,
+        int defaultSpaces)
     {
         var prefix = ScopePrefix(context, out var line);
-        if (prefix.IsEmpty || prefix[^1] != '{') return null;
-        var root = CSharpSyntaxTree.ParseText(prefix.ToString()).GetRoot();
-        var token = root.FindToken(prefix.Length - 1);
-        return token.IsKind(SyntaxKind.OpenBraceToken) && token.SpanStart == prefix.Length - 1 &&
-            token.Parent is not InterpolationSyntax
-            ? OneLevelDeeper(context, line, defaultSpaces: 4) : null;
+        return !prefix.IsEmpty && opensBlock(prefix.ToString())
+            ? OneLevelDeeper(context, line, defaultSpaces) : null;
     }
 
     private static ReadOnlySpan<char> ScopePrefix(IndentationContext context, out int line)

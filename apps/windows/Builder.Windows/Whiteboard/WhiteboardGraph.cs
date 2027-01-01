@@ -33,7 +33,10 @@ internal sealed record WhiteboardGraph(IReadOnlyDictionary<string, MapNode> Node
         foreach (var group in top.Groups.Concat(detail?.Groups ?? []))
             nodes.TryAdd(group.Id, new(group.Id, group.ParentId ?? Root, group.Name,
                 group.ParentId is null ? MapKind.Project : MapKind.Group, group.Detail, group.Source)
-                { Label = group.Kind, IsTestProject = group.IsTest });
+                {
+                    Label = group.Kind, IsTestProject = group.IsTest,
+                    Icon = group.IsTest ? null : top.GroupIcon ?? detail?.GroupIcon,
+                });
         foreach (var item in detail?.Items ?? [])
             nodes.TryAdd(item.Id, new(item.Id, item.ParentId, item.Name, item.Shape switch
             {

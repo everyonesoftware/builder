@@ -51,6 +51,7 @@ public sealed record CodeLink(string FromId, string ToId, CodeLinkKind Kind);
 
 /// <param name="Notice">Why the result is empty or incomplete, in words for the user, or null.</param>
 /// <param name="KindIcons">An icon for items of each <see cref="CodeItem.Kind"/>, or null.</param>
+/// <param name="GroupIcon">An icon for groups that aren't tests, or null.</param>
 public sealed record CodeGroupDetail(IReadOnlyList<CodeGroup> Groups, IReadOnlyList<CodeItem> Items,
     IReadOnlyList<CodeLink> Links, string? Notice,
-    IReadOnlyDictionary<string, ExtensionIcon>? KindIcons = null);
+    IReadOnlyDictionary<string, ExtensionIcon>? KindIcons = null, ExtensionIcon? GroupIcon = null);

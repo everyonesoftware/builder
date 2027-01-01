@@ -11,7 +11,7 @@ public partial class MainWindow
     private WorkspaceLanguageInfo[] LanguagesFor(string? path) => path is null ? [] :
         workspaceLanguages.Where(language => language.Language switch
         {
-            WorkspaceLanguage.CSharp => csharp.Supports(path),
+            var id when id == projectLanguage => projectExtension.Supports(path),
             _ => SnapshotLanguageNamed(language.Language) is { } snapshot
                 ? snapshot.Extension.Supports(path) : language.Matches(path)
         }).ToArray();

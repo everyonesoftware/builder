@@ -50,8 +50,8 @@ public partial class MainWindow : Window
         InitializePowerShell(settingsDirectory);
         InitializeSnapshotServers(settingsDirectory);
         InitializeGo(settingsDirectory);
-        InitializeCSharpSetup(settingsDirectory);
-        InitializeCSharpServer();
+        InitializeProjectSetup(settingsDirectory);
+        InitializeProjectServer();
         InitializeWorkspaceExtensions(settingsDirectory);
         InitializeExtensionModes(settingsDirectory);
         InitializeRecentItems(settingsDirectory);
@@ -59,7 +59,7 @@ public partial class MainWindow : Window
         lastFolderPath = Path.Combine(settingsDirectory, "last-folder.json");
         DocumentTabs.Items.Clear();
         DocumentTabs.SelectionChanged += DocumentSelectionChanged;
-        InitializeCSharpProjectCommands();
+        InitializeProjectCommands();
         InitializeEditing();
         InitializeSearch();
         InitializeTerminal();
@@ -133,14 +133,14 @@ public partial class MainWindow : Window
             DocumentTabs.Items.Contains(origin))
         {
             (origin.Content as ProjectWhiteboardView)?.CancelSource();
-            EndCSharpQuery();
+            EndProjectQuery();
             RememberNavigationOrigin(origin);
         }
         if (tab != ExtensionsTab) ExtensionModeHelpPopup.IsOpen = false;
         if (tab?.Content is FileDocumentView) lastFileTab = tab;
         SetValue(ShowNewTerminalButtonPropertyKey, tab?.Content is WorkspaceSearchView or TerminalSessionView);
         SetValue(WhiteboardTabActionsPropertyKey, (tab?.Content as ProjectWhiteboardView)?.TabActions);
-        RefreshCSharpProjectCommands();
+        RefreshProjectCommands();
         RefreshPowerShellCommands();
         RefreshMarkdownModes();
         StopRequest(ref snapshotDefinition);
@@ -180,8 +180,8 @@ public partial class MainWindow : Window
             ClosePowerShellFile(path);
             CloseSnapshotFile(path, closing: true);
             if (IsGo(path)) UpdateWorkspaceGoIdle();
-            CloseCSharpFile(path);
-            if (csharp.Supports(path)) UpdateCSharpIdle();
+            CloseProjectSource(path);
+            if (projectExtension.Supports(path)) UpdateProjectServerIdle();
         }
         if (tab.Content is TerminalSessionView terminal) terminal.Stop();
         if (tab.Content is WorkspaceSearchView search) search.DisposeSearch();
@@ -351,7 +351,7 @@ public partial class MainWindow : Window
                 else if (sourceLine is not null)
                 {
                     destination.DefinitionLine = sourceLine;
-                    destination.CSharpDefinitionColumn = sourceColumn;
+                    destination.DefinitionColumn = sourceColumn;
                 }
                 else if (!restoring)
                     destination.DefinitionOnly = false;
@@ -380,7 +380,7 @@ public partial class MainWindow : Window
         var fileName = Path.GetFileName(path);
         if (string.IsNullOrEmpty(fileName)) fileName = path;
         var view = new FileDocumentView { DefinitionLine = definition?.Line ?? sourceLine, MsBuildProject = msBuildProject,
-            DefinitionOnly = isSourceLink, CSharpDefinitionColumn = sourceColumn };
+            DefinitionOnly = isSourceLink, DefinitionColumn = sourceColumn };
         SetDocumentBreadcrumb(view, path);
         ConfigureFileDocument(path, view);
         var tab = new TabItem
@@ -397,7 +397,7 @@ public partial class MainWindow : Window
 
     private void ConfigureFileDocument(string path, FileDocumentView view)
     {
-        ConfigureCSharpSource(path, view);
+        ConfigureProjectSource(path, view);
         if (IsGo(path)) view.GoSetupRequested += () => RequestGoForFile(path);
         view.Viewport.DocumentationRequested += uri => OpenInBrowser(uri.AbsoluteUri);
         view.Viewport.DefinitionRequested += async (source, project) =>
@@ -421,7 +421,7 @@ public partial class MainWindow : Window
                 if (!document.HasLongLines) EnableDocumentEditing(path, tab, view);
                 if (tab.IsSelected)
                 {
-                    RefreshCSharpProjectCommands();
+                    RefreshProjectCommands();
                     RefreshPowerShellCommands();
                     RefreshSnapshotCommands();
                 }
@@ -446,7 +446,7 @@ public partial class MainWindow : Window
                 pendingFiles.Remove(tab);
                 request.Cancellation.Dispose();
                 if (IsGo(path) && view.AnalysisDocument is null) UpdateWorkspaceGoIdle();
-                if (csharp.Supports(path) && view.AnalysisDocument is null) UpdateCSharpIdle();
+                if (projectExtension.Supports(path) && view.AnalysisDocument is null) UpdateProjectServerIdle();
             }
         }
     }
@@ -455,7 +455,7 @@ public partial class MainWindow : Window
     {
         AnalyzeWithDocumentExtension(path, tab, view);
         AnalyzeMsBuild(path, tab, view);
-        AnalyzeCSharp(path, tab, view);
+        AnalyzeProjectSource(path, tab, view);
         AnalyzePowerShell(path, tab, view);
         AnalyzeSnapshot(path, tab, view);
         AnalyzeStandaloneSyntax(path, tab, view);
@@ -508,7 +508,7 @@ public partial class MainWindow : Window
         StopPowerShellServers(resetConsent: true);
         StopSnapshotServers();
         foreach (var tab in pendingEditAnalysis.Keys.ToArray()) CancelEditAnalysis(tab);
-        ReleaseCSharpProject();
+        ReleaseProject();
         workspaceFolder?.Dispose();
         workspaceFolder = null;
         CloseCodeStructure();

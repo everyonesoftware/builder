@@ -91,7 +91,7 @@ try
     if (args[0] is "--csharp-project" or "--roslyn-live" or "--whiteboard-live")
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-        var roslyn = await Builder.Windows.Extensions.RoslynToolchain.InstallAsync(Path.Combine(root, "installed-roslyn"), timeout.Token);
+        var roslyn = await Builder.Extensions.CSharp.RoslynToolchain.InstallAsync(Path.Combine(root, "installed-roslyn"), timeout.Token);
         var whiteboardOnly = args[0] == "--whiteboard-live";
         if (!whiteboardOnly) await RoslynLanguageServerChecks.RunAsync(roslyn, root);
         DocumentViews.Check(root, whiteboardOnly ? "--whiteboard-live" : "--roslyn-live", roslyn);

@@ -1,6 +1,6 @@
 # Builder C# extension
 
-Builder's adapter for Microsoft's Roslyn Language Server. It owns what is specific to C#: which files are C#, projects or solutions, which one to load by default, how Roslyn is started and configured, and how its replies become Builder annotations.
+Builder's adapter for Microsoft's Roslyn Language Server. It owns what is specific to C#: which files are C#, projects or solutions, which one to load by default, installing and verifying Roslyn, how it is started and configured, how its replies become Builder annotations, block indentation and the artwork.
 
 The host supplies the rest through the shared contracts, and the adapter never touches the editor or the Windows app:
 
@@ -10,7 +10,7 @@ The host supplies the rest through the shared contracts, and the adapter never t
 | `IExtensionGrant` | The user's permission. It is checked at process start and, for project loads and disk snapshots, as each message is written. |
 | `IGuardedLspClientTransport` | A contained language server process. |
 
-Builder.Windows still owns installing and verifying Roslyn, settings and approval, the C# menus and the results panel.
+Builder.Windows owns settings, approval, the setup dialog, the menus and the results panel. It names them from the extension's registration.
 
 The code structure behind Project Whiteboard is read from source without running anything. It maps projects and their types, including nested types, and links types within one project: inheritance, implementation, what a type stores (instance fields, automatic properties and record parameters, including the elements of arrays and collections), and other mentions of a type by name. The host also gives it a cache file for each folder, under Builder's settings in `CodeStructure`. It keeps the names and positions of declarations with a hash of each file they came from, and reuses them only while those hashes match. Deleting it is safe.
 

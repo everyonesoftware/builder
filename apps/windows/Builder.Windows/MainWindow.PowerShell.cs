@@ -56,9 +56,9 @@ public partial class MainWindow
         setup.ShowDialog();
     }
 
-    internal CSharpSetupDialog CreatePowerShellSetupDialog() => new(powerShellSettings,
+    internal ToolSetupDialog CreatePowerShellSetupDialog() => new(ToolSetup.PowerShell(powerShellSettings),
         _ => { powerShellFailed.Clear(); RestorePowerShellFolder(); RefreshPowerShellDocuments(); },
-        token => InstallPowerShellAsync(token, repair: false), token => InstallPowerShellAsync(token, repair: true), powershell: true);
+        token => InstallPowerShellAsync(token, repair: false), token => InstallPowerShellAsync(token, repair: true));
 
     private async Task<string> InstallPowerShellAsync(CancellationToken token, bool repair)
     {
@@ -225,7 +225,7 @@ public partial class MainWindow
             server.Stop();
             if (scope.Standalone is null && scope.Root == appliedWorkspaceExtensionRoot && workspaceExtensionStates.TryGetValue(scope.Root, out var states))
                 states[WorkspaceLanguage.PowerShell] = HasWorkspaceExtensionApproval(scope.Root, WorkspaceLanguage.PowerShell);
-            RefreshExternalExtensionModes(onlyCSharp: false);
+            RefreshExternalExtensionModes(onlyProjectServer: false);
             RefreshPowerShellDocuments();
             RenderWorkspaceExtensions();
         }

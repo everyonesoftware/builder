@@ -27,7 +27,8 @@ internal static class CSharpSetupDialogChecks
         var path = Path.Combine(root.FullName, "Microsoft.CodeAnalysis.LanguageServer.exe");
         int installs = 0, repairs = 0, suspended = 0;
         var callbacks = new List<string>();
-        var dialog = new CSharpSetupDialog(root.FullName, callbacks.Add, _ =>
+        var dialog = new ToolSetupDialog(ToolSetup.For(BuiltInExtensions.ProjectServer.Tool, "C#",
+            root.FullName), callbacks.Add, _ =>
         {
             installs++;
             return ready.Task;
@@ -67,7 +68,8 @@ internal static class CSharpSetupDialogChecks
         CancellationToken token = default;
         CancellationTokenRegistration registration = default;
         int callbacks = 0, closed = 0;
-        var dialog = new CSharpSetupDialog(root.FullName, _ => callbacks++, captured =>
+        var dialog = new ToolSetupDialog(ToolSetup.For(BuiltInExtensions.ProjectServer.Tool, "C#",
+            root.FullName), _ => callbacks++, captured =>
         {
             token = captured;
             registration = captured.Register(() => pending.TrySetCanceled(captured));
@@ -94,7 +96,8 @@ internal static class CSharpSetupDialogChecks
         var path = Path.Combine(root.FullName, "Microsoft.CodeAnalysis.LanguageServer.exe");
         int calls = 0;
         var callbacks = new List<string>();
-        var dialog = new CSharpSetupDialog(root.FullName, callbacks.Add, _ => ++calls == 1
+        var dialog = new ToolSetupDialog(ToolSetup.For(BuiltInExtensions.ProjectServer.Tool, "C#",
+            root.FullName), callbacks.Add, _ => ++calls == 1
             ? Task.FromException<string>(new InvalidDataException("fixture verification failure"))
             : Task.FromResult(path));
         try

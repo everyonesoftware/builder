@@ -83,7 +83,12 @@ public sealed class BackgroundAnalyzer(ISourceAnalysisExtension extension) : IAs
 
 /// <summary>A square vector drawing. Coordinates run from 0 to 48 unless every shape uses the theme color.</summary>
 /// <param name="EvenOdd">How overlapping outlines of theme-colored shapes fill.</param>
-public sealed record ExtensionIcon(IReadOnlyList<IconShape> Shapes, bool EvenOdd = false);
+/// <param name="Frame">The area to draw, if not just what the shapes cover.</param>
+public sealed record ExtensionIcon(IReadOnlyList<IconShape> Shapes, bool EvenOdd = false,
+    IconFrame? Frame = null);
+
+/// <summary>A square within an icon's coordinates.</summary>
+public sealed record IconFrame(double X, double Y, double Size);
 
 /// <param name="Path">SVG-style path data.</param>
 /// <param name="Fill">A #RRGGBB color, or null.</param>

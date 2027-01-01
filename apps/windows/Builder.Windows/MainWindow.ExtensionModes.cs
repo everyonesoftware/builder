@@ -20,12 +20,12 @@ public partial class MainWindow
     private string? extensionModesSnapshot;
     private bool syncingExtensionModes;
     internal Func<bool>? ConfirmAlwaysEnabledGo { get; set; }
-    internal Func<bool>? ConfirmAlwaysEnabledCSharp { get; set; }
+    internal Func<bool>? ConfirmAlwaysEnabledProjectServer { get; set; }
 
     private static string ExtensionModeKey(string language) => language switch
     {
         WorkspaceLanguage.WebScript => "web-script",
-        WorkspaceLanguage.CSharp => BuiltInExtensions.CSharp.ModeKey,
+        var id when id == projectLanguage => BuiltInExtensions.ProjectServer.ModeKey,
         WorkspaceLanguage.PowerShell => "powershell-editor-services",
         _ => BuiltInExtensions.SnapshotServers.FirstOrDefault(extension => extension.Id == language)
             ?.ModeKey ?? language.ToLowerInvariant()
@@ -101,7 +101,7 @@ public partial class MainWindow
     {
         var oldKey = language == WorkspaceLanguage.WebScript ? "web-script" : language.ToString().ToLowerInvariant();
         var value = saved?.GetValueOrDefault(ExtensionModeKey(language));
-        if (language is (WorkspaceLanguage.CSharp or WorkspaceLanguage.PowerShell) && value is null && saved?.GetValueOrDefault(oldKey) == "Disabled")
+        if ((language == projectLanguage || language == WorkspaceLanguage.PowerShell) && value is null && saved?.GetValueOrDefault(oldKey) == "Disabled")
             value = "Disabled";
         return value switch
         {
@@ -113,7 +113,7 @@ public partial class MainWindow
         };
     }
 
-    private ExtensionMode? DurableCSharpMode() => DurableExtensionMode(WorkspaceLanguage.CSharp);
+    private ExtensionMode? DurableProjectServerMode() => DurableExtensionMode(projectLanguage);
 
     private ExtensionMode? DurableExtensionMode(string language)
     {
@@ -131,7 +131,7 @@ public partial class MainWindow
         return new(extensionModesFile + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
 
-    private void RefreshExternalExtensionModes(bool onlyCSharp = false)
+    private void RefreshExternalExtensionModes(bool onlyProjectServer = false)
     {
         Dictionary<string, ExtensionMode> next;
         string? snapshot;
@@ -141,13 +141,13 @@ public partial class MainWindow
             next = DecodeExtensionModes(snapshot);
         }
         catch (Exception error) when (IsFileError(error) || error is JsonException) { return; }
-        if (onlyCSharp)
+        if (onlyProjectServer)
         {
-            var csharp = next[WorkspaceLanguage.CSharp];
-            if (ModeFor(WorkspaceLanguage.CSharp) == csharp) return;
-            // C# authorization is shared live. Other extension controls retain their
+            var projectExtension = next[projectLanguage];
+            if (ModeFor(projectLanguage) == projectExtension) return;
+            // Its authorization is shared live. Other extension controls retain their
             // window state until a stale write is rejected and the full file reloaded.
-            next = new(extensionModes) { [WorkspaceLanguage.CSharp] = csharp };
+            next = new(extensionModes) { [projectLanguage] = projectExtension };
             snapshot = extensionModesSnapshot;
         }
         var changed = PublishExtensionModes(next, snapshot, bulk: false);
@@ -211,22 +211,22 @@ public partial class MainWindow
         if (changed.Length == 0) return false;
         var expected = extensionModesSnapshot;
         var alwaysGo = ModeFor(WorkspaceLanguage.Go) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.Go] == ExtensionMode.AlwaysEnabled;
-        var alwaysCSharp = ModeFor(WorkspaceLanguage.CSharp) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.CSharp] == ExtensionMode.AlwaysEnabled;
+        var alwaysProject = ModeFor(projectLanguage) != ExtensionMode.AlwaysEnabled && next[projectLanguage] == ExtensionMode.AlwaysEnabled;
         var alwaysPowerShell = ModeFor(WorkspaceLanguage.PowerShell) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.PowerShell] == ExtensionMode.AlwaysEnabled;
         var alwaysSnapshot = snapshotLanguages.Where(language =>
             ModeFor(language.Id) != ExtensionMode.AlwaysEnabled &&
             next[language.Id] == ExtensionMode.AlwaysEnabled).ToArray();
-        if (alwaysGo || alwaysCSharp || alwaysPowerShell || alwaysSnapshot.Length > 0)
+        if (alwaysGo || alwaysProject || alwaysPowerShell || alwaysSnapshot.Length > 0)
         {
             SyncExtensionModeControls();
-            var names = string.Join(", ", new[] { alwaysGo ? "Go" : null, alwaysCSharp ? "C#/.NET" : null, alwaysPowerShell ? "PowerShell" : null }
+            var names = string.Join(", ", new[] { alwaysGo ? "Go" : null, alwaysProject ? projectExtension.Name : null, alwaysPowerShell ? "PowerShell" : null }
                 .OfType<string>().Concat(alwaysSnapshot.Select(language => language.Name)));
             var consequences = (alwaysGo ? "Go runs your Go toolchain. Standalone Go files still require separate approval.\n\n" : "") +
-                (alwaysCSharp ? $"{csharp.TrustHint}\n\n" : "") +
+                (alwaysProject ? $"{projectExtension.TrustHint}\n\n" : "") +
                 (alwaysPowerShell ? $"{WorkspacePowerShellTrustHint} Standalone files still require separate approval.\n\n" : "") +
                 string.Concat(alwaysSnapshot.Select(language => $"{language.Extension.TrustHint} " +
                     $"Standalone {language.Name} files still require separate approval.\n\n"));
-            var confirm = alwaysGo ? ConfirmAlwaysEnabledGo : alwaysCSharp ? ConfirmAlwaysEnabledCSharp : alwaysPowerShell ? ConfirmAlwaysEnabledPowerShell : ConfirmAlwaysEnabledSnapshotServer;
+            var confirm = alwaysGo ? ConfirmAlwaysEnabledGo : alwaysProject ? ConfirmAlwaysEnabledProjectServer : alwaysPowerShell ? ConfirmAlwaysEnabledPowerShell : ConfirmAlwaysEnabledSnapshotServer;
             if (!(confirm?.Invoke() ?? MessageBox.Show(this,
                 $"Always enable {names} for opened folders?\n\n{consequences}Builder will use installed tools in matching folders without asking for folder approval. Choose Always enabled only if you trust the folders you open.",
                 $"Always enable {names}", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)) return false;
@@ -245,7 +245,7 @@ public partial class MainWindow
             {
                 using var transaction = LockExtensionModeStore();
                 stale = expected != extensionModesSnapshot || expected != ReadExtensionModesSnapshot() ||
-                    DurableCSharpMode() is { } durable && durable != ModeFor(WorkspaceLanguage.CSharp);
+                    DurableProjectServerMode() is { } durable && durable != ModeFor(projectLanguage);
                 if (!stale)
                 {
                     File.Move(temporary, extensionModesFile, overwrite: true);
@@ -285,7 +285,7 @@ public partial class MainWindow
         {
             var changed = workspaceLanguages.Where(entry => ModeFor(entry.Language) != next[entry.Language]).ToArray();
             if (ModeFor(WorkspaceLanguage.Go) != next[WorkspaceLanguage.Go]) workspaceGoApproval = null;
-            if (ModeFor(WorkspaceLanguage.CSharp) != next[WorkspaceLanguage.CSharp]) csharpGrant = null;
+            if (ModeFor(projectLanguage) != next[projectLanguage]) projectServerGrant = null;
             extensionModeUndo = bulk ? extensionModes : null;
             extensionModes = next;
             extensionModesSnapshot = snapshot;
@@ -305,10 +305,10 @@ public partial class MainWindow
                 if (!ExtensionEnabled(entry.Language) &&
                     BuiltInExtensions.Documents.FirstOrDefault(extension => extension.Id == entry.Language) is { } stopped)
                     StopAnalyzer(stopped);
-                if (entry.Language == WorkspaceLanguage.CSharp)
+                if (entry.Language == projectLanguage)
                 {
-                    ResetCSharpFolder();
-                    RestoreCSharpFolder(useInventory: true);
+                    ResetProjectFolder();
+                    RestoreProjectFolder(useInventory: true);
                 }
                 if (entry.Language == WorkspaceLanguage.PowerShell)
                 {

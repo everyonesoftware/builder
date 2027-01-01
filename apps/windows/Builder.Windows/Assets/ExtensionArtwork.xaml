@@ -19,19 +19,6 @@
             </DrawingGroup>
         </DrawingImage.Drawing>
     </DrawingImage>
-    <DrawingImage x:Key="CSharpArtwork">
-        <DrawingImage.Drawing>
-            <DrawingGroup>
-                <GeometryDrawing Brush="#3B285D"><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
-                <GeometryDrawing Geometry="M24 16a9 9 0 1 0 0 16">
-                    <GeometryDrawing.Pen><Pen Brush="#F1E6FF" Thickness="3.6" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen>
-                </GeometryDrawing>
-                <GeometryDrawing Geometry="m32 17-3 14m9-14-3 14m-7-9h11m-12 5h11">
-                    <GeometryDrawing.Pen><Pen Brush="#F1E6FF" Thickness="2.2" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen>
-                </GeometryDrawing>
-            </DrawingGroup>
-        </DrawingImage.Drawing>
-    </DrawingImage>
     <DrawingImage x:Key="PowerShellArtwork">
         <DrawingImage.Drawing>
             <DrawingGroup>

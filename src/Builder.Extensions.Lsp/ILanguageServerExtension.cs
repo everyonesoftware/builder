@@ -51,4 +51,22 @@ public interface ILanguageServerExtension : IExtension
     ILanguageServer CreateServer(string executable, IExtensionWorkspace folder, IExtensionGrant grant, LspLauncher launch);
 
     ICodeStructureProvider CreateCodeStructure();
+
+    ExtensionIcon Icon { get; }
+
+    /// <summary>
+    /// What the host calls the language in menus and headings, such as "C# Project".
+    /// </summary>
+    string LanguageName => Name;
+
+    ILanguageServerTool Tool { get; }
+
+    /// <summary>How far to indent inside a block when nearby lines don't show it.</summary>
+    int DefaultIndentWidth => 4;
+
+    /// <summary>
+    /// Whether the text up to the caret ends by opening a block. Runs while the user types, so it
+    /// must be quick and read nothing else.
+    /// </summary>
+    bool OpensIndentedBlock(string textBeforeCaret) => false;
 }

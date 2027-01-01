@@ -393,13 +393,13 @@
                                   Command="{x:Static local:MainWindow.NewTerminalCommand}"/>
                         <Separator/>
                         <MenuItem Header="_Code" AutomationProperties.AutomationId="CodeMenu">
-                            <MenuItem x:Name="LoadCSharpProjectItem" AutomationProperties.AutomationId="LoadCSharpProjectItem" Header="Load C# Project or Solution…" Click="PickCSharpProject"/>
-                            <MenuItem x:Name="UnloadCSharpProjectItem" AutomationProperties.AutomationId="UnloadCSharpProjectItem" Header="Unload C# Project" Click="UnloadCSharpProject" IsEnabled="False"/>
+                            <MenuItem x:Name="LoadProjectItem" AutomationProperties.AutomationId="LoadProjectItem" Click="PickProject"/>
+                            <MenuItem x:Name="UnloadProjectItem" AutomationProperties.AutomationId="UnloadProjectItem" Click="UnloadProject" IsEnabled="False"/>
                             <Separator/>
-                            <MenuItem x:Name="GoToCSharpDefinitionItem" Header="Go to Definition" InputGestureText="F12" Click="GoToCSharpDefinition"/>
-                            <MenuItem x:Name="FindCSharpReferencesItem" Header="Find All References" InputGestureText="Shift+F12" Click="FindCSharpReferences"/>
-                            <MenuItem x:Name="ShowCSharpInfoItem" Header="Symbol Info" Click="ShowCSharpInfo"/>
-                            <MenuItem x:Name="ShowCSharpDiagnosticsItem" Header="C# File Diagnostics" Click="ShowCSharpDiagnostics"/>
+                            <MenuItem x:Name="GoToProjectDefinitionItem" Header="Go to Definition" InputGestureText="F12" Click="GoToProjectDefinition"/>
+                            <MenuItem x:Name="FindProjectReferencesItem" Header="Find All References" InputGestureText="Shift+F12" Click="FindProjectReferences"/>
+                            <MenuItem x:Name="ShowProjectInfoItem" Header="Symbol Info" Click="ShowProjectInfo"/>
+                            <MenuItem x:Name="ShowProjectDiagnosticsItem" Click="ShowProjectDiagnostics"/>
                             <Separator/>
                             <MenuItem x:Name="GoToPowerShellDefinitionItem" Header="Go to PowerShell Definition" InputGestureText="F12"
                                       AutomationProperties.AutomationId="GoToPowerShellDefinitionItem" Click="GoToPowerShellDefinition" IsEnabled="False"/>
@@ -726,45 +726,6 @@
                                           MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
                                 </Grid>
                             </Border>
-                            <Border x:Name="CSharpExtensionRow" Style="{StaticResource ExtensionModeRow}">
-                                <Grid>
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
-
-                                    <DockPanel Margin="0,0,8,0" Grid.Column="0" VerticalAlignment="Center">
-                                        <Image DockPanel.Dock="Left" x:Name="CSharpExtensionIcon" Style="{StaticResource ExtensionIcon}"
-                                           Source="{StaticResource CSharpArtwork}"/>
-                                        <StackPanel VerticalAlignment="Center">
-                                            <WrapPanel ClipToBounds="True">
-                                                <TextBlock x:Name="CSharpExtensionName" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
-                                                           MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
-                                                           AutomationProperties.HeadingLevel="Level2"/>
-                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
-                                                        Margin="6,0,0,0" VerticalAlignment="Center">
-                                                    <TextBlock Text="Built in" FontSize="11"/>
-                                                </Border>
-                                            </WrapPanel>
-                                            <TextBlock x:Name="CSharpExtensionSummary" TextTrimming="CharacterEllipsis"
-                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
-                                        </StackPanel>
-                                    </DockPanel>
-                                    <ComboBox Grid.Column="1" x:Name="CSharpExtensionMode" AutomationProperties.Name="C#/.NET mode"
-                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
-                                    <Button x:Name="CSharpExtensionActions" Grid.Column="2" Style="{StaticResource ExtensionModeAction}"
-                                            ToolTip="More C#/.NET actions" AutomationProperties.Name="More C#/.NET actions" Click="OpenCSharpExtensionActions">
-                                        <Grid Width="18" Height="18" IsHitTestVisible="False">
-                                            <Path Data="M4,9 L4.1,9 M9,9 L9.1,9 M14,9 L14.1,9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                                  StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                        </Grid>
-                                        <Button.ContextMenu>
-                                            <ContextMenu Placement="Bottom">
-                                                <MenuItem Header="Set up C#/.NET…" Click="ShowCSharpSetup"/>
-                                                <MenuItem Header="Retry C#/.NET" Click="RetryCSharpServer"/>
-                                            </ContextMenu>
-                                        </Button.ContextMenu>
-                                    </Button>
-                                </Grid>
-                            </Border>
                             <Border x:Name="PowerShellExtensionRow" Style="{StaticResource ExtensionModeRow}">
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
@@ -872,20 +833,19 @@
                         </StackPanel>
                     </ScrollViewer>
                 </TabItem>
-                <TabItem x:Name="CSharpResultsTab" Header="C# Project" HeaderTemplate="{StaticResource DocumentTabHeader}"
-                         AutomationProperties.Name="C# Project Results">
+                <TabItem x:Name="ProjectResultsTab" HeaderTemplate="{StaticResource DocumentTabHeader}">
                     <DockPanel Margin="24">
                         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-                            <TextBlock x:Name="CSharpResultsHeading" FontSize="24" FontWeight="SemiBold"
+                            <TextBlock x:Name="ProjectResultsHeading" FontSize="24" FontWeight="SemiBold"
                                        AutomationProperties.HeadingLevel="Level1" TextWrapping="Wrap"/>
-                            <TextBlock x:Name="CSharpResultsMessage" AutomationProperties.AutomationId="CSharpResultsMessage" TextWrapping="Wrap" Margin="0,6,0,0"
+                            <TextBlock x:Name="ProjectResultsMessage" AutomationProperties.AutomationId="ProjectResultsMessage" TextWrapping="Wrap" Margin="0,6,0,0"
                                        AutomationProperties.LiveSetting="Polite"/>
-                            <Button x:Name="OpenCSharpResultItem" Content="Open Location" HorizontalAlignment="Left"
-                                    Margin="0,8,0,0" Click="OpenCSharpResultItemClick" IsEnabled="False"/>
+                            <Button x:Name="OpenProjectResultItem" Content="Open Location" HorizontalAlignment="Left"
+                                    Margin="0,8,0,0" Click="OpenProjectResultItemClick" IsEnabled="False"/>
                         </StackPanel>
-                        <ListBox x:Name="CSharpResultsList" AutomationProperties.Name="C# source locations"
-                                 MouseDoubleClick="CSharpResultDoubleClick" KeyDown="CSharpResultKeyDown"
-                                 SelectionChanged="CSharpResultSelectionChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox x:Name="ProjectResultsList" AutomationProperties.Name="Source locations"
+                                 MouseDoubleClick="ProjectResultDoubleClick" KeyDown="ProjectResultKeyDown"
+                                 SelectionChanged="ProjectResultSelectionChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <StackPanel Margin="2,3">

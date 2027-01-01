@@ -4,70 +4,89 @@ using System.Net.Http;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Input;
+using Builder.Extensions.Lsp;
 using Builder.Windows.Extensions;
 
 namespace Builder.Windows;
 
-internal partial class CSharpSetupDialog : Window
+// What the setup dialog says about one tool, and how it finds an installation already there.
+internal sealed record ToolSetup(string Language, string Tool, string Source, string Package,
+    string Requirements, string InstallTerms, bool Supported)
 {
+    internal string? Installed { get; init; }
+
+    // For a tool that takes a while to verify.
+    internal Func<CancellationToken, Task<string?>>? Verify { get; init; }
+
+    internal static ToolSetup For(ILanguageServerTool tool, string language,
+        string settingsDirectory) =>
+        new(language, tool.Name, tool.Source, tool.PackageDescription, tool.Requirements,
+            tool.InstallTerms, tool.IsSupported)
+        { Installed = tool.Discover(settingsDirectory) };
+
+    internal static ToolSetup PowerShell(string settingsDirectory) =>
+        new("PowerShell", "PowerShell Editor Services", "GitHub",
+            $"PowerShell Editor Services {PowerShellToolchain.ServerVersion} and " +
+                $"PowerShell {PowerShellToolchain.RuntimeVersion}",
+            "Install downloads the official archives from GitHub (about 136 MB).", "",
+            PowerShellToolchain.IsSupported)
+        {
+            Verify = !PowerShellToolchain.HasInstallationDirectory(settingsDirectory) ? null
+                : async token => (await Task.Run(() =>
+                    PowerShellToolchain.Discover(settingsDirectory, token)))?.Runtime,
+        };
+}
+
+internal partial class ToolSetupDialog : Window
+{
+    private readonly ToolSetup tool;
     private readonly Action<string> toolsReady;
     private readonly Func<CancellationToken, Task<string>> install;
     private readonly Func<CancellationToken, Task<string>>? reinstall;
     private readonly Action? beforeReinstall;
     private CancellationTokenSource? cancellation;
     private bool closeRequested;
-    private readonly bool powershell;
-    private string Tool => powershell ? "PowerShell Editor Services" : "Roslyn";
-    private string Source => powershell ? "GitHub" : "NuGet.org";
-    private bool Supported => powershell ? PowerShellToolchain.IsSupported : RoslynToolchain.IsSupported;
     private string? installed;
 
-    internal CSharpSetupDialog(string settingsDirectory, Action<string> toolsReady, Action beforeReinstall)
-        : this(settingsDirectory, toolsReady, token => Task.Run(() => RoslynToolchain.InstallAsync(settingsDirectory, token), token),
-            token => Task.Run(() => RoslynToolchain.InstallAsync(settingsDirectory, token, reinstall: true), token), beforeReinstall) { }
-
-    internal CSharpSetupDialog(string settingsDirectory, Action<string> toolsReady, Func<CancellationToken, Task<string>> install,
-        Func<CancellationToken, Task<string>>? reinstall = null, Action? beforeReinstall = null, bool powershell = false)
+    internal ToolSetupDialog(ToolSetup tool, Action<string> toolsReady,
+        Func<CancellationToken, Task<string>> install,
+        Func<CancellationToken, Task<string>>? reinstall = null, Action? beforeReinstall = null)
     {
+        this.tool = tool;
         this.toolsReady = toolsReady;
-        this.powershell = powershell;
         this.install = install;
         this.reinstall = reinstall;
         this.beforeReinstall = beforeReinstall;
         InitializeComponent();
-        Title = Heading.Text = powershell ? "Set Up PowerShell" : "Set Up C#";
-        System.Windows.Automation.AutomationProperties.SetName(Progress, $"Installing {Tool}");
-        Reinstall.Content = $"Reinstall {Tool}";
-        Package.Text = powershell
-            ? $"PowerShell Editor Services {PowerShellToolchain.ServerVersion} and PowerShell {PowerShellToolchain.RuntimeVersion}"
-            : $"Microsoft Roslyn Language Server {RoslynToolchain.Version}";
-        Description.Text = $"Builder installs {Tool} just for your account, without changing system settings or granting folder access. " +
-            (powershell ? "Install downloads the official archives from GitHub (about 136 MB)." : "Roslyn requires the x64 .NET 10 runtime or later.");
-        if (!powershell && RoslynToolchain.Discover(settingsDirectory) is { } executable)
-            ShowInstalled(executable);
-        else if (powershell && PowerShellToolchain.HasInstallationDirectory(settingsDirectory))
-            Loaded += (_, _) => VerifyExistingPowerShell(settingsDirectory);
-        else if (!Supported)
+        Title = Heading.Text = $"Set Up {tool.Language}";
+        System.Windows.Automation.AutomationProperties.SetName(Progress, $"Installing {tool.Tool}");
+        Reinstall.Content = $"Reinstall {tool.Tool}";
+        Package.Text = tool.Package;
+        Description.Text = $"Builder installs {tool.Tool} just for your account, without changing " +
+            $"system settings or granting folder access. {tool.Requirements}";
+        if (tool.Installed is { } executable) ShowInstalled(executable);
+        else if (tool.Verify is { } verify) Loaded += (_, _) => VerifyExisting(verify);
+        else if (!tool.Supported)
         {
             Install.Visibility = Visibility.Collapsed;
-            ShowStatus($"This {Tool} package requires x64 Windows.");
+            ShowStatus($"This {tool.Tool} package requires x64 Windows.");
         }
         else
         {
-            if (!powershell) Description.Text += " Selecting Install downloads the official package from NuGet.org and accepts its MIT license.";
+            if (tool.InstallTerms.Length > 0) Description.Text += " " + tool.InstallTerms;
             ShowStatus("Not installed");
         }
     }
 
-    private async void VerifyExistingPowerShell(string settingsDirectory)
+    private async void VerifyExisting(Func<CancellationToken, Task<string?>> verify)
     {
         if (cancellation is not null || installed is not null) return;
         using var request = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         cancellation = request;
         SetBusy(true);
-        ShowStatus("Verifying installed PowerShell Editor Services…");
+        ShowStatus($"Verifying installed {tool.Tool}…");
         string? executable = null;
-        try { executable = (await Task.Run(() => PowerShellToolchain.Discover(settingsDirectory, request.Token)))?.Runtime; }
+        try { executable = await verify(request.Token); }
         catch (OperationCanceledException) { }
         finally
         {
@@ -76,12 +95,13 @@ internal partial class CSharpSetupDialog : Window
         }
         if (closeRequested) { Close(); return; }
         if (executable is not null) ShowInstalled(executable);
-        else ShowStatus("PowerShell Editor Services could not be verified. Select Install to download a verified copy.");
+        else ShowStatus(
+            $"{tool.Tool} could not be verified. Select Install to download a verified copy.");
     }
 
     private async void InstallClick(object sender, RoutedEventArgs e)
     {
-        if (cancellation is not null || !Supported) return;
+        if (cancellation is not null || !tool.Supported) return;
         var repair = ReferenceEquals(sender, Reinstall);
         if (!repair && installed is { } existing)
         {
@@ -94,7 +114,7 @@ internal partial class CSharpSetupDialog : Window
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(request.Token, timeout.Token);
         cancellation = request;
         SetBusy(true);
-        ShowStatus($"Downloading, verifying and installing {Tool}…");
+        ShowStatus($"Downloading, verifying and installing {tool.Tool}…");
         string? executable = null;
         try
         {
@@ -104,19 +124,19 @@ internal partial class CSharpSetupDialog : Window
         catch (OperationCanceledException)
         {
             ShowStatus(request.IsCancellationRequested ? "Installation canceled. Try again when ready." :
-                $"The download timed out. Check your connection to {Source}, then try again.");
+                $"The download timed out. Check your connection to {tool.Source}, then try again.");
         }
         catch (InvalidDataException)
         {
-            ShowStatus($"The {Tool} download could not be verified. No new files were installed. Try again.");
+            ShowStatus($"The {tool.Tool} download could not be verified. No new files were installed. Try again.");
         }
         catch (HttpRequestException)
         {
-            ShowStatus($"Couldn’t download {Tool}. Check your connection to {Source}, then try again.");
+            ShowStatus($"Couldn’t download {tool.Tool}. Check your connection to {tool.Source}, then try again.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            ShowStatus($"Couldn’t install {Tool}. Close other Builder windows using it and check that Builder’s settings folder is writable and has free space.");
+            ShowStatus($"Couldn’t install {tool.Tool}. Close other Builder windows using it and check that Builder’s settings folder is writable and has free space.");
         }
         finally
         {
@@ -137,9 +157,9 @@ internal partial class CSharpSetupDialog : Window
     private void ShowInstalled(string executable)
     {
         installed = executable;
-        Install.Content = $"Use installed {Tool}";
+        Install.Content = $"Use installed {tool.Tool}";
         Reinstall.Visibility = reinstall is null ? Visibility.Collapsed : Visibility.Visible;
-        Description.Text = $"{Tool} is installed for your account. Reinstall downloads a fresh verified copy from {Source} without changing any folder approvals.";
+        Description.Text = $"{tool.Tool} is installed for your account. Reinstall downloads a fresh verified copy from {tool.Source} without changing any folder approvals.";
         Location.Text = executable;
         Location.ToolTip = executable;
         Location.Visibility = Visibility.Visible;
@@ -155,7 +175,7 @@ internal partial class CSharpSetupDialog : Window
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            ShowStatus($"{Tool} is installed, but Builder couldn’t configure it. Try again.");
+            ShowStatus($"{tool.Tool} is installed, but Builder couldn’t configure it. Try again.");
         }
     }
 

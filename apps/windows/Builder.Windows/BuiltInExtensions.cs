@@ -15,7 +15,7 @@ internal static class BuiltInExtensions
     internal static IReadOnlyList<IDocumentExtension> Documents { get; } =
         [new JsonExtension(), new MarkdownExtension(), new ComposeExtension()];
 
-    internal static ILanguageServerExtension CSharp { get; } = new CSharpExtension();
+    internal static ILanguageServerExtension ProjectServer { get; } = new CSharpExtension();
 
     internal static IReadOnlyList<ISnapshotLanguageExtension> SnapshotServers { get; } = [new RustExtension()];
 }

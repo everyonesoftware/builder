@@ -261,7 +261,7 @@ internal static class RoslynLanguageServerChecks
     // The host's own path to the registered extension, typed so the checks can reach the Whiteboard queries.
     private static CSharpLanguageServer CreateServer(string executable, string root, LocalFile.Identity identity,
         Func<bool> canStart, object launchLock, Func<bool>? canUse = null, Func<IDisposable>? lockDurablePolicy = null,
-        Func<Stream, Stream>? wrapOutput = null) => (CSharpLanguageServer)LanguageServerHost.Create(Builder.Windows.BuiltInExtensions.CSharp,
+        Func<Stream, Stream>? wrapOutput = null) => (CSharpLanguageServer)LanguageServerHost.Create(Builder.Windows.BuiltInExtensions.ProjectServer,
             executable, root, identity, canStart, launchLock, canUse, lockDurablePolicy, wrapOutput);
 
     private static JsonElement Symbol(JsonElement symbols, string name)

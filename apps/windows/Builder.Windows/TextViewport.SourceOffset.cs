@@ -5,8 +5,6 @@ namespace Builder.Windows;
 public sealed partial class TextViewport
 {
     // Use the same formatted rows as drawing, including scroll, tabs and shaped glyphs.
-    internal int? CSharpSourceOffsetAt(Point point) => SourceOffsetAt(point);
-
     internal int? SourceOffsetAt(Point point)
     {
         if (document is null || inlays.Length != 0) return null;

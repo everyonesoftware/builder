@@ -70,7 +70,7 @@ public partial class MainWindow
 
             if (current is not null) PushNavigationStop(forward ? navigationBack : navigationForward, current);
             // A same-tab return doesn't invalidate a query's selected-document check.
-            EndCSharpQuery();
+            EndProjectQuery();
             StopRequest(ref snapshotDefinition);
             ++searchNavigation;
             (DocumentTabs.SelectedContent as ProjectWhiteboardView)?.CancelSource();

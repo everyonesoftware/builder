@@ -18,7 +18,7 @@ An extension whose server analyzes unsaved snapshots, of a whole folder or of on
 
 Rust registers this way, and `BuiltInExtensions` is the only code in Builder.Windows that names it.
 
-C#/.NET registers as a folder language server. The app still installs Roslyn, draws the Extensions page row and its actions, words its C# menus and messages, and does C# smart indentation. The remaining extensions are still described by the app.
+C#/.NET registers as a folder language server and supplies its installer, artwork, block indentation and project card icon. The app draws its Extensions row, setup dialog, menus and messages from that registration, and `BuiltInExtensions` is the only app code that names C#. The app hosts one such extension. The remaining extensions are still described by the app.
 
 `ISourceAnalysisExtension` is the first capability. Builder.Windows implements `IExtensionDocument` and hands the extension a read-only snapshot of the current buffer. The extension returns UTF-16 annotations; the host decides what to apply and how to display it. The host owns extension registration, consent, cancellation, settings, and UI. A document snapshot does not grant workspace or process access through Builder.
 

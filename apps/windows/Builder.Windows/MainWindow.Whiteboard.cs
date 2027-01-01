@@ -93,12 +93,12 @@ public partial class MainWindow
     // The model is built as soon as the folder is approved, so it is ready before the board is opened.
     private void UpdateCodeStructure()
     {
-        var wanted = workspacePath is { } root && csharpEnabled && appliedWorkspaceExtensionRoot == root &&
-            whiteboardFolderIdentity is { } identity && appliedWorkspaceExtensionIdentity == identity && CSharpProjectAllowed(root) &&
-            // "Always enabled" waits until the folder has C# in it, or the user asks to see it.
-            (ModeFor(WorkspaceLanguage.CSharp) != ExtensionMode.AlwaysEnabled || codeStructure is not null || ActiveWhiteboard is not null ||
-                workspaceExtensionMatches.ContainsKey(WorkspaceLanguage.CSharp))
-            ? (root, identity, ModeFor(WorkspaceLanguage.CSharp)) : ((string, LocalFile.Identity, ExtensionMode)?)null;
+        var wanted = workspacePath is { } root && projectServerEnabled && appliedWorkspaceExtensionRoot == root &&
+            whiteboardFolderIdentity is { } identity && appliedWorkspaceExtensionIdentity == identity && ProjectAllowed(root) &&
+            // "Always enabled" waits until the folder has its files in it, or the user asks to see it.
+            (ModeFor(projectLanguage) != ExtensionMode.AlwaysEnabled || codeStructure is not null || ActiveWhiteboard is not null ||
+                workspaceExtensionMatches.ContainsKey(projectLanguage))
+            ? (root, identity, ModeFor(projectLanguage)) : ((string, LocalFile.Identity, ExtensionMode)?)null;
         if (wanted == codeStructureKey) return;
         codeStructure?.Dispose();
         codeStructure = null;
@@ -106,11 +106,11 @@ public partial class MainWindow
         codeStructureKey = wanted;
         if (wanted is not var (folderRoot, folderIdentity, mode)) return;
 
-        var approval = WorkspaceExtensionApprovalPath(folderIdentity, WorkspaceLanguage.CSharp);
-        bool Authorized() => DurableCSharpMode() == mode &&
+        var approval = WorkspaceExtensionApprovalPath(folderIdentity, projectLanguage);
+        bool Authorized() => DurableProjectServerMode() == mode &&
             (mode != ExtensionMode.FolderApproval || HasApprovalFile(folderRoot, approval));
         codeStructureFolder = new LocalExtensionWorkspace(folderRoot, folderIdentity);
-        codeStructure = csharp.CreateCodeStructure();
+        codeStructure = projectExtension.CreateCodeStructure();
         codeStructure.Start(codeStructureFolder,
             new ExtensionGrant(Authorized, goLaunchPolicyLock,
                 lockDurablePolicy: LockExtensionModeStore),
@@ -124,7 +124,7 @@ public partial class MainWindow
     private string CodeStructureCacheFile(string root)
     {
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root)));
-        return Path.Combine(csharpSettingsDirectory, "CodeStructure", $"{csharp.Id}-{key}.json");
+        return Path.Combine(projectServerSettings, "CodeStructure", $"{projectExtension.Id}-{key}.json");
     }
 
     private void CloseCodeStructure()
@@ -147,10 +147,11 @@ public partial class MainWindow
     private string? WhiteboardBlock()
     {
         if (workspacePath is not { } root) return "Open a folder to map its code.";
-        if (!csharpEnabled) return "Enable C#/.NET in View → Extensions to use Project Whiteboard.";
+        if (!projectServerEnabled) return $"Enable {projectExtension.Name} in View → Extensions to use Project Whiteboard.";
         if (appliedWorkspaceExtensionRoot != root || appliedWorkspaceExtensionIdentity != whiteboardFolderIdentity)
             return "Waiting for the folder’s extensions…";
-        return codeStructure is null ? "Open the folder’s Extensions menu and approve C#/.NET to use Project Whiteboard." : null;
+        return codeStructure is null ? $"Open the folder’s Extensions menu and approve {projectExtension.Name} " +
+            "to use Project Whiteboard." : null;
     }
 
     private void OnWorkspaceInventoryChanged(ExplorerFolder folder, WorkspaceChanges changes,
@@ -160,6 +161,6 @@ public partial class MainWindow
         if (folder != workspaceFolder) return;
         if ((changes & WorkspaceChanges.Whiteboard) != 0)
             codeStructure?.FilesChanged(structurePaths);
-        if ((changes & WorkspaceChanges.CSharpProject) != 0) QueueCSharpProjectRefresh();
+        if ((changes & WorkspaceChanges.Project) != 0) QueueProjectRefresh();
     }
 }

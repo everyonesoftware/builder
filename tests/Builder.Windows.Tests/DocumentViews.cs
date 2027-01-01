@@ -26,7 +26,7 @@ using ExtensionApi = Builder.Extensions.Api;
 
 internal static partial class DocumentViews
 {
-    internal static void Check(string root, string? languageOnly = null, string? roslynExecutable = null)
+    internal static void Check(string root, string? languageOnly = null, string? projectServerExecutable = null)
     {
         ExceptionDispatchInfo? failure = null;
         var thread = new Thread(() =>
@@ -71,7 +71,7 @@ internal static partial class DocumentViews
                         else if (languageOnly == "--terminal-automation") TerminalSelectionTests.RunAutomation();
                         else if (languageOnly == "--extension-artwork") CheckExtensionArtwork(window, root);
                         else if (languageOnly is "--roslyn-live" or "--whiteboard-live")
-                            CheckCSharpProjectCommands(window, root, roslynExecutable, whiteboardOnly: languageOnly == "--whiteboard-live");
+                            CheckProjectCommands(window, root, projectServerExecutable, whiteboardOnly: languageOnly == "--whiteboard-live");
                         else if (languageOnly is "--extension-modes" or "--extension-modes-native")
                         {
                             CheckExtensionModes(root, languageOnly == "--extension-modes-native");
@@ -101,7 +101,7 @@ internal static partial class DocumentViews
                     CheckCompose(window, root, settings);
                     CheckWorkspaceExtensions(window, root, settings);
                     CheckSmartIndentation(window, root);
-                    CheckCSharpProjectCommands(window, root);
+                    CheckProjectCommands(window, root);
                     CheckRetry(window, root);
                     CheckRecent(window, root, settings);
                     CheckWorkspaceRestore(root);
@@ -3466,7 +3466,7 @@ internal static partial class DocumentViews
         var pending = (System.Collections.IDictionary)typeof(MainWindow).GetField("pendingAnalysis", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
         WaitFor(window, () => !pending.Contains(file));
         if (PaintsColor(viewport) || Enumerable.Range(45, 400).Any(x => viewport.WarningAt(new Point(x, 4 * 22 + 12)) is not null) ||
-            viewport.RequestHover is not null || ((MenuItem)window.FindName("GoToCSharpDefinitionItem")).IsEnabled)
+            viewport.RequestHover is not null || ((MenuItem)window.FindName("GoToProjectDefinitionItem")).IsEnabled)
             throw new InvalidOperationException("Standalone C# must be plain text with no C# diagnostics, hover, or navigation.");
 
         var menu = (MenuItem)window.FindName("ExtensionsItem");
@@ -3489,7 +3489,7 @@ internal static partial class DocumentViews
         Console.WriteLine("PASS standalone C# stays plain text and extension mode persists");
     }
 
-    private static void CheckCSharpProjectCommands(MainWindow window, string root, string? roslynExecutable = null, bool whiteboardOnly = false)
+    private static void CheckProjectCommands(MainWindow window, string root, string? projectServerExecutable = null, bool whiteboardOnly = false)
     {
         var path = Path.Combine(root, "ProjectCommand.cs");
         const string source = "\tclass Trail { }";
@@ -3497,17 +3497,17 @@ internal static partial class DocumentViews
         _ = window.OpenStartupPath(path);
         var tabs = (TabControl)window.FindName("DocumentTabs");
         WaitFor(window, () => VisibleText(tabs) == source);
-        if (window.FindName("LoadCSharpProjectItem") is not MenuItem ||
-            window.FindName("GoToCSharpDefinitionItem") is not MenuItem { InputGestureText: "F12" })
+        if (window.FindName("LoadProjectItem") is not MenuItem ||
+            window.FindName("GoToProjectDefinitionItem") is not MenuItem { InputGestureText: "F12" })
             throw new InvalidOperationException("Builder should surface explicit project loading and the F12 definition command.");
         var viewport = ((FileDocumentView)tabs.SelectedContent).Viewport;
-        var offsetAt = typeof(TextViewport).GetMethod("CSharpSourceOffsetAt", BindingFlags.Instance | BindingFlags.NonPublic);
+        var offsetAt = typeof(TextViewport).GetMethod("SourceOffsetAt", BindingFlags.Instance | BindingFlags.NonPublic);
         var hits = Enumerable.Range(30, 240).Select(x => (int?)offsetAt?.Invoke(viewport, [new Point(x, 12)])).ToArray();
         if (!hits.Contains(source.IndexOf("Trail", StringComparison.Ordinal)) || hits[^1] is not null)
             throw new InvalidOperationException("C# pointer hit testing must map past expanded tabs and reject trailing space.");
-        if (roslynExecutable is null)
+        if (projectServerExecutable is null)
         {
-            if (((MenuItem)window.FindName("LoadCSharpProjectItem")).IsEnabled)
+            if (((MenuItem)window.FindName("LoadProjectItem")).IsEnabled)
                 throw new InvalidOperationException("Unconfigured Roslyn must not allow project evaluation.");
             var folder = Directory.CreateDirectory(Path.Combine(root, "unapproved-csharp")).FullName;
             var unapprovedFile = Path.Combine(folder, "Example.cs");
@@ -3531,7 +3531,7 @@ internal static partial class DocumentViews
         // Other view checks author convention files in the same scratch root.
         File.WriteAllText(Path.Combine(fixtureRoot, "Directory.Build.props"), "<Project />");
         File.WriteAllText(Path.Combine(fixtureRoot, "Directory.Build.targets"), "<Project />");
-        var (_, appPath, targetPath) = CSharpProjectChecks.CreateFixture(fixtureRoot);
+        var (_, appPath, targetPath) = ProjectChecks.CreateFixture(fixtureRoot);
         var late = Directory.CreateDirectory(Path.Combine(fixtureRoot, "Late")).FullName;
         var lateProject = Path.Combine(late, "Late.csproj");
         var latePath = Path.Combine(late, "Added.cs");
@@ -3542,7 +3542,7 @@ internal static partial class DocumentViews
         File.WriteAllText(lateProject, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
         const string lateText = "public class Added { static int Value() => 1; static int Call() => Value(); }";
         File.WriteAllText(latePath, lateText);
-        CSharpProjectChecks.RestoreAsync(late, lateProject).GetAwaiter().GetResult();
+        ProjectChecks.RestoreAsync(late, lateProject).GetAwaiter().GetResult();
         var oldApproval = Directory.CreateDirectory(Path.Combine(root, "installed-roslyn", "workspace-extension-approvals"));
         var identity = LocalFile.DirectoryIdentity(fixtureRoot) ?? throw new InvalidOperationException("Fixture identity missing.");
         File.WriteAllText(Path.Combine(oldApproval.FullName, $"{identity.Volume:x16}-{identity.High:x16}-{identity.Low:x16}.CSharp"), fixtureRoot);
@@ -3552,16 +3552,16 @@ internal static partial class DocumentViews
         WaitForWorkspaceExtensionScan(window);
         OpenWorkspaceExtensionFlyout(window);
         var folderApproval = WorkspaceExtensionSwitch(window, "CSharp");
-        var unload = (MenuItem)window.FindName("UnloadCSharpProjectItem");
-        window.ConfigureRoslynExecutable(roslynExecutable);
+        var unload = (MenuItem)window.FindName("UnloadProjectItem");
+        window.ConfigureProjectServer(projectServerExecutable);
         if (unload.IsEnabled || folderApproval.IsChecked != false)
             throw new InvalidOperationException("Setup must not launch Roslyn or reuse a legacy syntax-only folder approval.");
         var mapMenu = (MenuItem)window.FindName("ProjectWhiteboardItem");
         var resumeProject = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (whiteboardOnly) window.BeforeCSharpProjectLoad = (_, token) => resumeProject.Task.WaitAsync(token);
+        if (whiteboardOnly) window.BeforeProjectLoad = (_, token) => resumeProject.Task.WaitAsync(token);
         ToggleProvider(folderApproval).Toggle();
-        var heading = (TextBlock)window.FindName("CSharpResultsHeading");
-        var message = (TextBlock)window.FindName("CSharpResultsMessage");
+        var heading = (TextBlock)window.FindName("ProjectResultsHeading");
+        var message = (TextBlock)window.FindName("ProjectResultsMessage");
         if (whiteboardOnly)
         {
             try
@@ -3570,7 +3570,7 @@ internal static partial class DocumentViews
                 var waiting = (ProjectWhiteboardView)((TabItem)tabs.SelectedItem).Content;
                 WaitFor(window, () => waiting.Graph is not null);
             }
-            finally { window.BeforeCSharpProjectLoad = null; resumeProject.TrySetResult(); }
+            finally { window.BeforeProjectLoad = null; resumeProject.TrySetResult(); }
         }
         WaitFor(window, () => heading.Text == "C# Project" && message.Text.StartsWith("Loaded Fixture.slnx", StringComparison.Ordinal), timeoutMs: 60_000);
         mapMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, mapMenu));
@@ -3594,7 +3594,7 @@ internal static partial class DocumentViews
         var appView = (FileDocumentView)appTab.Content;
         var sourceView = appView.Viewport;
         TextElement.SetForeground(sourceView, Brushes.Black);
-        if (!((MenuItem)window.FindName("GoToCSharpDefinitionItem")).IsEnabled)
+        if (!((MenuItem)window.FindName("GoToProjectDefinitionItem")).IsEnabled)
             throw new InvalidOperationException("A source tab opened from Whiteboard must offer C# commands in an approved workspace.");
         WaitFor(window, () => sourceView.RequestHover is not null && (SystemParameters.HighContrast || PaintsColor(sourceView)), timeoutMs: 30000);
         if (whiteboardOnly)
@@ -3680,12 +3680,12 @@ internal static partial class DocumentViews
         }
         finally { sourceView.HandleEditingKey(Key.Z, ModifierKeys.Control); }
         WaitFor(window, () => VisibleText(tabs) == appText && !HasError(), timeoutMs: 20000);
-        appView.CSharpOffset = appText.IndexOf("Value()", StringComparison.Ordinal);
-        var go = (MenuItem)window.FindName("GoToCSharpDefinitionItem");
+        appView.CaretOffset = appText.IndexOf("Value()", StringComparison.Ordinal);
+        var go = (MenuItem)window.FindName("GoToProjectDefinitionItem");
         go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
         var targetText = File.ReadAllText(targetPath);
         WaitFor(window, () => VisibleText(tabs) == targetText, timeoutMs: 30_000);
-        if (tabs.SelectedItem is not TabItem { Tag: string selectedPath, Content: FileDocumentView { CSharpOffset: int targetOffset } } ||
+        if (tabs.SelectedItem is not TabItem { Tag: string selectedPath, Content: FileDocumentView { CaretOffset: int targetOffset } } ||
             selectedPath != targetPath || targetOffset != targetText.IndexOf("Value()", StringComparison.Ordinal))
             throw new InvalidOperationException("Go to Definition should open the exact declaration in the referenced project.");
 
@@ -3694,9 +3694,9 @@ internal static partial class DocumentViews
         targetViewport.PlaceCaret(localCall);
         go.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, go));
         const BindingFlags privateFields = BindingFlags.Instance | BindingFlags.NonPublic;
-        var pendingQuery = typeof(MainWindow).GetField("csharpQuery", privateFields)!;
+        var pendingQuery = typeof(MainWindow).GetField("projectQuery", privateFields)!;
         WaitFor(window, () => targetViewport.CaretOffset == targetOffset && pendingQuery.GetValue(window) is null);
-        var currentServer = typeof(MainWindow).GetField("csharpServer", privateFields)!.GetValue(window)!;
+        var currentServer = typeof(MainWindow).GetField("projectServer", privateFields)!.GetValue(window)!;
         var queryGate = (SemaphoreSlim)typeof(CSharpLanguageServer).GetField("documentOrder", privateFields)!.GetValue(currentServer)!;
         if (!queryGate.Wait(TimeSpan.FromSeconds(5))) throw new InvalidOperationException("Could not hold the next definition query.");
         try
@@ -3710,7 +3710,7 @@ internal static partial class DocumentViews
         }
         finally { queryGate.Release(); }
         if (!PressMouseBack(targetViewport) ||
-            !ReferenceEquals(tabs.SelectedItem, appTab) || appView.CSharpOffset != appText.IndexOf("Value()", StringComparison.Ordinal))
+            !ReferenceEquals(tabs.SelectedItem, appTab) || appView.CaretOffset != appText.IndexOf("Value()", StringComparison.Ordinal))
             throw new InvalidOperationException("Mouse Back must return to the C# call site from a cross-file definition.");
         var boardTab = tabs.Items.OfType<TabItem>().Single(tab => tab.Content == board);
         var targetTab = tabs.Items.OfType<TabItem>().Single(tab => Equals(tab.Tag, targetPath));
@@ -3728,13 +3728,13 @@ internal static partial class DocumentViews
             !PressAltArrow(targetViewport, Key.Right) || targetViewport.CaretOffset != targetOffset)
             throw new InvalidOperationException("Alt+Right must replay the tab switch and then the source jump in order.");
         tabs.SelectedItem = appTab;
-        var references = (MenuItem)window.FindName("FindCSharpReferencesItem");
+        var references = (MenuItem)window.FindName("FindProjectReferencesItem");
         references.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, references));
-        var locations = (ListBox)window.FindName("CSharpResultsList");
-        WaitFor(window, () => heading.Text == "Find All References" && tabs.SelectedItem == window.FindName("CSharpResultsTab"), timeoutMs: 30_000);
+        var locations = (ListBox)window.FindName("ProjectResultsList");
+        WaitFor(window, () => heading.Text == "Find All References" && tabs.SelectedItem == window.FindName("ProjectResultsTab"), timeoutMs: 30_000);
         if (locations.Items.Count != 2)
             throw new InvalidOperationException($"Find All References should list both exact references: {message.Text}");
-        var beforeRename = typeof(MainWindow).GetField("csharpServer", privateFields)!.GetValue(window);
+        var beforeRename = typeof(MainWindow).GetField("projectServer", privateFields)!.GetValue(window);
         var note = Path.Combine(late, "README.md");
         var renamedNote = Path.Combine(late, "Renamed.md");
         var explorerFolder = (ExplorerFolder)typeof(MainWindow).GetField("workspaceFolder", privateFields)!.GetValue(window)!;
@@ -3745,20 +3745,20 @@ internal static partial class DocumentViews
         WaitFor(window, () => lateNode.Children.Any(node => node.Entry?.Path == renamedNote));
         var debounce = Task.Delay(800);
         WaitFor(window, () => debounce.IsCompleted);
-        if (!ReferenceEquals(beforeRename, typeof(MainWindow).GetField("csharpServer", privateFields)!.GetValue(window)) || locations.Items.Count != 2)
+        if (!ReferenceEquals(beforeRename, typeof(MainWindow).GetField("projectServer", privateFields)!.GetValue(window)) || locations.Items.Count != 2)
             throw new InvalidOperationException("Renaming an unrelated file must not restart Roslyn or erase references.");
         foreach (var hit in locations.Items)
         {
             if (hit!.GetType().GetProperty("DisplayPath")?.GetValue(hit) is not string hitPath ||
                 !hitPath.StartsWith(targetPath + ":", StringComparison.Ordinal)) continue;
             locations.SelectedItem = hit;
-            var open = (Button)window.FindName("OpenCSharpResultItem");
+            var open = (Button)window.FindName("OpenProjectResultItem");
             ((IInvokeProvider)new ButtonAutomationPeer(open).GetPattern(PatternInterface.Invoke)).Invoke();
             break;
         }
         WaitFor(window, () => VisibleText(tabs) == targetText);
         var reference = locations.SelectedItem;
-        if (!PressMouseBack(((FileDocumentView)tabs.SelectedContent).Viewport) || !ReferenceEquals(tabs.SelectedItem, window.FindName("CSharpResultsTab")) ||
+        if (!PressMouseBack(((FileDocumentView)tabs.SelectedContent).Viewport) || !ReferenceEquals(tabs.SelectedItem, window.FindName("ProjectResultsTab")) ||
             reference is null || !ReferenceEquals(locations.SelectedItem, reference))
             throw new InvalidOperationException("Mouse Back must return to the selected Find All References result.");
         // Roslyn currently sees this source as a loose file, not as part of the solution.
@@ -3781,7 +3781,7 @@ internal static partial class DocumentViews
         File.WriteAllText(alternative, File.ReadAllText(entry));
         File.WriteAllText(entry, File.ReadAllText(entry).Replace("</Solution>",
             "<Project Path=\"Late/Late.csproj\" /></Solution>", StringComparison.Ordinal));
-        var refreshTimer = (DispatcherTimer)typeof(MainWindow).GetField("csharpProjectRefresh", privateFields)!.GetValue(window)!;
+        var refreshTimer = (DispatcherTimer)typeof(MainWindow).GetField("projectRefresh", privateFields)!.GetValue(window)!;
         using (File.Open(entry, FileMode.Open, FileAccess.Read, FileShare.None))
             WaitFor(window, () => refreshTimer.IsEnabled && refreshTimer.Interval >= TimeSpan.FromSeconds(4) &&
                 message.Text.StartsWith("Couldn’t reload", StringComparison.Ordinal), timeoutMs: 20_000);
@@ -3826,7 +3826,7 @@ internal static partial class DocumentViews
         // A picker can be open while a background refresh starts. The eventual choice must win.
         var heldRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var originalReload = default(CancellationToken);
-        window.BeforeCSharpProjectLoad = (path, token) =>
+        window.BeforeProjectLoad = (path, token) =>
         {
             if (path != entry) return Task.CompletedTask;
             originalReload = token;
@@ -3836,7 +3836,7 @@ internal static partial class DocumentViews
         {
             File.AppendAllText(entry, Environment.NewLine);
             WaitFor(window, () => originalReload.CanBeCanceled);
-            var loadChoice = window.LoadTrustedCSharpProjectAsync(alternative);
+            var loadChoice = window.LoadTrustedProjectAsync(alternative);
             WaitFor(window, () => loadChoice.IsCompleted && message.Text.StartsWith("Loaded Alternative.slnx", StringComparison.Ordinal), timeoutMs: 60_000);
             loadChoice.GetAwaiter().GetResult();
             if (!originalReload.IsCancellationRequested)
@@ -3844,7 +3844,7 @@ internal static partial class DocumentViews
         }
         finally
         {
-            window.BeforeCSharpProjectLoad = null;
+            window.BeforeProjectLoad = null;
             heldRefresh.TrySetResult();
         }
         Console.WriteLine("PASS new C# project membership and files receive colors and diagnostics without manual reload");
@@ -3863,7 +3863,7 @@ internal static partial class DocumentViews
             var reopened = restored.OpenStartupPath(fixtureRoot);
             WaitFor(restored, () => reopened.IsCompleted);
             reopened.GetAwaiter().GetResult();
-            var restoredMessage = (TextBlock)restored.FindName("CSharpResultsMessage");
+            var restoredMessage = (TextBlock)restored.FindName("ProjectResultsMessage");
             WaitFor(restored, () => restoredMessage.Text.StartsWith("Loaded Fixture.slnx", StringComparison.Ordinal), timeoutMs: 60_000);
             ((ComboBox)window.FindName("CSharpExtensionMode")).SelectedIndex = 0;
             // Attempt an unrelated write from the stale second instance before its watcher runs.
@@ -3871,7 +3871,7 @@ internal static partial class DocumentViews
             var modes = File.ReadAllText(Path.Combine(root, "installed-roslyn", "extension-modes.json"));
             if (!modes.Contains("\"csharp-roslyn\":\"Disabled\"", StringComparison.Ordinal))
                 throw new InvalidOperationException("An unrelated stale settings write must not restore Roslyn authorization.");
-            WaitFor(restored, () => !((MenuItem)restored.FindName("UnloadCSharpProjectItem")).IsEnabled);
+            WaitFor(restored, () => !((MenuItem)restored.FindName("UnloadProjectItem")).IsEnabled);
         }
         finally { restored.Close(); }
         while (tabs.Items.Count != 0) CloseTab(window, (TabItem)tabs.Items[0]);
@@ -3881,7 +3881,7 @@ internal static partial class DocumentViews
     private static void CheckCSharpRefreshKeepsAnnotations(MainWindow window, TextViewport viewport, Func<bool>? hasDiagnostic = null)
     {
         const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
-        var server = (CSharpLanguageServer)typeof(MainWindow).GetField("csharpServer", fields)!.GetValue(window)!;
+        var server = (CSharpLanguageServer)typeof(MainWindow).GetField("projectServer", fields)!.GetValue(window)!;
         var requestGate = (SemaphoreSlim)typeof(CSharpLanguageServer).GetField("documentOrder", fields)!.GetValue(server)!;
         var refresh = (Action)typeof(CSharpLanguageServer).GetField("SemanticTokensRefreshRequested", fields)!.GetValue(server)!;
         var previousHover = viewport.RequestHover;
@@ -3914,7 +3914,7 @@ internal static partial class DocumentViews
         if (PaintsColor(viewport) || viewport.RequestHover is not null ||
             Enumerable.Range(0, view.Document!.LineCount).Any(row => Enumerable.Range(45, 400).Any(x =>
                 viewport.WarningAt(new Point(x, row * 22 + 12)) is not null)) ||
-            ((MenuItem)window.FindName("GoToCSharpDefinitionItem")).IsEnabled)
+            ((MenuItem)window.FindName("GoToProjectDefinitionItem")).IsEnabled)
             throw new InvalidOperationException("Inactive or unconfigured C# must not provide highlighting, diagnostics, hover, or navigation.");
     }
 
@@ -4462,8 +4462,8 @@ internal static partial class DocumentViews
             throw new InvalidOperationException("Expected only File and View in the title-bar menu.");
         if (view.Items.OfType<MenuItem>().SingleOrDefault(item => AutomationProperties.GetAutomationId(item) == "CodeMenu")
                 is not MenuItem code ||
-            !new[] { "LoadCSharpProjectItem", "UnloadCSharpProjectItem", "GoToCSharpDefinitionItem",
-                     "FindCSharpReferencesItem", "ShowCSharpInfoItem", "ShowCSharpDiagnosticsItem",
+            !new[] { "LoadProjectItem", "UnloadProjectItem", "GoToProjectDefinitionItem",
+                     "FindProjectReferencesItem", "ShowProjectInfoItem", "ShowProjectDiagnosticsItem",
                      "GoToPowerShellDefinitionItem", "GoToRustDefinitionItem" }.All(name => code.Items.Contains(window.FindName(name))))
             throw new InvalidOperationException("Expected the existing code commands under View > Code.");
         Console.WriteLine("PASS File and View are the only top-level menus; code commands remain under View");

@@ -100,8 +100,8 @@ public partial class FileDocumentView : UserControl
     internal bool IsDirty => Document is { } current && SavedDocument is { } saved && current.Text != saved.Text;
     internal string? MsBuildProject { get; set; }
     internal int? DefinitionLine { get; set; }
-    internal int? CSharpDefinitionColumn { get; set; }
-    internal int CSharpOffset { get => Viewport.CaretOffset; set => Viewport.PlaceCaret(value); }
+    internal int? DefinitionColumn { get; set; }
+    internal int CaretOffset { get => Viewport.CaretOffset; set => Viewport.PlaceCaret(value); }
     internal bool DefinitionOnly { get; set; }
     private MsBuildInlay[] msBuildInlays = [];
     internal bool HasMsBuildInlays => msBuildInlays.Length != 0;
@@ -191,7 +191,7 @@ public partial class FileDocumentView : UserControl
         Viewport.ShowInlays(MsBuildInlaysVisible ? msBuildInlays : []);
     }
 
-    internal void ShowCSharp(HighlightSpan[] highlights, SourceDiagnostic[] diagnostics, string? status = null)
+    internal void ShowServerAnalysis(HighlightSpan[] highlights, SourceDiagnostic[] diagnostics, string? status = null)
     {
         Viewport.ShowHighlights(highlights);
         Viewport.ShowWarnings(diagnostics);
@@ -277,9 +277,9 @@ public partial class FileDocumentView : UserControl
     {
         if (Document is not { } snapshot || DefinitionLine is not { } line) return;
         DefinitionLine = null;
-        if (CSharpDefinitionColumn is { } column)
+        if (DefinitionColumn is { } column)
         {
-            CSharpDefinitionColumn = null;
+            DefinitionColumn = null;
             var offset = line >= 1 && line <= snapshot.LineCount && column > 0 && column <= snapshot.GetLine(line - 1).Length
                 ? snapshot.GetLineStart(line - 1) + column - 1 : (int?)null;
             if (offset is { } caret) Viewport.PlaceCaret(caret);
@@ -294,7 +294,7 @@ public partial class FileDocumentView : UserControl
         else Viewport.RevealLine(SourceScroll, line);
     }
 
-    internal void SetCSharpProjectStatus(string? status)
+    internal void SetProjectStatus(string? status)
     {
         projectStatus = status;
         RefreshFileStatus();

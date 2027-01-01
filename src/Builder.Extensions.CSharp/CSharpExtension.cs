@@ -9,6 +9,11 @@ public sealed class CSharpExtension : ILanguageServerExtension
     public const string ExtensionId = "CSharp";
 
     public string Id => ExtensionId;
+    public ExtensionIcon Icon => CSharpArtwork.Extension;
+    public string LanguageName => "C#";
+    public ILanguageServerTool Tool { get; } = new RoslynTool();
+    public bool OpensIndentedBlock(string textBeforeCaret) =>
+        CSharpIndentation.OpensBlock(textBeforeCaret);
     public string Name => "C#/.NET";
     public string Summary => "Highlighting, diagnostics, and navigation from the Roslyn Language Server.";
     // Earlier "csharp" settings controlled an inert parser, not MSBuild execution, so they don't carry over.
