@@ -47,6 +47,7 @@ public partial class MainWindow : Window
         PreviewMouseDown += NavigateOnMouseDown;
         PreviewKeyDown += NavigateOnKeyDown;
         OpenFileItem.CommandTarget = OpenFolderItem.CommandTarget = this;
+        extensionSettings = settingsDirectory;
         InitializePowerShell(settingsDirectory);
         InitializeSnapshotServers(settingsDirectory);
         InitializeGo(settingsDirectory);

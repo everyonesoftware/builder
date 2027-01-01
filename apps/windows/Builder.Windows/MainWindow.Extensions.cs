@@ -11,6 +11,7 @@ namespace Builder.Windows;
 
 public partial class MainWindow
 {
+    private string extensionSettings = "";
     private readonly Dictionary<TabItem, CancellationTokenSource> pendingAnalysis = [];
     private readonly Dictionary<IDocumentExtension, IAsyncSourceAnalysisExtension> analyzers = [];
 
@@ -43,7 +44,7 @@ public partial class MainWindow
         try
         {
             if (!analyzers.TryGetValue(extension, out analyzer))
-                analyzers.Add(extension, analyzer = extension.CreateAnalyzer(ExtensionHost.Instance));
+                analyzers.Add(extension, analyzer = extension.CreateAnalyzer(new ExtensionHost(extensionSettings)));
             var result = await analyzer.AnalyzeAsync(snapshot, cancellation);
             if (!cancellation.IsCancellationRequested && ReferenceEquals(view.Document, document))
                 Show(result, result is null ? extension.NoResultNotice : null);
@@ -97,9 +98,31 @@ public partial class MainWindow
         if (analyzers.Remove(extension, out var analyzer)) (analyzer as IDisposable)?.Dispose();
     }
 
-    private sealed class ExtensionHost : IExtensionHost
+    private void ShowDocumentToolSetup(IDocumentExtension extension)
     {
-        internal static readonly ExtensionHost Instance = new();
+        var setup = CreateDocumentToolSetupDialog(extension);
+        if (IsLoaded) setup.Owner = this;
+        setup.ShowDialog();
+    }
+
+    internal ToolSetupDialog CreateDocumentToolSetupDialog(IDocumentExtension extension)
+    {
+        var tool = extension.Tool!;
+        var settings = extensionSettings;
+        return new(new ToolSetup(extension.Name, tool.Name, tool.Source, tool.Package, tool.Requirements,
+                tool.InstallTerms, tool.IsSupported) { Installed = tool.Discover(settings) },
+            _ =>
+            {
+                StopAnalyzer(extension);
+                if (workspaceLanguages.FirstOrDefault(entry => entry.Language == extension.Id) is { } entry)
+                    RefreshWorkspaceExtensionDocuments(entry);
+            },
+            token => tool.InstallAsync(settings, token));
+    }
+
+    private sealed class ExtensionHost(string settingsDirectory) : IExtensionHost
+    {
+        public string SettingsDirectory => settingsDirectory;
 
         public IExtensionWorker StartWorker(string workerArgument) => new ExtensionProcess(workerArgument);
     }

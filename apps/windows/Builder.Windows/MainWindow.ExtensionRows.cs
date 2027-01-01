@@ -14,8 +14,17 @@ namespace Builder.Windows;
 public partial class MainWindow
 {
     // Returns the icon, which the folder's Extensions menu shares.
-    private FrameworkElement AddExtensionPageRow(IDocumentExtension extension) =>
-        AddExtensionPageRow(extension, extension.Icon, before: MsBuildExtensionRow);
+    private FrameworkElement AddExtensionPageRow(IDocumentExtension extension)
+    {
+        var icon = AddExtensionPageRow(extension, extension.Icon, before: MsBuildExtensionRow);
+        if (extension.Tool is not null)
+        {
+            var actions = AddExtensionActionsButton(extension, $"Set up {extension.Name}…",
+                $"Set up {extension.Name}");
+            actions.Click += (_, _) => ShowDocumentToolSetup(extension);
+        }
+        return icon;
+    }
 
     // A row with a menu of the server's actions, listed before PowerShell.
     private FrameworkElement AddProjectServerPageRow()

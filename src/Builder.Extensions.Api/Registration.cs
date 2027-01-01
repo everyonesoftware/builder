@@ -46,6 +46,9 @@ public interface IDocumentExtension : IExtension
     /// <summary>The worker process's whole run. Only called if <see cref="WorkerArgument"/> isn't null.</summary>
     Task<int> RunWorkerAsync(Stream input, Stream output) => throw new NotSupportedException();
 
+    /// <summary>A program the user installs from the extension's row, or null if it needs none.</summary>
+    IExtensionTool? Tool => null;
+
     /// <summary>
     /// Creates what analyzes documents. The host keeps it until it fails or the extension is disabled, and
     /// disposes it if it is disposable.
@@ -53,9 +56,41 @@ public interface IDocumentExtension : IExtension
     IAsyncSourceAnalysisExtension CreateAnalyzer(IExtensionHost host);
 }
 
+/// <summary>
+/// A program a document extension needs. The host draws its setup dialog and passes the folder to keep it
+/// in; the extension downloads and verifies it.
+/// </summary>
+public interface IExtensionTool
+{
+    string Name { get; }
+
+    /// <summary>Where it is downloaded from, as the user would name it.</summary>
+    string Source { get; }
+
+    /// <summary>What gets installed, with its version.</summary>
+    string Package { get; }
+
+    /// <summary>What else the user should know before installing.</summary>
+    string Requirements { get; }
+
+    /// <summary>What Install downloads.</summary>
+    string InstallTerms { get; }
+
+    bool IsSupported { get; }
+
+    /// <summary>The verified installation's executable, or null.</summary>
+    string? Discover(string settings);
+
+    /// <summary>Downloads, verifies and installs, returning the executable.</summary>
+    Task<string> InstallAsync(string settings, CancellationToken cancellation);
+}
+
 /// <summary>What the host does for an extension.</summary>
 public interface IExtensionHost
 {
+    /// <summary>Where Builder keeps settings, including installed tools.</summary>
+    string SettingsDirectory { get; }
+
     /// <summary>Starts a contained process that calls <see cref="IDocumentExtension.RunWorkerAsync"/>.</summary>
     IExtensionWorker StartWorker(string workerArgument);
 }

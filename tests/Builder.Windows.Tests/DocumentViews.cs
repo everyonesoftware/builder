@@ -183,6 +183,13 @@ internal static partial class DocumentViews
                 throw new InvalidOperationException("Rust needs an accessible mode dropdown defaulting to Folder approval.");
             if (master.SelectedIndex != -1 || powerShell.SelectedIndex != 0 || go.SelectedIndex != 1)
                 throw new InvalidOperationException("Legacy disabled settings must migrate without implicitly enabling Go everywhere.");
+            var oak = BuiltInExtensions.Documents.Single(extension => extension.Id == "Oak");
+            var oakSetup = window.CreateDocumentToolSetupDialog(oak);
+            if (window.FindName("OakExtensionActions") is not Button actions ||
+                AutomationProperties.GetName(actions) != "Set up Oak" || oakSetup.Title != "Set Up Oak" ||
+                window.FindName("JsonExtensionActions") is not null)
+                throw new InvalidOperationException("Only an extension with a tool, such as Oak, offers setup on its row.");
+            oakSetup.Close();
             var languages = new[] { "Json", "Markdown", "MsBuild", "CSharp", "PowerShell", "Compose", "WebScript", "Go", "Rust", "Oak" };
             var modes = languages.Select(id => (ComboBox)window.FindName($"{id}ExtensionMode")).ToArray();
             string[] labels = ["Disabled", "Folder approval", "Always enabled"];

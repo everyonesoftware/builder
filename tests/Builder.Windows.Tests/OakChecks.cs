@@ -1,4 +1,6 @@
 using System.IO;
+using System.Net.Http;
+using System.Security.Cryptography;
 using Builder.Extensions.Oak;
 using ExtensionApi = Builder.Extensions.Api;
 
@@ -28,6 +30,8 @@ internal static class OakChecks
             throw new InvalidOperationException("Oak must say when it cannot find the compiler.");
         Console.WriteLine("PASS Oak highlights without a compiler and says that errors need one");
 
+        await CheckInstallAsync();
+
         if (Environment.GetEnvironmentVariable("OAK_PATH") is not { Length: > 0 })
         {
             Console.WriteLine("SKIP Oak compiler diagnostics: OAK_PATH is not set");
@@ -52,6 +56,71 @@ internal static class OakChecks
             hovers.Any(hover => hover.Start == check.Start) || !check.Message.Contains("Result of `+`. Range:"))
             throw new InvalidOperationException("Oak must show types and ranges, joining them to a diagnostic in the same place.");
         Console.WriteLine("PASS Oak shows each value's type and proven range");
+    }
+
+    // With a stand-in download: a wrong one leaves nothing behind, and the pinned one is installed once.
+    private static async Task CheckInstallAsync()
+    {
+        var settings = Directory.CreateTempSubdirectory("builder-oak-").FullName;
+        try
+        {
+            byte[] release = [1, 2, 3, 4];
+            var download = new Download { Body = [1, 2, 3, 5] };
+            var compiler = new OakCompiler(new HttpClient(download), release.Length,
+                Convert.ToHexStringLower(SHA256.HashData(release)));
+            foreach (byte[] wrong in new byte[][] { [1, 2, 3, 5], [1, 2, 3], [1, 2, 3, 4, 5] })
+            {
+                download.Body = wrong;
+                try
+                {
+                    await compiler.InstallAsync(settings, default);
+                    throw new InvalidOperationException("Oak setup must reject a download that does not match.");
+                }
+                catch (InvalidDataException) { }
+                if (compiler.Discover(settings) is not null ||
+                    Directory.GetFiles(settings, "*", SearchOption.AllDirectories).Any(file => !file.EndsWith(".lock")))
+                    throw new InvalidOperationException("A rejected Oak download must leave nothing installed.");
+            }
+            download.Body = release;
+            var installed = await compiler.InstallAsync(settings, default);
+            var requests = download.Requests;
+            if (compiler.Discover(settings) != installed || await compiler.InstallAsync(settings, default) != installed ||
+                download.Requests != requests)
+                throw new InvalidOperationException("Oak setup must install the pinned compiler once.");
+            File.WriteAllBytes(installed, [9, 9, 9, 9]);
+            if (compiler.Discover(settings) is not null)
+                throw new InvalidOperationException("Oak must not run a compiler that has changed since setup.");
+            Console.WriteLine("PASS Oak setup installs only the pinned compiler and rejects anything else");
+        }
+        finally { Directory.Delete(settings, recursive: true); }
+    }
+
+    // The real release, which needs the network and a public Oak repository.
+    internal static async Task RunLiveAsync()
+    {
+        var settings = Directory.CreateTempSubdirectory("builder-oak-live-").FullName;
+        try
+        {
+            var compiler = new OakCompiler();
+            var installed = await compiler.InstallAsync(settings, default);
+            var result = await Analyze(new OakExtension(() => installed), "function main() -> Int32 { return 0; }");
+            if (compiler.Discover(settings) != installed || result.Diagnostics is not [{ IsError: true }])
+                throw new InvalidOperationException("The downloaded Oak compiler must check a file.");
+            Console.WriteLine("PASS Oak setup downloads the release and it checks a file");
+        }
+        finally { Directory.Delete(settings, recursive: true); }
+    }
+
+    private sealed class Download : HttpMessageHandler
+    {
+        public byte[] Body { get; set; } = [];
+        public int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Requests++;
+            return Task.FromResult(new HttpResponseMessage { Content = new ByteArrayContent(Body) });
+        }
     }
 
     private static async Task<ExtensionApi.SourceAnalysis> Analyze(OakExtension extension, string source) =>

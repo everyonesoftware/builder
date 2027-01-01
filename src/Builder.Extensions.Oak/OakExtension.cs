@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Text.RegularExpressions;
 using Builder.Extensions.Api;
@@ -10,17 +11,25 @@ namespace Builder.Extensions.Oak;
 /// Highlights Oak and shows what the Oak compiler says about the buffer. The rules of the language live only
 /// in the compiler: this runs <c>oak check</c>, which parses and checks the text without running it.
 /// </summary>
+[SupportedOSPlatform("windows")]
 public sealed partial class OakExtension(Func<string?>? findCompiler = null)
     : IDocumentExtension, IAsyncSourceAnalysisExtension
 {
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(5);
-    private readonly Func<string?> findCompiler = findCompiler ?? FindCompiler;
+    private readonly Func<string?> findCompiler = findCompiler ?? (() => FindCompiler(installed: null));
 
     public string Id => "Oak";
     public string Name => "Oak";
     public string Summary => "Syntax highlighting, and errors and runtime checks from your Oak compiler.";
     public int MaxSourceLength => 512 * 1024;
-    public IAsyncSourceAnalysisExtension CreateAnalyzer(IExtensionHost host) => this;
+    public IExtensionTool Tool => release;
+    private static readonly OakCompiler release = new();
+
+    public IAsyncSourceAnalysisExtension CreateAnalyzer(IExtensionHost host)
+    {
+        var settings = host.SettingsDirectory;
+        return new OakExtension(() => FindCompiler(release.Discover(settings)));
+    }
 
     public ExtensionIcon Icon { get; } = new(
     [
@@ -65,13 +74,13 @@ public sealed partial class OakExtension(Func<string?>? findCompiler = null)
         return highlights;
     }
 
-    // OAK_PATH names the compiler; otherwise it is looked for on PATH. Relative entries are skipped so that
-    // opening a folder never runs a program found inside it.
-    private static string? FindCompiler()
+    // OAK_PATH names the compiler; otherwise it is the one Builder installed, or one on PATH. Relative entries
+    // are skipped so that opening a folder never runs a program found inside it.
+    private static string? FindCompiler(string? installed)
     {
         if (Environment.GetEnvironmentVariable("OAK_PATH") is { Length: > 0 } named)
             return Path.IsPathFullyQualified(named) && File.Exists(named) ? named : null;
-        return (Environment.GetEnvironmentVariable("PATH") ?? "")
+        return installed ?? (Environment.GetEnvironmentVariable("PATH") ?? "")
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
             .Where(Path.IsPathFullyQualified)
             .Select(folder => Path.Combine(folder, "oak.exe"))
@@ -82,7 +91,7 @@ public sealed partial class OakExtension(Func<string?>? findCompiler = null)
     {
         static (SourceDiagnostic[], SourceHover[]) Unavailable(string reason) => ([new(0, 0, reason)], []);
         if (findCompiler() is not { } compiler)
-            return Unavailable("Oak compiler not found. Set OAK_PATH to oak.exe or put it on PATH to see errors.");
+            return Unavailable("Oak compiler not found. Set up Oak from View → Extensions to see errors.");
         var start = new ProcessStartInfo(compiler, ["check", "--hover"])
         {
             UseShellExecute = false,

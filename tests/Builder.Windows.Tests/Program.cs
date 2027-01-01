@@ -70,6 +70,11 @@ try
     if (args[0] == "--code-structure") return;
     if (args[0] is "--oak" or "--render-only") await OakChecks.RunAsync();
     if (args[0] == "--oak") return;
+    if (args[0] == "--oak-live")
+    {
+        await OakChecks.RunLiveAsync();
+        return;
+    }
     if (args[0] is "--whiteboard-approval" or "--render-only") WhiteboardChecks.CheckLanguageServerApproval(root);
     if (args[0] == "--whiteboard-approval") return;
     if (args[0] is "--project-whiteboard" or "--render-only") WhiteboardChecks.CheckRendering(root);

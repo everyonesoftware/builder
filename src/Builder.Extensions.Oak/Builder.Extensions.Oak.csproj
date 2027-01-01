@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <ProjectReference Include="../Builder.Extensions.Api/Builder.Extensions.Api.csproj" />
+    <ProjectReference Include="../Builder.Extensions.Files/Builder.Extensions.Files.csproj" />
   </ItemGroup>
 </Project>
