@@ -47,7 +47,7 @@ Use the .NET 10 SDK on Windows. The local framework-dependent package requires t
 
 From Git Bash, run `bash scripts/check.sh` (requires Node.js for the release tests). It builds the solution once and runs the core, non-interactive Windows, and release tests without building again. For a narrower loop, use `bash scripts/check.sh core` or `bash scripts/check.sh windows`.
 
-Run `dotnet tests/Builder.Windows.Tests/bin/Release/net10.0-windows/Builder.Windows.Tests.dll --roslyn-live` to verify the pinned Roslyn download, real language-server requests, and folder approval in Builder with disposable settings and a trusted test solution.
+Run `dotnet tests/Builder.Windows.Tests/bin/Release/net10.0-windows/Builder.Windows.Tests.dll --roslyn-live` to verify real language-server requests and folder approval in Builder with disposable settings and a trusted test solution. The run copies the Roslyn that Builder installed for your account if it is the pinned version, and downloads it otherwise.
 
 In Bash, run `BUILDER_TEST_PSES_INSTALL=1 dotnet tests/Builder.Windows.Tests/bin/Release/net10.0-windows/Builder.Windows.Tests.dll --powershell` to verify the official PowerShell downloads, live diagnostics and navigation, and approval with disposable settings. Omit the environment variable for the offline/fault-injection checks.
 
