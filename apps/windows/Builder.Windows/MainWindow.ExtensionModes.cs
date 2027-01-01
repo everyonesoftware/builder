@@ -26,7 +26,6 @@ public partial class MainWindow
     {
         WorkspaceLanguage.WebScript => "web-script",
         var id when id == projectLanguage => BuiltInExtensions.ProjectServer.ModeKey,
-        WorkspaceLanguage.PowerShell => "powershell-editor-services",
         _ => BuiltInExtensions.SnapshotServers.FirstOrDefault(extension => extension.Id == language)
             ?.ModeKey ?? language.ToLowerInvariant()
     };
@@ -101,7 +100,8 @@ public partial class MainWindow
     {
         var oldKey = language == WorkspaceLanguage.WebScript ? "web-script" : language.ToString().ToLowerInvariant();
         var value = saved?.GetValueOrDefault(ExtensionModeKey(language));
-        if ((language == projectLanguage || language == WorkspaceLanguage.PowerShell) && value is null && saved?.GetValueOrDefault(oldKey) == "Disabled")
+        // A "Disabled" saved before the extension took its own key still applies.
+        if (value is null && saved?.GetValueOrDefault(oldKey) == "Disabled")
             value = "Disabled";
         return value switch
         {
@@ -212,21 +212,19 @@ public partial class MainWindow
         var expected = extensionModesSnapshot;
         var alwaysGo = ModeFor(WorkspaceLanguage.Go) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.Go] == ExtensionMode.AlwaysEnabled;
         var alwaysProject = ModeFor(projectLanguage) != ExtensionMode.AlwaysEnabled && next[projectLanguage] == ExtensionMode.AlwaysEnabled;
-        var alwaysPowerShell = ModeFor(WorkspaceLanguage.PowerShell) != ExtensionMode.AlwaysEnabled && next[WorkspaceLanguage.PowerShell] == ExtensionMode.AlwaysEnabled;
         var alwaysSnapshot = snapshotLanguages.Where(language =>
             ModeFor(language.Id) != ExtensionMode.AlwaysEnabled &&
             next[language.Id] == ExtensionMode.AlwaysEnabled).ToArray();
-        if (alwaysGo || alwaysProject || alwaysPowerShell || alwaysSnapshot.Length > 0)
+        if (alwaysGo || alwaysProject || alwaysSnapshot.Length > 0)
         {
             SyncExtensionModeControls();
-            var names = string.Join(", ", new[] { alwaysGo ? "Go" : null, alwaysProject ? projectExtension.Name : null, alwaysPowerShell ? "PowerShell" : null }
+            var names = string.Join(", ", new[] { alwaysGo ? "Go" : null, alwaysProject ? projectExtension.Name : null }
                 .OfType<string>().Concat(alwaysSnapshot.Select(language => language.Name)));
             var consequences = (alwaysGo ? "Go runs your Go toolchain. Standalone Go files still require separate approval.\n\n" : "") +
                 (alwaysProject ? $"{projectExtension.TrustHint}\n\n" : "") +
-                (alwaysPowerShell ? $"{WorkspacePowerShellTrustHint} Standalone files still require separate approval.\n\n" : "") +
                 string.Concat(alwaysSnapshot.Select(language => $"{language.Extension.TrustHint} " +
                     $"Standalone {language.Name} files still require separate approval.\n\n"));
-            var confirm = alwaysGo ? ConfirmAlwaysEnabledGo : alwaysProject ? ConfirmAlwaysEnabledProjectServer : alwaysPowerShell ? ConfirmAlwaysEnabledPowerShell : ConfirmAlwaysEnabledSnapshotServer;
+            var confirm = alwaysGo ? ConfirmAlwaysEnabledGo : alwaysProject ? ConfirmAlwaysEnabledProjectServer : ConfirmAlwaysEnabledSnapshotServer;
             if (!(confirm?.Invoke() ?? MessageBox.Show(this,
                 $"Always enable {names} for opened folders?\n\n{consequences}Builder will use installed tools in matching folders without asking for folder approval. Choose Always enabled only if you trust the folders you open.",
                 $"Always enable {names}", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)) return false;
@@ -309,11 +307,6 @@ public partial class MainWindow
                 {
                     ResetProjectFolder();
                     RestoreProjectFolder(useInventory: true);
-                }
-                if (entry.Language == WorkspaceLanguage.PowerShell)
-                {
-                    StopPowerShellServers(resetConsent: true);
-                    RestorePowerShellFolder();
                 }
                 if (SnapshotLanguageNamed(entry.Language) is { } snapshot)
                 {

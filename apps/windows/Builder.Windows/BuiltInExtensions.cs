@@ -5,6 +5,7 @@ using Builder.Extensions.Json;
 using Builder.Extensions.Lsp;
 using Builder.Extensions.Markdown;
 using Builder.Extensions.Oak;
+using Builder.Extensions.PowerShell;
 using Builder.Extensions.Rust;
 
 namespace Builder.Windows;
@@ -18,5 +19,6 @@ internal static class BuiltInExtensions
 
     internal static ILanguageServerExtension ProjectServer { get; } = new CSharpExtension();
 
-    internal static IReadOnlyList<ISnapshotLanguageExtension> SnapshotServers { get; } = [new RustExtension()];
+    internal static IReadOnlyList<ISnapshotLanguageExtension> SnapshotServers { get; } =
+        [new PowerShellExtension(), new RustExtension()];
 }

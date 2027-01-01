@@ -26,11 +26,11 @@ public partial class MainWindow
         return icon;
     }
 
-    // A row with a menu of the server's actions, listed before PowerShell.
+    // A row with a menu of the server's actions, listed before TypeScript / JavaScript.
     private FrameworkElement AddProjectServerPageRow()
     {
         var extension = BuiltInExtensions.ProjectServer;
-        var icon = AddExtensionPageRow(extension, extension.Icon, before: PowerShellExtensionRow);
+        var icon = AddExtensionPageRow(extension, extension.Icon, before: WebScriptExtensionRow);
         var actions = AddExtensionActionsButton(extension, $"More {extension.Name} actions",
             $"More {extension.Name} actions");
         var menu = new ContextMenu { Placement = PlacementMode.Bottom };

@@ -7,6 +7,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using Builder.Extensions.Api;
 using Builder.Extensions.Files;
+using Builder.Extensions.Lsp;
 using Builder.Extensions.PowerShell;
 using Builder.Windows;
 using Builder.Windows.Extensions;
@@ -25,7 +26,8 @@ internal static class PowerShellLspChecks
             adapter.GetReferencedAssemblies().Any(reference => reference.Name is
                 "Builder" or "Builder.Core" or "PresentationCore" or "PresentationFramework" or "WindowsBase" ||
                 (reference.Name?.StartsWith("Builder.Extensions.", StringComparison.Ordinal) == true &&
-                    reference.Name is not ("Builder.Extensions.Api" or "Builder.Extensions.Lsp"))))
+                    reference.Name is not ("Builder.Extensions.Api" or "Builder.Extensions.Files" or
+                        "Builder.Extensions.Lsp"))))
             throw new InvalidOperationException("The PowerShell adapter must live in a portable extension assembly without editor or sibling extension dependencies.");
         if (!PowerShellToolchain.IsSupported) return;
         VerifySetupNormalizesPayloadOwner();
@@ -184,27 +186,27 @@ internal static class PowerShellLspChecks
     {
         var tools = PowerShellToolchain.Discover(settings)!;
         var root = Path.GetDirectoryName(path)!;
+        var scratch = Directory.CreateDirectory(Path.Combine(settings, "worker-check")).FullName;
+        using var payload = PowerShellToolchain.VerifyInstalled(settings, CancellationToken.None)!;
+        var start = payload.CreateStartInfo(scratch);
+        start.WorkingDirectory = root;
         var beforeLaunch = false;
-        var server = PowerShellWorker.Create(tools, settings, root, LocalFile.DirectoryIdentity(root)!.Value,
-            true, new object(), () =>
-            {
-                // This runs after the production verifier and before creating the real process.
-                RequirePayloadWriteDenied(tools, "between verification and launch");
-                beforeLaunch = true;
-                return new MemoryStream();
-            }, () => true);
+        var server = new PowerShellLanguageServer(root, workspace: true, (notification, request) =>
+        {
+            // This runs after the production verifier and before creating the real process.
+            RequirePayloadWriteDenied(tools, "between verification and launch");
+            beforeLaunch = true;
+            return new WindowsLspTransport(start, notification, request);
+        });
         IAsyncSourceAnalysisExtension extension = server;
         var document = new ExtensionDocumentSnapshot(path, Source);
+        var declaration = new SourceLocation(path, 0, Source.IndexOf("Get-Trail", StringComparison.Ordinal));
         try
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
             var oversized = new ExtensionDocumentSnapshot(path, Source + new string(' ', 512 * 1024));
             Require(await server.DefinitionAsync(oversized, 0, deadline.Token) is null && server.ProcessId is null,
                 "An oversized F12 request must never start a server or synchronize the buffer.");
-            await server.WarmupAsync(() => false);
-            Require(beforeLaunch && server.ProcessId is null && !server.IsStopped,
-                "Discarded warmup evidence must block process creation without stopping the adapter.");
-            beforeLaunch = false;
             var analysis = await extension.AnalyzeAsync(document, CancellationToken.None);
             Require(beforeLaunch, "The verification-to-launch check did not run.");
             RequirePayloadWriteDenied(tools, "while the real PSES process was running");
@@ -212,7 +214,7 @@ internal static class PowerShellLspChecks
                 analysis.Diagnostics.Any(item => item.Start == Source.IndexOf("$unused", StringComparison.Ordinal) && item.Message.Contains(RuleText)),
                 "PSES returned no semantic tokens or live PSScriptAnalyzer diagnostic at the source's exact UTF-16 offset.");
             Require(await server.DefinitionAsync(document, Source.IndexOf("Get-Trail -Name", StringComparison.Ordinal), CancellationToken.None) ==
-                Source.IndexOf("Get-Trail", StringComparison.Ordinal), "PSES did not resolve the definition in the live buffer.");
+                declaration, "PSES did not resolve the definition in the live buffer.");
             var alias = Path.Combine(root, Path.GetFileName(path).ToUpperInvariant());
             File.WriteAllText(alias, "Write-Output second\n");
             Require(File.ReadAllText(path) != File.ReadAllText(alias), "Case-sensitive fixture did not create distinct files.");
@@ -221,7 +223,7 @@ internal static class PowerShellLspChecks
                 "Documents whose URIs PSES folds must not share an overlay.");
             await server.CloseDocumentAsync(alias);
             Require(await server.DefinitionAsync(document, Source.IndexOf("Get-Trail -Name", StringComparison.Ordinal), deadline.Token) ==
-                Source.IndexOf("Get-Trail", StringComparison.Ordinal), "Closing a colliding document must not close the owner's overlay.");
+                declaration, "Closing a colliding document must not close the owner's overlay.");
             await server.CloseDocumentAsync(path);
             Require(await extension.AnalyzeAsync(other, deadline.Token) is not null, "The alternate document can claim the overlay after its owner closes.");
             Require(File.ReadAllText(path) == "Write-Output disk\n", "The live-snapshot API changed the file on disk.");

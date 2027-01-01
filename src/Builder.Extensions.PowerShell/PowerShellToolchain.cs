@@ -1,18 +1,21 @@
-using System.IO;
+using System.Diagnostics;
 using System.IO.Compression;
-using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using Builder.Extensions.Files;
+using Builder.Extensions.Lsp;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.PowerShell;
 
 internal sealed record PowerShellTools(string Runtime, string Bootstrap, string BundledModules);
 
+[SupportedOSPlatform("windows")]
 internal static class PowerShellToolchain
 {
+    internal const string SessionDetailsFile = "session.json";
     internal const string ServerVersion = "4.7.0";
     internal const string RuntimeVersion = "7.7.1";
     private const string VersionDirectory = "pses-" + ServerVersion + "-pwsh-" + RuntimeVersion + "-win-x64";
@@ -188,12 +191,35 @@ internal static class PowerShellToolchain
         internal readonly Dictionary<string, ManifestFile> Files = new(StringComparer.Ordinal);
     }
 
-    internal sealed class VerifiedPayload(string path) : IDisposable
+    internal sealed class VerifiedPayload(string path) : IVerifiedServerTool
     {
         private readonly List<IDisposable> handles = [];
         internal PowerShellTools Tools { get; } = new(Path.Combine(path, "runtime", "pwsh.exe"),
             Path.Combine(path, "services", "PowerShellEditorServices", "Start-EditorServices.ps1"), Path.Combine(path, "services"));
         internal void Add(IDisposable handle) => handles.Add(handle);
+
+        public ProcessStartInfo CreateStartInfo(string workingDirectory)
+        {
+            var start = new ProcessStartInfo(Tools.Runtime)
+            {
+                WorkingDirectory = workingDirectory, UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardInput = true, RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive",
+                "-File", Tools.Bootstrap, "-HostName", "Builder", "-HostProfileId", "Builder",
+                "-HostVersion", "1.0.0", "-BundledModulesPath", Tools.BundledModules,
+                "-LogLevel", "None",
+                "-SessionDetailsPath", Path.Combine(workingDirectory, SessionDetailsFile),
+                "-LanguageServiceOnly", "-Stdio" })
+                start.ArgumentList.Add(argument);
+            start.Environment["PSModulePath"] =
+                Path.Combine(Path.GetDirectoryName(Tools.Runtime)!, "Modules");
+            start.Environment["POWERSHELL_TELEMETRY_OPTOUT"] = "1";
+            start.Environment["POWERSHELL_UPDATECHECK"] = "Off";
+            return start;
+        }
+
         public void Dispose()
         {
             for (var i = handles.Count - 1; i >= 0; i--) handles[i].Dispose();

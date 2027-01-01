@@ -24,16 +24,13 @@ internal sealed record ToolSetup(string Language, string Tool, string Source, st
             tool.InstallTerms, tool.IsSupported)
         { Installed = tool.Discover(settingsDirectory) };
 
-    internal static ToolSetup PowerShell(string settingsDirectory) =>
-        new("PowerShell", "PowerShell Editor Services", "GitHub",
-            $"PowerShell Editor Services {PowerShellToolchain.ServerVersion} and " +
-                $"PowerShell {PowerShellToolchain.RuntimeVersion}",
-            "Install downloads the official archives from GitHub (about 136 MB).", "",
-            PowerShellToolchain.IsSupported)
+    internal static ToolSetup For(IRepairableServerTool tool, string language,
+        string settingsDirectory) =>
+        new(language, tool.Name, tool.Source, tool.Package, tool.Requirements, "",
+            tool.IsSupported)
         {
-            Verify = !PowerShellToolchain.HasInstallationDirectory(settingsDirectory) ? null
-                : async token => (await Task.Run(() =>
-                    PowerShellToolchain.Discover(settingsDirectory, token)))?.Runtime,
+            Verify = !tool.HasInstallation(settingsDirectory) ? null
+                : token => Task.Run(() => tool.Verify(settingsDirectory, token)),
         };
 }
 

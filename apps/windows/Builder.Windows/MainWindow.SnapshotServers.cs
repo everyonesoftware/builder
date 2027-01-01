@@ -37,6 +37,9 @@ public partial class MainWindow
         public SnapshotSession? Workspace;
         public SnapshotProblem? WorkspaceProblem;
         public bool SetupOpen;
+        public bool Repairing;
+        // Sessions' processes and held files that may not have been released yet.
+        public List<Task> Releases { get; } = [];
         public MenuItem DefinitionItem = null!;
         public Button Retry = null!;
     }
@@ -93,7 +96,7 @@ public partial class MainWindow
         };
         AutomationProperties.SetAutomationId(definition, $"GoTo{language.Id}DefinitionItem");
         definition.Click += async (_, _) => await JumpToSnapshotDefinitionAsync();
-        ((ItemsControl)GoToPowerShellDefinitionItem.Parent).Items.Add(definition);
+        ((ItemsControl)ShowProjectDiagnosticsItem.Parent).Items.Add(definition);
         RegisterName($"GoTo{language.Id}DefinitionItem", definition);
 
         var retry = language.Retry = new Button
@@ -150,7 +153,8 @@ public partial class MainWindow
 
     private void RestoreSnapshotFolder(SnapshotLanguage language, string? firstMatch = null)
     {
-        if (language.Workspace is not null || SnapshotWorkspaceScope(language) is not { } scope ||
+        if (language.Repairing || language.Workspace is not null ||
+            SnapshotWorkspaceScope(language) is not { } scope ||
             !DurableSnapshotAllowed(language, scope)) return;
         string? evidence = null;
         if (scope.Mode == ExtensionMode.AlwaysEnabled)
@@ -224,7 +228,9 @@ public partial class MainWindow
                 {
                     using var synthetic = new FileStream(staged, FileMode.CreateNew);
                 }
-                return tool.CreateStartInfo(scratch);
+                var info = tool.CreateStartInfo(scratch);
+                plan.Configure(info);
+                return info;
             }, token);
             if (token.IsCancellationRequested || !OwnsSnapshotSession(session) || !DurableSnapshotAllowed(session))
                 return;
@@ -257,8 +263,11 @@ public partial class MainWindow
         finally
         {
             // A task owns these handles once launch begins; Ready must not wait for process exit.
-            _ = ReleaseSnapshotProcessAsync(session.Server?.Completion, tool, rootPins, scratchPins, staged,
-                session.Scratch);
+            string[] files = [.. plan?.SessionFiles.Select(name => Path.Combine(session.Scratch, name)) ?? [],
+                .. staged is null ? Array.Empty<string>() : [staged]];
+            language.Releases.RemoveAll(release => release.IsCompleted);
+            language.Releases.Add(ReleaseSnapshotProcessAsync(session.Server?.Completion, tool, rootPins,
+                scratchPins, files, session.Scratch));
         }
     }
 
@@ -278,7 +287,8 @@ public partial class MainWindow
                     !SnapshotEvidenceIsCurrent(session.Language, session.Scope, evidence))
                 throw new OperationCanceledException(
                     $"{session.Language.Name} permission or its matching file changed before startup.");
-            transport = new WindowsLspTransport(start, notification, request, singleProcess: true);
+            transport = new WindowsLspTransport(start, notification, request,
+                singleProcess: !session.Language.Extension.AllowsChildProcesses);
         }
         try
         {
@@ -289,19 +299,23 @@ public partial class MainWindow
     }
 
     private static async Task ReleaseSnapshotProcessAsync(Task? completion, IDisposable? tool, IDisposable? root,
-        IDisposable? scratchPins, string? staged, string scratch)
+        IDisposable? scratchPins, string[] files, string scratch)
     {
         try { if (completion is not null) await completion.ConfigureAwait(false); }
         finally
         {
-            tool?.Dispose();
+            // The folder first: releasing a large verified tool takes a moment.
             root?.Dispose();
+            tool?.Dispose();
             // Never recurse into a directory the server may have modified.
             if (scratchPins is not null)
             {
-                try { if (staged is not null) File.Delete(staged); }
-                catch (Exception error) when (IsFileError(error)) { }
-                finally { scratchPins.Dispose(); }
+                foreach (var file in files)
+                {
+                    try { File.Delete(file); }
+                    catch (Exception error) when (IsFileError(error)) { }
+                }
+                scratchPins.Dispose();
                 try { Directory.Delete(scratch); }
                 catch (Exception error) when (IsFileError(error)) { }
             }
@@ -430,7 +444,15 @@ public partial class MainWindow
         }
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try { await server.CloseDocumentAsync(path, timeout.Token); }
-        catch (Exception error) when (GoError(error)) { }
+        catch (Exception error) when (GoError(error)) { return; }
+        // A server may not analyze two open paths that differ only by case. Try the other one again.
+        foreach (var (other, tab) in fileTabs.ToArray())
+        {
+            if (other == path || !other.Equals(path, StringComparison.OrdinalIgnoreCase) ||
+                tab.Content is not FileDocumentView view) continue;
+            CancelAnalysis(tab);
+            AnalyzeSnapshot(other, tab, view);
+        }
     }
 
     private void ClearSnapshotDocuments()
@@ -512,7 +534,8 @@ public partial class MainWindow
             view.SetExtensionAction(null);
             var result = await server.AnalyzeAsync(snapshot, token);
             if (!Current() || SnapshotServerFor(path) != server) return;
-            view.ShowSourceAnalysis(result);
+            view.ShowSourceAnalysis(result, result is null ? language.Extension.NoResultNotice : null,
+                language.Extension.UsesScriptColors);
             view.Viewport.SetHoverProvider(async (offset, cancellation) =>
             {
                 if (!Current() || SnapshotServerFor(path) != server) return null;
@@ -542,6 +565,7 @@ public partial class MainWindow
     {
         if (tab is not { Tag: string path, Content: FileDocumentView { AnalysisDocument: { } document } view } ||
             SnapshotLanguageFor(path) is not { } language || !ExtensionEnabled(language.Id) ||
+            language.Repairing ||
             document.Text.Length > language.Extension.MaxSourceLength) return;
         if (SnapshotSessionFor(language, path)?.Problem?.Setup == true)
         {
@@ -606,6 +630,14 @@ public partial class MainWindow
         if (language.SetupOpen) return;
         language.SetupOpen = true;
         var tool = language.Extension.Tool;
+        if (tool is IRepairableServerTool repairable)
+        {
+            var setup = CreateRepairableSetupDialog(language, repairable);
+            if (IsLoaded) setup.Owner = this;
+            try { setup.ShowDialog(); }
+            finally { language.SetupOpen = false; }
+            return;
+        }
         var ready = $"{language.Name} tools are ready.";
         using var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
@@ -686,6 +718,58 @@ public partial class MainWindow
         try { dialog.ShowDialog(); }
         finally { language.SetupOpen = false; }
     }
+
+    internal ToolSetupDialog CreateSnapshotSetupDialog(string id)
+    {
+        var language = SnapshotLanguageNamed(id)!;
+        return CreateRepairableSetupDialog(language, (IRepairableServerTool)language.Extension.Tool);
+    }
+
+    private ToolSetupDialog CreateRepairableSetupDialog(SnapshotLanguage language,
+        IRepairableServerTool tool) =>
+        new(ToolSetup.For(tool, language.Name, snapshotSettings),
+            _ => ResumeSnapshotAfterSetup(language),
+            token => Task.Run(() => tool.InstallAsync(snapshotSettings, reinstall: false, token), token),
+            token => RepairSnapshotToolAsync(language, tool, token));
+
+    // Stops the tool's servers and waits for their files to be released before replacing them.
+    private async Task<string> RepairSnapshotToolAsync(SnapshotLanguage language,
+        IRepairableServerTool tool, CancellationToken token)
+    {
+        if (language.Repairing) throw new IOException($"{language.Name} repair is already in progress.");
+        language.Repairing = true;
+        var standalone = language.Standalone.Values.Select(session => session.Scope).ToArray();
+        try
+        {
+            var starting = language.Standalone.Values.Append(language.Workspace)
+                .OfType<SnapshotSession>().Select(session => session.Ready).ToArray();
+            StopSnapshotSessions(language);
+            ClearSnapshotDocuments();
+            await Task.WhenAll(starting).WaitAsync(token);
+            await Task.WhenAll(language.Releases).WaitAsync(token);
+            return await Task.Run(() => tool.InstallAsync(snapshotSettings, reinstall: true, token), token);
+        }
+        finally
+        {
+            language.Repairing = false;
+            // The user's approval of single files outlasts the repair.
+            foreach (var scope in standalone)
+            {
+                if (!fileTabs.ContainsKey(scope.File!) || !DurableSnapshotAllowed(language, scope) ||
+                    language.Standalone.ContainsKey(scope.File!)) continue;
+                var session = CreateSnapshotSession(language, scope);
+                language.Standalone.Add(scope.File!, session);
+                session.Ready = RunSnapshotSessionAsync(session);
+                snapshotPolicyMonitor.Start();
+            }
+            RestoreSnapshotFolder(language);
+            RefreshSnapshotDocuments(language);
+        }
+    }
+
+    private void RefreshSnapshotDocuments(SnapshotLanguage language) =>
+        RefreshWorkspaceExtensionDocuments(
+            workspaceLanguages.Single(entry => entry.Language == language.Id));
 
     private void ResumeSnapshotAfterSetup(SnapshotLanguage language)
     {

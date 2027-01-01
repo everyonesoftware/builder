@@ -19,20 +19,6 @@
             </DrawingGroup>
         </DrawingImage.Drawing>
     </DrawingImage>
-    <DrawingImage x:Key="PowerShellArtwork">
-        <DrawingImage.Drawing>
-            <DrawingGroup>
-                <GeometryDrawing Brush="#233954"><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
-                <GeometryDrawing>
-                    <GeometryDrawing.Pen><Pen Brush="#96BCE7" Thickness="2.3"/></GeometryDrawing.Pen>
-                    <GeometryDrawing.Geometry><RectangleGeometry Rect="7,11,34,26" RadiusX="5" RadiusY="5"/></GeometryDrawing.Geometry>
-                </GeometryDrawing>
-                <GeometryDrawing Geometry="m14 20 5 5-5 5m10 0h9">
-                    <GeometryDrawing.Pen><Pen Brush="#E0EFFF" Thickness="2.8" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen>
-                </GeometryDrawing>
-            </DrawingGroup>
-        </DrawingImage.Drawing>
-    </DrawingImage>
     <DrawingImage x:Key="WebScriptArtwork">
         <DrawingImage.Drawing>
             <DrawingGroup>

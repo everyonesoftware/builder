@@ -43,6 +43,15 @@ public interface ISnapshotLanguageExtension : IExtension
 
     ISnapshotServerTool Tool { get; }
 
+    /// <summary>Whether the server may start processes of its own.</summary>
+    bool AllowsChildProcesses => false;
+
+    /// <summary>Whether to color keywords, comments and plain text as a scripting language.</summary>
+    bool UsesScriptColors => false;
+
+    /// <summary>What to tell the user when the server returns no analysis, or null.</summary>
+    string? NoResultNotice => null;
+
     /// <summary>
     /// Reads an approved folder and decides how to serve it. The host keeps the folder from being replaced
     /// meanwhile. Throws <see cref="ExtensionRejectedException"/> if the folder can't be served.
@@ -77,6 +86,32 @@ public interface ISnapshotServerTool
     IVerifiedServerTool Open(string settingsDirectory, CancellationToken cancellation);
 }
 
+/// <summary>
+/// A server tool that can be verified and reinstalled from its setup dialog. The host stops the
+/// tool's servers before reinstalling it.
+/// </summary>
+public interface IRepairableServerTool : ISnapshotServerTool
+{
+    /// <summary>Where it is downloaded from, as the user would name it.</summary>
+    string Source { get; }
+
+    /// <summary>What gets installed, with its version.</summary>
+    string Package { get; }
+
+    /// <summary>What else the user should know before installing.</summary>
+    string Requirements { get; }
+
+    /// <summary>Whether there is an installation worth verifying. Must be quick.</summary>
+    bool HasInstallation(string settingsDirectory);
+
+    /// <summary>The verified installation's executable, or null.</summary>
+    string? Verify(string settingsDirectory, CancellationToken cancellation);
+
+    /// <summary>Downloads, verifies and installs, returning the executable.</summary>
+    Task<string> InstallAsync(string settingsDirectory, bool reinstall,
+        CancellationToken cancellation);
+}
+
 public interface IVerifiedServerTool : IDisposable
 {
     /// <summary>How to start the program in a private working directory.</summary>
@@ -85,6 +120,12 @@ public interface IVerifiedServerTool : IDisposable
 
 public interface ISnapshotServerPlan
 {
+    /// <summary>Files the server writes in its session directory, for the host to delete.</summary>
+    IReadOnlyList<string> SessionFiles => [];
+
+    /// <summary>Adjusts how the host is about to start the server.</summary>
+    void Configure(ProcessStartInfo start) { }
+
     /// <summary>Creates a server. Nothing starts until it is first used.</summary>
     ISnapshotLanguageServer CreateServer(SnapshotServerLauncher launch);
 }

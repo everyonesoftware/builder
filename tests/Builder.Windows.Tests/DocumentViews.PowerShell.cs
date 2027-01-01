@@ -5,16 +5,22 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using Builder.Extensions.Files;
-using Builder.Extensions.PowerShell;
+using Builder.Extensions.Lsp;
 using Builder.Windows;
 using Builder.Windows.Extensions;
 
 internal static partial class DocumentViews
 {
+    private static bool AnalysisSettled(MainWindow window, TabItem tab) =>
+        new[] { "pendingAnalysis", "pendingEditAnalysis" }.All(name =>
+            !((System.Collections.IDictionary)typeof(MainWindow).GetField(name,
+                System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic)!.GetValue(window)!).Contains(tab));
+
     private static void CheckPowerShellSetupReview(MainWindow window, string root, string settings)
     {
         Task.Run(() => PowerShellLspChecks.VerifyRejectedDownloadsAsync(root)).GetAwaiter().GetResult();
-        var dialog = window.CreatePowerShellSetupDialog();
+        var dialog = window.CreateSnapshotSetupDialog("PowerShell");
         try
         {
             if (dialog.FindName("Install") is not Button { Content: "Install" } ||
@@ -34,8 +40,13 @@ internal static partial class DocumentViews
         WaitFor(window, () => VisibleText(tabs) == source);
         var tab = (TabItem)tabs.SelectedItem;
         var view = (FileDocumentView)tab.Content;
-        var action = (Button)view.FindName("PowerShellFileAction");
-        WaitFor(window, () => action.Content is "Set up PowerShell…" && window.PowerShellAnalysisSettled(tab));
+        var action = (Button)view.FindName("ExtensionFileAction");
+        WaitFor(window, () => action.Content is "Enable PowerShell for this file…");
+        window.ConfirmStandaloneFile = () => true;
+        action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, action));
+        // Approval finds that the tools are missing and offers setup.
+        WaitFor(window, () => action.Content is "Set up PowerShell…" && AnalysisSettled(window, tab));
+        window.ConfirmStandaloneFile = null;
         var viewport = view.Viewport;
         TextElement.SetForeground(viewport, Brushes.Black);
         var call = source.LastIndexOf("Get-Trail", StringComparison.Ordinal);
@@ -68,7 +79,7 @@ internal static partial class DocumentViews
         File.WriteAllText(Path.Combine(settings, "extension-modes.json"), "{\"powershell\":\"Always enabled\"}");
         var window = new MainWindow(settings);
         var alias = Path.Combine(workspace, "TRAIL.ps1");
-        var sessions = new HashSet<PowerShellLanguageServer>();
+        var sessions = new HashSet<ISnapshotLanguageServer>();
         FileDocumentView? edited = null;
         try
         {
@@ -78,21 +89,21 @@ internal static partial class DocumentViews
             _ = window.OpenStartupPath(path);
             WaitFor(window, () => VisibleText(tabs) == source);
             var view = (FileDocumentView)tabs.SelectedContent;
-            var action = (Button)view.FindName("PowerShellFileAction");
+            var action = (Button)view.FindName("ExtensionFileAction");
             WaitFor(window, () => action.Content is "Enable PowerShell for this file…");
             TextElement.SetForeground(view.Viewport, Brushes.Black);
             if (!SystemParameters.HighContrast && PaintsColor(view.Viewport))
                 throw new InvalidOperationException("Installed PowerShell must remain plain text before approval.");
             var declined = false;
-            window.ConfirmStandalonePowerShell = _ => { declined = true; return false; };
+            window.ConfirmStandaloneFile = () => { declined = true; return false; };
             action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             WaitFor(window, () => declined);
-            if (window.PowerShellServerFor(path) is not null)
+            if (window.SnapshotServerFor(path) is not null)
                 throw new InvalidOperationException("Standalone decline must not launch PSES.");
-            window.ConfirmStandalonePowerShell = candidate => candidate == path;
+            window.ConfirmStandaloneFile = () => true;
             action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            WaitFor(window, () => window.PowerShellServerFor(path)?.ProcessId is not null, timeoutMs: 40_000);
-            var standalone = window.PowerShellServerFor(path)!;
+            WaitFor(window, () => window.SnapshotServerFor(path)?.ProcessId is not null, timeoutMs: 40_000);
+            var standalone = window.SnapshotServerFor(path)!;
             sessions.Add(standalone);
 
             _ = window.OpenStartupPath(workspace);
@@ -101,21 +112,21 @@ internal static partial class DocumentViews
             var launcher = (Button)window.FindName("WorkspaceExtensionsLauncher");
             launcher.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, launcher));
             var toggle = WorkspaceExtensionSwitch(window, "PowerShell");
-            if (toggle.IsChecked != false || window.PowerShellServerFor(path) is not null)
+            if (toggle.IsChecked != false || window.SnapshotServerFor(path) is not null)
                 throw new InvalidOperationException("Neither a legacy syntax-only grant nor standalone consent authorizes the workspace.");
             CloseTab(window, (TabItem)tabs.SelectedItem);
             ToggleProvider(toggle).Toggle();
             WaitFor(window, () => toggle.IsChecked == true);
-            try { WaitFor(window, () => window.PowerShellServerFor(path)?.ProcessId is not null, timeoutMs: 40_000); }
+            try { WaitFor(window, () => window.SnapshotServerFor(path)?.ProcessId is not null, timeoutMs: 40_000); }
             catch (InvalidOperationException error) { throw new InvalidOperationException("Approving a PowerShell folder must launch its server without a source tab.", error); }
-            var warmed = window.PowerShellServerFor(path)!;
+            var warmed = window.SnapshotServerFor(path)!;
             sessions.Add(warmed);
             var reopenedWindow = new MainWindow(settings);
-            PowerShellLanguageServer? restored = null;
+            ISnapshotLanguageServer? restored = null;
             try
             {
                 _ = reopenedWindow.OpenStartupPath(workspace);
-                WaitFor(reopenedWindow, () => (restored = reopenedWindow.PowerShellServerFor(path))?.ProcessId is not null, timeoutMs: 40_000);
+                WaitFor(reopenedWindow, () => (restored = reopenedWindow.SnapshotServerFor(path))?.ProcessId is not null, timeoutMs: 40_000);
                 if (((TabControl)reopenedWindow.FindName("DocumentTabs")).Items.Count != 0)
                     throw new InvalidOperationException("Restoring folder approval must not open a source tab.");
             }
@@ -133,7 +144,7 @@ internal static partial class DocumentViews
             WaitFor(window, Rule, timeoutMs: 40_000);
             if (!SystemParameters.HighContrast && !PaintsColor(viewport))
                 throw new InvalidOperationException("PSES semantic token colors did not paint.");
-            var server = window.PowerShellServerFor(path) ?? throw new InvalidOperationException("Expected an approved PSES workspace server.");
+            var server = window.SnapshotServerFor(path) ?? throw new InvalidOperationException("Expected an approved PSES workspace server.");
             if (server != warmed) throw new InvalidOperationException("The first document must reuse the PowerShell folder worker.");
             sessions.Add(server);
             viewport.PlaceCaret(source.IndexOf("Get-Trail -Name", StringComparison.Ordinal));
@@ -145,8 +156,8 @@ internal static partial class DocumentViews
                 new TextComposition(InputManager.Current, viewport, "Write-Output $unused")) { RoutedEvent = TextCompositionManager.TextInputEvent });
             edited = view;
             // Wait for the completed overlay, not the immediate stale-diagnostic clear.
-            WaitFor(window, () => view.IsDirty && window.PowerShellAnalysisSettled((TabItem)tabs.SelectedItem) &&
-                ReferenceEquals(window.PowerShellServerFor(path), server) && !Rule(), timeoutMs: 40_000);
+            WaitFor(window, () => view.IsDirty && AnalysisSettled(window, (TabItem)tabs.SelectedItem) &&
+                ReferenceEquals(window.SnapshotServerFor(path), server) && !Rule(), timeoutMs: 40_000);
             if (File.ReadAllText(path) != source) throw new InvalidOperationException("LSP analysis saved the draft.");
             viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
             WaitFor(window, Rule, timeoutMs: 40_000);
@@ -161,7 +172,7 @@ internal static partial class DocumentViews
             }
             finally { viewport.ReplaceText!.Invoke(source.Length, padding.Length, ""); }
             WaitFor(window, Rule, timeoutMs: 40_000);
-            server = window.PowerShellServerFor(path)!;
+            server = window.SnapshotServerFor(path)!;
             sessions.Add(server);
 
             const string aliasText = "function Get-Peak {}\nGet-Peak\n";
@@ -175,20 +186,20 @@ internal static partial class DocumentViews
                 throw new InvalidOperationException("Case-distinct PowerShell files must retain separate editor tabs.");
             WaitFor(window, () => status.Text.Contains("differs only by case", StringComparison.Ordinal));
             CloseTab(window, owner);
-            WaitFor(window, () => window.PowerShellAnalysisSettled(other) && status.Visibility == Visibility.Collapsed, timeoutMs: 40_000);
+            WaitFor(window, () => AnalysisSettled(window, other) && status.Visibility == Visibility.Collapsed, timeoutMs: 40_000);
             otherView.Viewport.PlaceCaret(aliasText.LastIndexOf("Get-Peak", StringComparison.Ordinal));
             definition.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, definition));
             WaitFor(window, () => otherView.Viewport.CaretOffset == aliasText.IndexOf("Get-Peak", StringComparison.Ordinal));
             ToggleProvider(toggle).Toggle();
             WaitFor(window, () => toggle.IsChecked == false && server.Completion.IsCompleted);
-            if (window.PowerShellServerFor(alias) is not null || definition.IsEnabled || VisibleText(tabs) != aliasText)
+            if (window.SnapshotServerFor(alias) is not null || definition.IsEnabled || VisibleText(tabs) != aliasText)
                 throw new InvalidOperationException("Revocation must retire PSES without closing the remaining source tab.");
             var nestedRoot = Directory.CreateDirectory(Path.Combine(root, "Nested PowerShell workspace")).FullName;
             var nested = Directory.CreateDirectory(Path.Combine(nestedRoot, "scripts")).FullName;
             var nestedScript = Path.Combine(nested, "Trail.ps1");
             File.WriteAllText(nestedScript, source);
             var finishScan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var alwaysWindow = new MainWindow(settings) { ConfirmAlwaysEnabledPowerShell = () => true };
+            var alwaysWindow = new MainWindow(settings) { ConfirmAlwaysEnabledSnapshotServer = () => true };
             try
             {
                 alwaysWindow.AfterFirstWorkspaceExtensionMatch = (match, token) =>
@@ -197,9 +208,9 @@ internal static partial class DocumentViews
                 };
                 ((ComboBox)alwaysWindow.FindName("PowerShellExtensionMode")).SelectedIndex = 2;
                 _ = alwaysWindow.OpenStartupPath(nestedRoot);
-                try { WaitFor(alwaysWindow, () => alwaysWindow.PowerShellServerFor(nestedScript)?.ProcessId is not null, timeoutMs: 40_000); }
+                try { WaitFor(alwaysWindow, () => alwaysWindow.SnapshotServerFor(nestedScript)?.ProcessId is not null, timeoutMs: 40_000); }
                 catch (InvalidOperationException error) { throw new InvalidOperationException("The first nested PowerShell match must start Always mode before inventory completes.", error); }
-                sessions.Add(alwaysWindow.PowerShellServerFor(nestedScript)!);
+                sessions.Add(alwaysWindow.SnapshotServerFor(nestedScript)!);
             }
             finally
             {
@@ -212,9 +223,20 @@ internal static partial class DocumentViews
         {
             if (edited?.IsDirty == true) edited.Viewport.HandleEditingKey(Key.Z, ModifierKeys.Control);
             foreach (var candidate in new[] { path, alias })
-                if (window.PowerShellServerFor(candidate) is { } running) sessions.Add(running);
+                if (window.SnapshotServerFor(candidate) is { } running) sessions.Add(running);
             window.Close();
             Task.WhenAll(sessions.Select(session => session.Completion)).WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+            // A window closed while its server was starting releases the folder on the UI thread.
+            foreach (var folder in new[] { workspace, Path.Combine(root, "Nested PowerShell workspace") })
+                WaitFor(window, () =>
+                {
+                    try
+                    {
+                        if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+                        return true;
+                    }
+                    catch (IOException) { return false; }
+                });
         }
     }
 }

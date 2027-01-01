@@ -6,7 +6,6 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Builder.Core;
-using Builder.Extensions.PowerShell;
 using Builder.Windows.Extensions;
 using Microsoft.Win32;
 
@@ -72,7 +71,6 @@ public partial class MainWindow
             : projectExtension.Supports(path) ? context => ProjectServerFor(path) is not null ? SmartIndentation.Block(context,
                 projectExtension.OpensIndentedBlock, projectExtension.DefaultIndentWidth) : null
             : null;
-        if (PowerShellLanguageServer.Supports(path)) view.PowerShellActionRequested += () => ActivatePowerShellForFile(tab);
         if (SnapshotLanguageFor(path) is { } snapshot)
             view.BindExtensionAction(snapshot.Id, () => ActivateSnapshotForFile(tab));
         view.RefreshFileStatus();
@@ -94,11 +92,6 @@ public partial class MainWindow
         view.ShowEditedDocument(updated, start, length, text.Length);
         if (tab.Tag is string path)
         {
-            if (PowerShellLanguageServer.Supports(path))
-            {
-                if (updated.Text.Length > PowerShellLanguageServer.MaxSourceLength) ClosePowerShellFile(path);
-                RefreshPowerShellCommands();
-            }
             if (SnapshotLanguageFor(path) is { } snapshot)
             {
                 if (tab.IsSelected) StopRequest(ref snapshotDefinition);
@@ -115,7 +108,7 @@ public partial class MainWindow
     private async Task ReanalyzeAfterEditAsync(string path, TabItem tab, FileDocumentView view)
     {
         if (DocumentExtensionFor(path) is null && !projectExtension.Supports(path) && !MsBuildAnalysis.Supports(path) &&
-            !PowerShellLanguageServer.Supports(path) && !IsGo(path) && SnapshotLanguageFor(path) is null &&
+            !IsGo(path) && SnapshotLanguageFor(path) is null &&
             WebScriptAnalysis.GrammarFor(path) is null) return;
         CancelEditAnalysis(tab);
         var request = new CancellationTokenSource();
@@ -128,7 +121,6 @@ public partial class MainWindow
             AnalyzeWithDocumentExtension(path, tab, view);
             AnalyzeMsBuild(path, tab, view);
             AnalyzeProjectSource(path, tab, view);
-            AnalyzePowerShell(path, tab, view);
             AnalyzeSnapshot(path, tab, view);
             AnalyzeStandaloneSyntax(path, tab, view);
             AnalyzeGo(path, tab, view);
@@ -198,7 +190,6 @@ public partial class MainWindow
                     EnableDocumentEditing(path, tab, view);
                     AnalyzeLoadedDocument(path, tab, view);
                     RefreshProjectCommands();
-                    RefreshPowerShellCommands();
                     RefreshSnapshotCommands();
                     RememberRecent(path, folder: false);
                 }

@@ -7,13 +7,14 @@ namespace Builder.Extensions.PowerShell;
 
 // The host owns approval, process lifetime and navigation. The adapter consumes only
 // the supplied editor snapshots; neither analysis nor a point query saves the file.
-internal sealed class PowerShellLanguageServer(string root, bool workspace, Func<CancellationToken, IPowerShellLaunch> prepare,
-    object launchLock, Func<IDisposable> lockPolicy, Func<bool> authorized)
-    : IAsyncSourceAnalysisExtension
+internal sealed class PowerShellLanguageServer(string root, bool workspace,
+    SnapshotServerLauncher launch)
+    : ISnapshotLanguageServer
 {
     internal const int MaxSourceLength = 512 * 1024;
     internal static bool Supports(string path) => Path.GetExtension(path).ToLowerInvariant() is ".ps1" or ".psm1" or ".psd1";
 
+    private readonly object transportGate = new();
     private readonly SemaphoreSlim documentOrder = new(1);
     private readonly Dictionary<string, Overlay> overlays = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource stopped = new();
@@ -23,34 +24,26 @@ internal sealed class PowerShellLanguageServer(string root, bool workspace, Func
     private int version;
     private DiagnosticRequest? diagnostics;
     private readonly TaskCompletionSource ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    internal Task Completion => ended.Task;
-    internal int? ProcessId => Volatile.Read(ref rpc)?.ProcessId;
-    internal bool IsStopped => stopped.IsCancellationRequested;
+    public Task Completion => ended.Task;
+    public int? ProcessId => Volatile.Read(ref rpc)?.ProcessId;
+    private bool IsStopped => stopped.IsCancellationRequested;
 
-    internal async Task WarmupAsync(Func<bool> stillEligible)
+    public async Task WarmupAsync(CancellationToken cancellation)
     {
-        await documentOrder.WaitAsync(stopped.Token).ConfigureAwait(false);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token);
+        await documentOrder.WaitAsync(cancellation).ConfigureAwait(false);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token, cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(40));
         try
         {
-            if (rpc is null) await StartAsync(deadline.Token, stillEligible).ConfigureAwait(false);
+            if (rpc is null) await StartAsync(deadline.Token).ConfigureAwait(false);
         }
         finally { documentOrder.Release(); }
     }
 
-    internal async Task StopAndDrainAsync(CancellationToken token)
-    {
-        Stop();
-        await documentOrder.WaitAsync(token).ConfigureAwait(false);
-        documentOrder.Release();
-        await Completion.WaitAsync(token).ConfigureAwait(false);
-    }
-
-    internal void Stop()
+    public void Stop()
     {
         ILspClientTransport? transport;
-        lock (launchLock)
+        lock (transportGate)
         {
             if (IsStopped) return;
             stopped.Cancel();
@@ -78,8 +71,17 @@ internal sealed class PowerShellLanguageServer(string root, bool workspace, Func
         }, cancellation).ConfigureAwait(false);
     }
 
-    internal Task<int?> DefinitionAsync(IExtensionDocument document, int offset, CancellationToken cancellation) =>
-        WithDocumentAsync<int?>(document, async (transport, text, uri, _overlay, token) =>
+    // This extension exposes same-file navigation only, and no hover.
+    public Task<string?> HoverAsync(IExtensionDocument document, int offset,
+        CancellationToken cancellation) => Task.FromResult<string?>(null);
+
+    public Task<(int Line, int Character)?> DefinitionInSnapshotAsync(IExtensionDocument source,
+        int offset, IExtensionDocument destination, bool allowTemporaryOverlay,
+        CancellationToken cancellation) => Task.FromResult<(int, int)?>(null);
+
+    public Task<SourceLocation?> DefinitionAsync(IExtensionDocument document, int offset,
+        CancellationToken cancellation) =>
+        WithDocumentAsync<SourceLocation?>(document, async (transport, text, uri, _overlay, token) =>
         {
             if (!definitions) return null;
             var positions = new LfLspPositions(text); // server input has no lone CR; both use UTF-16 columns
@@ -90,9 +92,12 @@ internal sealed class PowerShellLanguageServer(string root, bool workspace, Func
                 if (result.GetArrayLength() != 1) return null;
                 result = result[0];
             }
-            // This extension exposes same-file navigation only. Do not open a server-returned path.
-            return DocumentPath(String(result, "uri")) == DocumentPath(uri) && TryProperty(result, "range", out var range) &&
-                positions.TryRange(range, out var start, out _) ? start : null;
+            // Do not open a server-returned path.
+            return DocumentPath(String(result, "uri")) == DocumentPath(uri) &&
+                TryProperty(result, "range", out var range) &&
+                positions.TryRange(range, out var start, out _) &&
+                positions.TryPosition(start, out var target)
+                    ? new SourceLocation(document.FilePath, target.Line, target.Character) : null;
         }, cancellation);
 
     private async Task<T?> WithDocumentAsync<T>(IExtensionDocument document,
@@ -115,7 +120,7 @@ internal sealed class PowerShellLanguageServer(string root, bool workspace, Func
             // across files. Finish one overlay/publication round trip before sending
             // another change, even if its editor snapshot is already superseded.
             // If publication times out, discard the session rather than misattribute it.
-            var transport = rpc ?? await StartAsync(deadline.Token).ConfigureAwait(false) ?? throw new IOException("PowerShell Editor Services did not start.");
+            var transport = rpc ?? await StartAsync(deadline.Token).ConfigureAwait(false);
             var text = NormalizeNewlines(document.Text);
             // didOpen trims CRLF, but PSES 4.7's full didChange splits on LF
             // without trimming CR before rebuilding CRLF on Windows. Send LF on
@@ -152,14 +157,15 @@ internal sealed class PowerShellLanguageServer(string root, bool workspace, Func
         finally { Volatile.Write(ref diagnostics, null); }
     }
 
-    internal async Task<bool> CloseDocumentAsync(string path)
+    public async Task CloseDocumentAsync(string path, CancellationToken cancellation = default)
     {
-        await documentOrder.WaitAsync(stopped.Token).ConfigureAwait(false);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellation, stopped.Token);
+        await documentOrder.WaitAsync(waiting.Token).ConfigureAwait(false);
         try
         {
             var uri = new Uri(path).AbsoluteUri;
             if (rpc is not { IsStopped: false } transport || DocumentPath(uri) is not { } exact ||
-                !overlays.TryGetValue(exact, out var overlay) || overlay.Path != exact) return false;
+                !overlays.TryGetValue(exact, out var overlay) || overlay.Path != exact) return;
             overlays.Remove(exact);
             // PSES sends an unversioned empty publication on close. Drain it before
             // another overlay for the same URI can accept diagnostics.
@@ -171,9 +177,8 @@ internal sealed class PowerShellLanguageServer(string root, bool workspace, Func
                 deadline.CancelAfter(TimeSpan.FromSeconds(10));
                 await transport.NotifyAsync("textDocument/didClose", new { textDocument = new { uri } }).WaitAsync(deadline.Token).ConfigureAwait(false);
                 await ReceiveDiagnosticsAsync(transport, request, deadline.Token).ConfigureAwait(false);
-                return true;
             }
-            catch (OperationCanceledException) when (!stopped.IsCancellationRequested) { Stop(); return false; }
+            catch (OperationCanceledException) when (!stopped.IsCancellationRequested) { Stop(); }
             finally { Volatile.Write(ref diagnostics, null); }
         }
         finally { documentOrder.Release(); }
@@ -186,32 +191,20 @@ internal sealed class PowerShellLanguageServer(string root, bool workspace, Func
         return await request.Published.Task.ConfigureAwait(false);
     }
 
-    private async Task<ILspClientTransport?> StartAsync(CancellationToken token, Func<bool>? stillEligible = null)
+    private async Task<ILspClientTransport> StartAsync(CancellationToken token)
     {
-        var transport = await Task.Run<ILspClientTransport?>(() =>
+        var transport = await Task.Run(() =>
         {
             token.ThrowIfCancellationRequested();
-            var launch = prepare(token);
-            var transferred = false;
-            try
+            var launched = launch(OnNotification, ClientRequest);
+            lock (transportGate)
             {
-                lock (launchLock)
-                {
-                    token.ThrowIfCancellationRequested();
-                    using var policy = lockPolicy();
-                    if (stillEligible is not null && !stillEligible()) return null;
-                    if (IsStopped || !authorized())
-                        throw new IOException("PowerShell Editor Services is no longer authorized or installed.");
-                    var launched = launch.Start(OnNotification, ClientRequest);
-                    Volatile.Write(ref rpc, launched);
-                    transferred = true;
-                    _ = FinishAsync(launched, launch);
-                    return launched;
-                }
+                Volatile.Write(ref rpc, launched);
+                _ = FinishAsync(launched);
+                if (IsStopped) launched.Stop();
             }
-            finally { if (!transferred) launch.Dispose(); }
+            return launched;
         }, token).ConfigureAwait(false);
-        if (transport is null) return null;
         try
         {
             var workspaceUri = workspace ? new Uri(root).AbsoluteUri : null;
@@ -238,14 +231,10 @@ internal sealed class PowerShellLanguageServer(string root, bool workspace, Func
         catch { Stop(); throw; }
     }
 
-    private async Task FinishAsync(ILspClientTransport transport, IPowerShellLaunch launch)
+    private async Task FinishAsync(ILspClientTransport transport)
     {
         try { await transport.Completion.ConfigureAwait(false); }
-        finally
-        {
-            launch.Dispose();
-            ended.TrySetResult();
-        }
+        finally { ended.TrySetResult(); }
     }
 
     private void OnNotification(string method, JsonElement parameters)

@@ -22,7 +22,6 @@
   <ItemGroup><InternalsVisibleTo Include="Builder.Windows.Tests" /></ItemGroup>
   <ItemGroup><PackageReference Include="Velopack" Version="[1.2.161]" /></ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="Extensions/PowerShell/PowerShellPayload.tsv" LogicalName="Builder.PowerShellPayload.tsv" />
     <None Update="Extensions/WebScript/native/Builder.WebScript.Native.dll" TargetPath="Builder.WebScript.Native.dll"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="Extensions/WebScript/native/*.LICENSE.txt" TargetPath="ThirdPartyLicenses/%(Filename)%(Extension)"

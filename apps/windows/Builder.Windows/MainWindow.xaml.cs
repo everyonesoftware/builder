@@ -48,7 +48,6 @@ public partial class MainWindow : Window
         PreviewKeyDown += NavigateOnKeyDown;
         OpenFileItem.CommandTarget = OpenFolderItem.CommandTarget = this;
         extensionSettings = settingsDirectory;
-        InitializePowerShell(settingsDirectory);
         InitializeSnapshotServers(settingsDirectory);
         InitializeGo(settingsDirectory);
         InitializeProjectSetup(settingsDirectory);
@@ -142,7 +141,6 @@ public partial class MainWindow : Window
         SetValue(ShowNewTerminalButtonPropertyKey, tab?.Content is WorkspaceSearchView or TerminalSessionView);
         SetValue(WhiteboardTabActionsPropertyKey, (tab?.Content as ProjectWhiteboardView)?.TabActions);
         RefreshProjectCommands();
-        RefreshPowerShellCommands();
         RefreshMarkdownModes();
         StopRequest(ref snapshotDefinition);
         RefreshSnapshotCommands();
@@ -178,7 +176,6 @@ public partial class MainWindow : Window
         {
             fileTabs.Remove(path);
             CloseGoFile(path);
-            ClosePowerShellFile(path);
             CloseSnapshotFile(path, closing: true);
             if (IsGo(path)) UpdateWorkspaceGoIdle();
             CloseProjectSource(path);
@@ -423,7 +420,6 @@ public partial class MainWindow : Window
                 if (tab.IsSelected)
                 {
                     RefreshProjectCommands();
-                    RefreshPowerShellCommands();
                     RefreshSnapshotCommands();
                 }
                 view.RevealDefinition();
@@ -457,7 +453,6 @@ public partial class MainWindow : Window
         AnalyzeWithDocumentExtension(path, tab, view);
         AnalyzeMsBuild(path, tab, view);
         AnalyzeProjectSource(path, tab, view);
-        AnalyzePowerShell(path, tab, view);
         AnalyzeSnapshot(path, tab, view);
         AnalyzeStandaloneSyntax(path, tab, view);
         AnalyzeGo(path, tab, view);
@@ -506,7 +501,6 @@ public partial class MainWindow : Window
         CloseWorkspaceExtensionPopup();
         workspaceGoApprovalMonitor.Stop();
         StopGo();
-        StopPowerShellServers(resetConsent: true);
         StopSnapshotServers();
         foreach (var tab in pendingEditAnalysis.Keys.ToArray()) CancelEditAnalysis(tab);
         ReleaseProject();

@@ -2971,7 +2971,7 @@ internal static partial class DocumentViews
 
     private static void CheckPowerShell(MainWindow window, string root, string settings)
     {
-        if (window.FindName("PowerShellToolsButton") is not Button)
+        if (window.FindName("PowerShellExtensionActions") is not Button)
             throw new InvalidOperationException("PowerShell must offer explicit setup from the Extensions row.");
         CheckPowerShellSetupReview(window, root, settings);
         CheckPowerShellPlainText(window, root);
