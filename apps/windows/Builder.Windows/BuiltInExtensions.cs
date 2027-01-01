@@ -4,6 +4,7 @@ using Builder.Extensions.CSharp;
 using Builder.Extensions.Json;
 using Builder.Extensions.Lsp;
 using Builder.Extensions.Markdown;
+using Builder.Extensions.Oak;
 using Builder.Extensions.Rust;
 
 namespace Builder.Windows;
@@ -13,7 +14,7 @@ internal static class BuiltInExtensions
 {
     // Their order is the order they're listed in.
     internal static IReadOnlyList<IDocumentExtension> Documents { get; } =
-        [new JsonExtension(), new MarkdownExtension(), new ComposeExtension()];
+        [new JsonExtension(), new MarkdownExtension(), new ComposeExtension(), new OakExtension()];
 
     internal static ILanguageServerExtension ProjectServer { get; } = new CSharpExtension();
 

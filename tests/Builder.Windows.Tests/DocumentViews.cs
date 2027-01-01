@@ -183,11 +183,11 @@ internal static partial class DocumentViews
                 throw new InvalidOperationException("Rust needs an accessible mode dropdown defaulting to Folder approval.");
             if (master.SelectedIndex != -1 || powerShell.SelectedIndex != 0 || go.SelectedIndex != 1)
                 throw new InvalidOperationException("Legacy disabled settings must migrate without implicitly enabling Go everywhere.");
-            var languages = new[] { "Json", "Markdown", "MsBuild", "CSharp", "PowerShell", "Compose", "WebScript", "Go", "Rust" };
+            var languages = new[] { "Json", "Markdown", "MsBuild", "CSharp", "PowerShell", "Compose", "WebScript", "Go", "Rust", "Oak" };
             var modes = languages.Select(id => (ComboBox)window.FindName($"{id}ExtensionMode")).ToArray();
             string[] labels = ["Disabled", "Folder approval", "Always enabled"];
             if (modes.Append(master).Any(mode => !mode.Items.Cast<string>().SequenceEqual(labels)))
-                throw new InvalidOperationException("Use the same three selectable choices for all nine extensions and the bulk dropdown.");
+                throw new InvalidOperationException("Use the same three selectable choices for all ten extensions and the bulk dropdown.");
 
             if (showNativeWindow) window.Show();
             var menu = (MenuItem)window.FindName("ExtensionsItem");
@@ -256,7 +256,7 @@ internal static partial class DocumentViews
             window.ConfirmAlwaysEnabledGo = () => { confirmations++; return true; };
             master.SelectedIndex = 2;
             if (confirmations != 2 || discoveries != 0 || modes.Any(mode => mode.SelectedIndex != 2))
-                throw new InvalidOperationException("Confirmed bulk Always enabled must update all nine without setting up tools.");
+                throw new InvalidOperationException("Confirmed bulk Always enabled must update all ten without setting up tools.");
             var undo = (Button)window.FindName("UndoExtensionModes");
             undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, undo));
             if (master.SelectedIndex != -1 || powerShell.SelectedIndex != 0 || go.SelectedIndex != 1)
@@ -326,7 +326,7 @@ internal static partial class DocumentViews
             }
         }
         finally { window.Close(); }
-        Console.WriteLine("PASS all nine mode controls, aligned rows, legacy migration, Go trust, bulk/Undo, Mixed and persistence");
+        Console.WriteLine("PASS all ten mode controls, aligned rows, legacy migration, Go trust, bulk/Undo, Mixed and persistence");
         if (showNativeWindow) Console.WriteLine("PASS native anchored help popup, Escape/outside dismissal, and Go menu opening the real setup dialog");
     }
 
@@ -2293,6 +2293,7 @@ internal static partial class DocumentViews
             ("WebScript", "site.ts", "WebScriptExtensionIcon", "WebScriptExtensionMode"),
             ("Go", "main.go", "GoExtensionIcon", "GoExtensionMode"),
             ("Rust", "Cargo.toml", "RustExtensionIcon", "RustExtensionMode"),
+            ("Oak", "main.oak", "OakExtensionIcon", "OakExtensionMode"),
         };
         var folder = Directory.CreateDirectory(Path.Combine(root, "extension-artwork"));
         foreach (var entry in cases) File.WriteAllText(Path.Combine(folder.FullName, entry.File), "");
@@ -2370,7 +2371,7 @@ internal static partial class DocumentViews
             CheckPaint(marks, $"workspace flyout at width {width}");
             Capture($"workspace-flyout-{width}");
         }
-        Console.WriteLine("PASS all nine Extensions page vectors paint and are shared by the workspace flyout, which paints at desktop and narrow widths");
+        Console.WriteLine("PASS all ten Extensions page vectors paint and are shared by the workspace flyout, which paints at desktop and narrow widths");
 
         RenderTargetBitmap Render()
         {
