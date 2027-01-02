@@ -715,32 +715,6 @@
                                           MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
                                 </Grid>
                             </Border>
-                            <Border x:Name="WebScriptExtensionRow" Style="{StaticResource ExtensionModeRow}">
-                                <Grid>
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
-
-                                    <DockPanel Margin="0,0,8,0" Grid.Column="0" VerticalAlignment="Center">
-                                        <Image DockPanel.Dock="Left" x:Name="WebScriptExtensionIcon" Style="{StaticResource ExtensionIcon}"
-                                           Source="{StaticResource WebScriptArtwork}"/>
-                                        <StackPanel VerticalAlignment="Center">
-                                            <WrapPanel ClipToBounds="True">
-                                                <TextBlock Text="TypeScript / JavaScript" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
-                                                           MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
-                                                           AutomationProperties.HeadingLevel="Level2"/>
-                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
-                                                        Margin="6,0,0,0" VerticalAlignment="Center">
-                                                    <TextBlock Text="Built in" FontSize="11"/>
-                                                </Border>
-                                            </WrapPanel>
-                                            <TextBlock Text="Syntax highlighting and diagnostics, including JSX and TSX." TextTrimming="CharacterEllipsis" ToolTip="Syntax highlighting and diagnostics, including JSX and TSX."
-                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
-                                        </StackPanel>
-                                    </DockPanel>
-                                    <ComboBox Grid.Column="1" x:Name="WebScriptExtensionMode" AutomationProperties.Name="TypeScript / JavaScript mode"
-                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
-                                </Grid>
-                            </Border>
                         </StackPanel>
                     </ScrollViewer>
                 </TabItem>

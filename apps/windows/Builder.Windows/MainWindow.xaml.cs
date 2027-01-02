@@ -451,7 +451,6 @@ public partial class MainWindow : Window
         AnalyzeMsBuild(path, tab, view);
         AnalyzeProjectSource(path, tab, view);
         AnalyzeSnapshot(path, tab, view);
-        AnalyzeStandaloneSyntax(path, tab, view);
     }
 
     private void CancelFileOpen(TabItem tab)

@@ -1,14 +1,16 @@
 using System.IO;
 using System.Text.Json;
+using Builder.Extensions.Api;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.TypeScript;
 
 // A single bounded request per job-owned process allows hard cancellation inside a native parser.
 internal static class SyntaxWorker
 {
     private static readonly SemaphoreSlim Slots = new(2);
 
-    internal static async Task<TResult?> AnalyzeAsync<TRequest, TResult>(string argument, TRequest request, CancellationToken cancellation)
+    internal static async Task<TResult?> AnalyzeAsync<TRequest, TResult>(IExtensionHost host,
+        string argument, TRequest request, CancellationToken cancellation)
     {
         await Slots.WaitAsync(cancellation).ConfigureAwait(false);
         try
@@ -19,7 +21,7 @@ internal static class SyntaxWorker
                 deadline.CancelAfter(TimeSpan.FromSeconds(5));
                 var token = deadline.Token;
                 token.ThrowIfCancellationRequested();
-                using var worker = new ExtensionProcess(argument);
+                using var worker = host.StartWorker(argument);
                 using var registration = token.Register(worker.Stop);
                 await JsonSerializer.SerializeAsync(worker.Output, request, cancellationToken: token).ConfigureAwait(false);
                 await worker.Output.DisposeAsync().ConfigureAwait(false);

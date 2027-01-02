@@ -21,6 +21,8 @@ using Builder.Extensions.Compose;
 using Builder.Extensions.Files;
 using Builder.Extensions.Go;
 using Builder.Extensions.Lsp;
+using Builder.Extensions.TypeScript;
+using Builder.Extensions.Api;
 using Builder.Extensions.Markdown;
 using Builder.Windows;
 using Builder.Windows.Extensions;
@@ -3178,12 +3180,12 @@ internal static partial class DocumentViews
         if (localText.Length != 3 || localText[1].Text != "function decode(text: string)" || localText[2].Text != "Decode trail data.")
             throw new InvalidOperationException("The native documentation card must display the declaration and literal JSDoc without a fabricated link.");
         const string shadowScript = "type Partial<T> = T;\nlet a: Partial<string>;\nfunction f(JSON: Other) { return JSON.parse('🏔'); }\n";
-        if (WebScriptWorker.AnalyzeAsync(shadowScript, WebScriptGrammar.TypeScript, default).GetAwaiter().GetResult() is not
+        if (AnalyzeScript(shadowScript, "a.ts") is not
             { Hovers: [{ Documentation.Name: "f", Documentation.Link: null }] })
             throw new InvalidOperationException("TypeScript hover must not confuse a local type or receiver with a built-in one.");
         const string escapedBindings = "const \\u004aSON = { parse: (text: string) => text }; JSON.parse('x');\n" +
             "type \\u{50}artial<T> = T; let x: Partial<string>;\n";
-        if (WebScriptWorker.AnalyzeAsync(escapedBindings, WebScriptGrammar.TypeScript, default).GetAwaiter().GetResult() is not { Hovers.Length: 0 })
+        if (AnalyzeScript(escapedBindings, "a.ts") is not { Hovers.Count: 0 })
             throw new InvalidOperationException("Escaped TypeScript identifiers must participate in shadow detection.");
         if (Enumerable.Range(0, 3).Any(row => ErrorAt(row) is not null) ||
             (!SystemParameters.HighContrast && !PaintsWarning(viewport, 3, error: true)))
@@ -3230,28 +3232,43 @@ internal static partial class DocumentViews
             throw new InvalidOperationException("TSX must select its own grammar and not claim unrelated files.");
 
         const string js = "// source only\r\nconst label = `🏔 ${42}`;\rconst node = <Badge title={label} />;\nconst broken = ;";
-        var javascript = Analyze(js, WebScriptGrammar.JavaScript);
+        var javascript = Analyze(js, "a.js");
         if (javascript.Diagnostics is not [var issue] || issue.Start != js.LastIndexOf('=') || !issue.IsError ||
-            !HasColor(javascript, js, "// source only", 2) || !HasColor(javascript, js, "42", 3) ||
-            !HasColor(javascript, js, "Badge", 3) || !HasColor(javascript, js, "title", 3))
+            !HasColor(javascript, js, "// source only", SourceHighlightKind.PlainValue) ||
+            !HasColor(javascript, js, "42", SourceHighlightKind.Alias) ||
+            !HasColor(javascript, js, "Badge", SourceHighlightKind.Alias) ||
+            !HasColor(javascript, js, "title", SourceHighlightKind.Alias))
             throw new InvalidOperationException("JavaScript must preserve UTF-16 diagnostic offsets and paint JSX separately from expressions.");
 
         const string ts = "import { value } from './not-loaded';\r\nconst typed = <string>value;\n";
-        var typescript = Analyze(ts, WebScriptGrammar.TypeScript);
-        if (typescript.Diagnostics.Length != 0 || !HasColor(typescript, ts, "string", 3) ||
-            Analyze(ts, WebScriptGrammar.Tsx).Diagnostics.Length == 0)
+        var typescript = Analyze(ts, "a.ts");
+        if (typescript.Diagnostics.Count != 0 ||
+            !HasColor(typescript, ts, "string", SourceHighlightKind.Alias) ||
+            Analyze(ts, "a.tsx").Diagnostics.Count == 0)
             throw new InvalidOperationException("Angle-bracket assertions must use the TypeScript grammar, not TSX, without resolving imports.");
 
-        if (WebScriptWorker.AnalyzeAsync(new string(' ', TreeSitterSyntax.MaxSourceLength + 1), WebScriptGrammar.JavaScript, default)
-            .GetAwaiter().GetResult() is not null)
+        if (AnalyzeScript(new string(' ', TreeSitterSyntax.MaxSourceLength + 1), "a.js") is not null)
             throw new InvalidOperationException("Oversized source must not be analyzed.");
         Console.WriteLine("PASS isolated JavaScript/TypeScript grammars, JSX highlighting, UTF-16 diagnostic offsets and source limit");
 
-        static SyntaxAnalysis Analyze(string text, WebScriptGrammar grammar) =>
-            WebScriptWorker.AnalyzeAsync(text, grammar, default).GetAwaiter().GetResult()
+        static SourceAnalysis Analyze(string text, string name) =>
+            AnalyzeScript(text, name)
             ?? throw new InvalidOperationException("The web script worker produced no result.");
-        static bool HasColor(SyntaxAnalysis analysis, string text, string token, int kind) =>
-            analysis.Highlights.Any(span => span.Kind == kind && text.AsSpan(span.Start, span.Length).SequenceEqual(token));
+        static bool HasColor(SourceAnalysis analysis, string text, string token,
+            SourceHighlightKind kind) => analysis.Highlights.Any(span =>
+                span.Kind == kind && text.AsSpan(span.Start, span.Length).SequenceEqual(token));
+    }
+
+    private static SourceAnalysis? AnalyzeScript(string source, string name) =>
+        new TypeScriptExtension().CreateAnalyzer(new WorkerHost())
+            .AnalyzeAsync(new ExtensionDocumentSnapshot(name, source), default)
+            .GetAwaiter().GetResult();
+
+    private sealed class WorkerHost : IExtensionHost
+    {
+        public string SettingsDirectory => AppContext.BaseDirectory;
+        public IExtensionWorker StartWorker(string workerArgument) =>
+            new ExtensionProcess(workerArgument);
     }
 
     private static void CheckCompose(MainWindow window, string root, string settings)

@@ -1,11 +1,12 @@
 using System.Runtime.InteropServices;
-using Builder.Windows.Extensions.Standalone;
-using Cursor = Builder.Windows.Extensions.NativeGrammarLibrary.Cursor;
-using Node = Builder.Windows.Extensions.NativeGrammarLibrary.Node;
+using Builder.Extensions.Api;
+using Cursor = Builder.Extensions.TypeScript.NativeGrammarLibrary.Cursor;
+using Node = Builder.Extensions.TypeScript.NativeGrammarLibrary.Node;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.TypeScript;
 
-internal sealed record SyntaxAnalysis(HighlightSpan[] Highlights, SourceDiagnostic[] Diagnostics, DocumentationSpan[] Hovers);
+internal sealed record SyntaxAnalysis(SourceHighlight[] Highlights, SourceDiagnostic[] Diagnostics,
+    SourceHover[] Hovers);
 
 // The WebScript bundle supplies the Tree-sitter runtime. Individual grammars can
 // come from that bundle or a grammar-only DLL with a compatible language ABI.
@@ -17,8 +18,8 @@ internal static class TreeSitterSyntax
     private const int Utf16LittleEndian = 1;
     private const string Runtime = NativeGrammarLibrary.WebScript;
 
-    internal static SyntaxAnalysis? Parse(string source, nint language, Func<string?, string?, int?> highlight,
-        bool normalizeLoneCarriageReturns, Func<SyntaxTree, IEnumerable<DocumentationSpan>> document)
+    internal static SyntaxAnalysis? Parse(string source, nint language, Func<string?, string?, SourceHighlightKind?> highlight,
+        bool normalizeLoneCarriageReturns, Func<SyntaxTree, IEnumerable<SourceHover>> document)
     {
         if (language == 0 || source.Length > MaxSourceLength) return null;
         var parser = ts_parser_new();
@@ -37,10 +38,10 @@ internal static class TreeSitterSyntax
         finally { ts_parser_delete(parser); }
     }
 
-    private static SyntaxAnalysis? ReadTree(Node root, string source, Func<string?, string?, int?> highlight,
-        Func<SyntaxTree, IEnumerable<DocumentationSpan>> document)
+    private static SyntaxAnalysis? ReadTree(Node root, string source, Func<string?, string?, SourceHighlightKind?> highlight,
+        Func<SyntaxTree, IEnumerable<SourceHover>> document)
     {
-        List<HighlightSpan> highlights = [];
+        List<SourceHighlight> highlights = [];
         List<SourceDiagnostic> diagnostics = [];
         var syntax = new SyntaxTree(source);
         SyntaxToken? parent = null;

@@ -23,10 +23,10 @@ public partial class MainWindow
 
     private static string ExtensionModeKey(string language) => language switch
     {
-        WorkspaceLanguage.WebScript => "web-script",
         var id when id == projectLanguage => BuiltInExtensions.ProjectServer.ModeKey,
-        _ => BuiltInExtensions.SnapshotServers.FirstOrDefault(extension => extension.Id == language)
-            ?.ModeKey ?? language.ToLowerInvariant()
+        _ => BuiltInExtensions.Documents.FirstOrDefault(extension => extension.Id == language)?.ModeKey
+            ?? BuiltInExtensions.SnapshotServers.FirstOrDefault(extension => extension.Id == language)
+                ?.ModeKey ?? language.ToLowerInvariant()
     };
 
     private ExtensionMode ModeFor(string language) => extensionModes.GetValueOrDefault(language, ExtensionMode.FolderApproval);
@@ -100,7 +100,8 @@ public partial class MainWindow
 
     private ExtensionMode ReadMode(Dictionary<string, string>? saved, string language)
     {
-        var oldKey = language == WorkspaceLanguage.WebScript ? "web-script" : language.ToString().ToLowerInvariant();
+        var oldKey = BuiltInExtensions.Documents.FirstOrDefault(extension => extension.Id == language)
+            ?.ModeKey ?? language.ToLowerInvariant();
         var value = saved?.GetValueOrDefault(ExtensionModeKey(language));
         // A "Disabled" saved before the extension took its own key still applies.
         if (value is null && saved?.GetValueOrDefault(oldKey) == "Disabled")

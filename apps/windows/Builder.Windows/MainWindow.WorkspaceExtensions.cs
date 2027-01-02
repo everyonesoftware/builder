@@ -18,8 +18,7 @@ public partial class MainWindow
     // Identifiers of the extensions the app names itself. The rest arrive in BuiltInExtensions.
     private static class WorkspaceLanguage
     {
-        internal const string Json = "Json", MsBuild = "MsBuild",
-            WebScript = "WebScript";
+        internal const string Json = "Json", MsBuild = "MsBuild";
     }
     private static string projectLanguage => BuiltInExtensions.ProjectServer.Id;
     private enum ExtensionScanStatus { Complete, Incomplete, Capped }
@@ -65,8 +64,6 @@ public partial class MainWindow
             new(WorkspaceLanguage.MsBuild, "MSBuild", MsBuildExtensionIcon, MsBuildAnalysis.Supports, AnalyzeMsBuild, view => view.ShowMsBuild(null)),
             new(projectExtension.Id, projectExtension.Name, AddProjectServerPageRow(),
                 projectExtension.MatchesFolder, AnalyzeProjectSource, ClearProjectSource),
-            new(WorkspaceLanguage.WebScript, "TypeScript / JavaScript", WebScriptExtensionIcon, path => WebScriptAnalysis.GrammarFor(path) is not null,
-                AnalyzeStandaloneSyntax, view => view.ShowSyntax(null)),
             .. snapshotLanguages.Select(language => new WorkspaceLanguageInfo(language.Id, language.Name,
                 AddSnapshotLanguageControls(language), language.Extension.MatchesFolder, AnalyzeSnapshot,
                 ClearSnapshotView)),

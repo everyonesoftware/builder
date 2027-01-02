@@ -19,16 +19,4 @@
             </DrawingGroup>
         </DrawingImage.Drawing>
     </DrawingImage>
-    <DrawingImage x:Key="WebScriptArtwork">
-        <DrawingImage.Drawing>
-            <DrawingGroup>
-                <GeometryDrawing Brush="#293541"><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
-                <GeometryDrawing Brush="#8FC1EB"><GeometryDrawing.Geometry><RectangleGeometry Rect="8,7,26,16" RadiusX="3" RadiusY="3"/></GeometryDrawing.Geometry></GeometryDrawing>
-                <GeometryDrawing Brush="#EDCC7F"><GeometryDrawing.Geometry><RectangleGeometry Rect="14,25,26,16" RadiusX="3" RadiusY="3"/></GeometryDrawing.Geometry></GeometryDrawing>
-                <GeometryDrawing Geometry="M13 11h7m-3.5 0v8m13-7.5c-2.8-1.5-5.8.1-5.8 1.7 0 2.7 6 1 6 3.8 0 1.7-3.7 2.8-6.2 1.2M24 29v5.7c0 2.6-3.2 3.2-5 1.3m16-6.5c-2.8-1.5-5.8.1-5.8 1.7 0 2.7 6 1 6 3.8 0 1.7-3.7 2.8-6.2 1.2">
-                    <GeometryDrawing.Pen><Pen Brush="#253440" Thickness="1.8" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen>
-                </GeometryDrawing>
-            </DrawingGroup>
-        </DrawingImage.Drawing>
-    </DrawingImage>
 </ResourceDictionary>

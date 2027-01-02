@@ -1,7 +1,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.TypeScript;
 
 internal static class NativeGrammarLibrary
 {

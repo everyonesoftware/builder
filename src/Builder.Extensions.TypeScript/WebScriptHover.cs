@@ -1,13 +1,13 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
-using Builder.Windows.Extensions.Standalone;
+using Builder.Extensions.Api;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.TypeScript;
 
 internal static partial class WebScriptHover
 {
-    private static readonly Dictionary<string, ElementDocumentation> UtilityTypes = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, SourceDocumentation> UtilityTypes = new(StringComparer.Ordinal)
     {
         ["Partial"] = Utility("Partial", "Partial<T>", "Make every property of T optional.", "partialtype"),
         ["Required"] = Utility("Required", "Required<T>", "Make every property of T required.", "requiredtype"),
@@ -23,7 +23,7 @@ internal static partial class WebScriptHover
         ["Awaited"] = Utility("Awaited", "Awaited<T>", "Unwrap the result type of awaiting T, including nested promises.", "awaitedtype"),
     };
 
-    private static readonly Dictionary<string, ElementDocumentation> BuiltIns = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, SourceDocumentation> BuiltIns = new(StringComparer.Ordinal)
     {
         ["JSON.parse"] = Standard("JSON.parse", "JSON.parse(text, reviver?)", "Parse JSON text into a JavaScript value. An optional reviver can transform values during parsing.", "sec-json.parse"),
         ["JSON.stringify"] = Standard("JSON.stringify", "JSON.stringify(value, replacer?, space?)", "Serialize a JavaScript value as JSON with optional filtering and indentation.", "sec-json.stringify"),
@@ -43,7 +43,7 @@ internal static partial class WebScriptHover
         ["Array.prototype.reduce"] = Standard("Array.prototype.reduce", "array.reduce(callback, initialValue?)", "Combine the elements into a single result using an accumulator.", "sec-array.prototype.reduce"),
     };
 
-    internal static IEnumerable<DocumentationSpan> Find(SyntaxTree tree)
+    internal static IEnumerable<SourceHover> Find(SyntaxTree tree)
     {
         var ambiguous = new HashSet<string>(StringComparer.Ordinal);
         var declarations = new Dictionary<string, (SyntaxToken Name, SyntaxToken Function)>(StringComparer.Ordinal);
@@ -72,7 +72,7 @@ internal static partial class WebScriptHover
             ambiguous.Add(spelling);
         }
 
-        var localDocs = new Dictionary<string, ElementDocumentation>(StringComparer.Ordinal);
+        var localDocs = new Dictionary<string, SourceDocumentation>(StringComparer.Ordinal);
         foreach (var (spelling, (name, function)) in declarations)
         {
             var body = function.Children().FirstOrDefault(child => child.Type == "statement_block");
@@ -80,7 +80,7 @@ internal static partial class WebScriptHover
             var wrappedFunction = function.Parent is { Type: "export_statement" } export ? export : function;
             var summary = CommentBefore(tree, wrappedFunction);
             var signature = tree.Source[function.Start..body.Start].Trim();
-            var doc = new ElementDocumentation(spelling, summary, null, Signature: signature);
+            var doc = new SourceDocumentation(spelling, summary, null, "", signature);
             localDocs.Add(spelling, doc);
             yield return name.Hover(doc);
         }
@@ -144,10 +144,10 @@ internal static partial class WebScriptHover
             .Select(line => line.Trim().TrimStart('*').Trim()).Where(line => line.Length > 0));
     }
 
-    private static ElementDocumentation Standard(string name, string signature, string summary, string anchor) =>
-        new(name, summary, new($"https://tc39.es/ecma262/#{anchor}"), LinkLabel: "ECMAScript specification", Signature: signature);
+    private static SourceDocumentation Standard(string name, string signature, string summary, string anchor) =>
+        new(name, summary, new($"https://tc39.es/ecma262/#{anchor}"), "ECMAScript specification", signature);
 
-    private static ElementDocumentation Utility(string name, string signature, string summary, string anchor) =>
+    private static SourceDocumentation Utility(string name, string signature, string summary, string anchor) =>
         new(name, summary, new($"https://www.typescriptlang.org/docs/handbook/utility-types.html#{anchor}"),
-            LinkLabel: "TypeScript handbook", Signature: signature);
+            "TypeScript handbook", signature);
 }

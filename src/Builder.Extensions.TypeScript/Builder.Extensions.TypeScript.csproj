@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Builder.Extensions.Api/Builder.Extensions.Api.csproj" />
+  </ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="Builder.Windows.Tests" /></ItemGroup>
+  <ItemGroup>
+    <None Update="native/Builder.WebScript.Native.dll" TargetPath="Builder.WebScript.Native.dll"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="native/*.LICENSE.txt" TargetPath="ThirdPartyLicenses/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

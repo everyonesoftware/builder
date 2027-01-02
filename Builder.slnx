@@ -12,6 +12,7 @@
   <Project Path="src/Builder.Extensions.Markdown/Builder.Extensions.Markdown.csproj" />
   <Project Path="src/Builder.Extensions.PowerShell/Builder.Extensions.PowerShell.csproj" />
   <Project Path="src/Builder.Extensions.Rust/Builder.Extensions.Rust.csproj" />
+  <Project Path="src/Builder.Extensions.TypeScript/Builder.Extensions.TypeScript.csproj" />
   <Project Path="tests/Builder.Core.Tests/Builder.Core.Tests.csproj" />
   <Project Path="tests/Builder.Windows.Tests/Builder.Windows.Tests.csproj" />
 </Solution>

@@ -1,4 +1,3 @@
-using Builder.Windows.Extensions;
 using Velopack;
 using Velopack.Locators;
 
@@ -11,8 +10,6 @@ internal static class Program
     {
         if (args is [var argument] && BuiltInExtensions.Documents.FirstOrDefault(entry => entry.WorkerArgument == argument) is { } extension)
             return extension.RunWorkerAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
-        if (args is [WebScriptWorker.Argument])
-            return WebScriptWorker.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
 
         // Run installer hooks before creating WPF UI. No update feed is configured yet.
         var locator = new WindowsVelopackLocator(null, null);

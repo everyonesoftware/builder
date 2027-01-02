@@ -108,8 +108,7 @@ public partial class MainWindow
     private async Task ReanalyzeAfterEditAsync(string path, TabItem tab, FileDocumentView view)
     {
         if (DocumentExtensionFor(path) is null && !projectExtension.Supports(path) && !MsBuildAnalysis.Supports(path) &&
-            SnapshotLanguageFor(path) is null &&
-            WebScriptAnalysis.GrammarFor(path) is null) return;
+            SnapshotLanguageFor(path) is null) return;
         CancelEditAnalysis(tab);
         var request = new CancellationTokenSource();
         pendingEditAnalysis.Add(tab, request);
@@ -122,7 +121,6 @@ public partial class MainWindow
             AnalyzeMsBuild(path, tab, view);
             AnalyzeProjectSource(path, tab, view);
             AnalyzeSnapshot(path, tab, view);
-            AnalyzeStandaloneSyntax(path, tab, view);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         finally

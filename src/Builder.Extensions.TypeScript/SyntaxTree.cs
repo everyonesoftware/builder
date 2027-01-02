@@ -1,4 +1,6 @@
-namespace Builder.Windows.Extensions.Standalone;
+using Builder.Extensions.Api;
+
+namespace Builder.Extensions.TypeScript;
 
 // A managed view of the bounded cursor walk. No native node or workspace path escapes parsing.
 internal sealed class SyntaxTree(string source)
@@ -43,5 +45,6 @@ internal sealed class SyntaxToken(string type, int start, int end, SyntaxToken? 
             if (child.Type != "comment" && child.End > child.Start) yield return child;
     }
 
-    internal DocumentationSpan Hover(ElementDocumentation documentation) => new(Start, End - Start, documentation);
+    internal SourceHover Hover(SourceDocumentation documentation) =>
+        new(Start, End - Start, documentation);
 }

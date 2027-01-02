@@ -25,6 +25,9 @@ public interface IDocumentExtension : IExtension
 {
     ExtensionIcon Icon { get; }
 
+    /// <summary>The name its mode is saved under.</summary>
+    string ModeKey => Id.ToLowerInvariant();
+
     /// <summary>The host doesn't send longer documents, in UTF-16 code units.</summary>
     int MaxSourceLength => int.MaxValue;
 

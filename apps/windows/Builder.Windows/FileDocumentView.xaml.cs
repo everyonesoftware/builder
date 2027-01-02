@@ -180,15 +180,6 @@ public partial class FileDocumentView : UserControl
         LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    internal void ShowSyntax(SyntaxAnalysis? analysis, string? status = null)
-    {
-        Viewport.ShowHighlights(analysis?.Highlights ?? []);
-        Viewport.ShowWarnings(analysis?.Diagnostics ?? []);
-        Viewport.ShowDocumentation(analysis?.Hovers ?? []);
-        LanguageStatus.Text = status ?? "";
-        LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
-    }
-
     internal void ShowSourceAnalysis(ExtensionApi.SourceAnalysis? analysis, string? status = null, bool useScriptColors = false)
     {
         var document = Document;
@@ -223,8 +214,9 @@ public partial class FileDocumentView : UserControl
         Viewport.ShowDocumentation(analysis is null ? [] : [.. Normalize(analysis.Hovers, hover => (hover.Start, hover.Length)).Select(hover =>
         {
             var doc = hover.Documentation;
-            var link = doc.Link.IsAbsoluteUri && doc.Link.Scheme == Uri.UriSchemeHttps ? doc.Link : null;
-            return new DocumentationSpan(hover.Start, hover.Length, new(doc.Name, doc.Description, link, LinkLabel: doc.LinkLabel));
+            var link = doc.Link is { IsAbsoluteUri: true } url && url.Scheme == Uri.UriSchemeHttps ? url : null;
+            return new DocumentationSpan(hover.Start, hover.Length, new(doc.Name, doc.Description, link, LinkLabel: doc.LinkLabel,
+                Signature: doc.Signature));
         })]);
         LanguageStatus.Text = status ?? "";
         LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;

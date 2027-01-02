@@ -33,7 +33,10 @@ public readonly record struct SourceHighlight(int Start, int Length, SourceHighl
 public readonly record struct SourceDiagnostic(int Start, int Length, string Message, bool IsError = false);
 // Hover text for a symbol, as a language server reports it, with no documentation link.
 public readonly record struct SourceSymbolHover(int Start, int Length, string Title, string Signature, string Description);
-public sealed record SourceDocumentation(string Name, string Description, Uri Link, string LinkLabel);
+/// <param name="Link">Where to read more, or null.</param>
+/// <param name="Signature">A declaration to show above the description, or null.</param>
+public sealed record SourceDocumentation(string Name, string Description, Uri? Link, string LinkLabel,
+    string? Signature = null);
 public readonly record struct SourceHover(int Start, int Length, SourceDocumentation Documentation);
 
 /// <summary>
