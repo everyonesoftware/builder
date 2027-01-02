@@ -7,9 +7,9 @@ namespace Builder.Windows;
 public sealed partial class TextViewport
 {
     // Only the few synthetic rows are stored; source lines are still addressed directly.
-    private (int VisualIndex, MsBuildInlay Hint)[] inlays = [];
+    private (int VisualIndex, Inlay Hint)[] inlays = [];
 
-    internal void ShowInlays(MsBuildInlay[] value)
+    internal void ShowInlays(Inlay[] value)
     {
         if (document is null || (value.Length == 0 && inlays.Length == 0)) return;
         ClearHovers();
@@ -45,7 +45,7 @@ public sealed partial class TextViewport
             if (entry.VisualIndex > index) break;
             if (entry.VisualIndex == index)
             {
-                var text = Format(entry.Hint.Xml);
+                var text = Format(entry.Hint.Text);
                 text.SetForegroundBrush(InlayBrush());
                 return new(null, [text], text.WidthIncludingTrailingWhitespace + Inset, null, null, entry.Hint);
             }

@@ -67,7 +67,10 @@ public partial class MainWindow
     {
         view.Viewport.ReplaceText = (start, length, text) => ApplyEdit(tab, view, start, length, text);
         view.Viewport.SuggestIndentation = IsJson(path) ? context => jsonEnabled && WorkspaceAllows(WorkspaceLanguage.Json, path) ? SmartIndentation.Json(context) : null
-            : MsBuildAnalysis.Supports(path) ? context => msBuildEnabled && WorkspaceAllows(WorkspaceLanguage.MsBuild, path) ? SmartIndentation.MsBuild(context) : null
+            : DocumentExtensionFor(path) is { } extension ? context =>
+                ExtensionEnabled(extension.Id) && WorkspaceAllows(extension.Id, path)
+                    ? SmartIndentation.Block(context, extension.OpensIndentedBlock,
+                        extension.DefaultIndentWidth) : null
             : projectExtension.Supports(path) ? context => ProjectServerFor(path) is not null ? SmartIndentation.Block(context,
                 projectExtension.OpensIndentedBlock, projectExtension.DefaultIndentWidth) : null
             : null;
@@ -107,7 +110,7 @@ public partial class MainWindow
 
     private async Task ReanalyzeAfterEditAsync(string path, TabItem tab, FileDocumentView view)
     {
-        if (DocumentExtensionFor(path) is null && !projectExtension.Supports(path) && !MsBuildAnalysis.Supports(path) &&
+        if (DocumentExtensionFor(path) is null && !projectExtension.Supports(path) &&
             SnapshotLanguageFor(path) is null) return;
         CancelEditAnalysis(tab);
         var request = new CancellationTokenSource();
@@ -118,7 +121,6 @@ public partial class MainWindow
             await Task.Delay(180, cancellation);
             cancellation.ThrowIfCancellationRequested();
             AnalyzeWithDocumentExtension(path, tab, view);
-            AnalyzeMsBuild(path, tab, view);
             AnalyzeProjectSource(path, tab, view);
             AnalyzeSnapshot(path, tab, view);
         }

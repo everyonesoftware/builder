@@ -1,3 +1,4 @@
+using Builder.Extensions.Api;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -157,7 +158,7 @@ internal sealed class DocumentationHover(TextViewport owner, Action<Uri> navigat
     }
 
     internal static Border CreateContent(ElementDocumentation documentation, Action<Uri> navigate,
-        Action<MsBuildPropertySource, string?>? openDefinition = null)
+        Action<SourceDefinition, string?>? openDefinition = null)
     {
         var title = new TextBlock { Text = documentation.Name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
         var stack = new StackPanel { Children = { title } };
@@ -170,16 +171,13 @@ internal sealed class DocumentationHover(TextViewport owner, Action<Uri> navigat
         if (documentation.Project is { } project)
             stack.Children.Add(new TextBlock { Text = $"Project: {System.IO.Path.GetFileName(project)}", ToolTip = project,
                 TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 0, 4) });
-        foreach (var definition in documentation.Sources ?? [])
+        foreach (var definition in documentation.Definitions ?? [])
         {
             var file = new Hyperlink(new Run($"{System.IO.Path.GetFileName(definition.Path)}:{definition.Line}")) { ToolTip = definition.Path };
             file.Click += (_, _) => openDefinition?.Invoke(definition, documentation.Project);
             stack.Children.Add(new TextBlock(file) { TextTrimming = TextTrimming.CharacterEllipsis });
-            var value = definition.Value.Length == 0 ? "(empty)" : definition.Value;
-            var details = (definition.InTarget ? "Assigned when target runs: " : "Declared: ") + value;
-            if (definition.Condition is { } condition) details += "\nApplies if: " + condition;
-            stack.Children.Add(new TextBlock { Text = details, TextWrapping = TextWrapping.Wrap,
-                MaxHeight = 64, ToolTip = details, Margin = new Thickness(0, 0, 0, 6) });
+            stack.Children.Add(new TextBlock { Text = definition.Details, TextWrapping = TextWrapping.Wrap,
+                MaxHeight = 64, ToolTip = definition.Details, Margin = new Thickness(0, 0, 0, 6) });
         }
         if (documentation.Link is { } uri)
         {
@@ -189,7 +187,7 @@ internal sealed class DocumentationHover(TextViewport owner, Action<Uri> navigat
         }
         stack.SetResourceReference(TextElement.ForegroundProperty, SystemColors.WindowTextBrushKey);
         var card = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(12), MaxWidth = 340,
-            Child = documentation.Sources is { Length: > 0 } || documentation.Link is null ? new ScrollViewer
+            Child = documentation.Definitions is { Length: > 0 } || documentation.Link is null ? new ScrollViewer
             {
                 MaxHeight = Math.Min(380, SystemParameters.WorkArea.Height * 0.55),
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,

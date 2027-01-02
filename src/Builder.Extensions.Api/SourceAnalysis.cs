@@ -7,6 +7,12 @@ public interface IExtensionDocument
 {
     string FilePath { get; }
     string Text { get; }
+
+    /// <summary>The project the user reached this file from, if any.</summary>
+    string? Project => null;
+
+    /// <summary>The paths of the files the editor has open.</summary>
+    IReadOnlyList<string> OpenFiles => [];
 }
 
 /// <summary>Optional capability for analyzing a single source snapshot without editor or workspace access.</summary>
@@ -36,8 +42,22 @@ public readonly record struct SourceSymbolHover(int Start, int Length, string Ti
 /// <param name="Link">Where to read more, or null.</param>
 /// <param name="Signature">A declaration to show above the description, or null.</param>
 public sealed record SourceDocumentation(string Name, string Description, Uri? Link, string LinkLabel,
-    string? Signature = null);
+    string? Signature = null)
+{
+    /// <summary>The project this was worked out from, passed on when a definition is opened.</summary>
+    public string? Project { get; init; }
+
+    /// <summary>Places in local files that the user can open from the hover.</summary>
+    public IReadOnlyList<SourceDefinition>? Definitions { get; init; }
+}
+/// <param name="Line">Counted from 1.</param>
+public sealed record SourceDefinition(string Path, int Line, string Details);
 public readonly record struct SourceHover(int Start, int Length, SourceDocumentation Documentation);
+
+/// <summary>A row shown between source lines that isn't part of the file.</summary>
+/// <param name="Offset">A position on the line it belongs next to.</param>
+/// <param name="BeforeLine">Whether it goes above that line instead of below it.</param>
+public sealed record SourceInlay(int Offset, bool BeforeLine, string Text, SourceDocumentation Help);
 
 /// <summary>
 /// Annotations may arrive in any order. For each collection the host ignores out-of-bounds ranges
@@ -49,4 +69,7 @@ public readonly record struct SourceHover(int Start, int Length, SourceDocumenta
 /// <param name="Hovers">Documentation associated with source ranges.</param>
 /// <param name="Preview">Optional declarative article tree using HTML-style elements. The host renders it as inert content, not as a web page.</param>
 public sealed record SourceAnalysis(IReadOnlyList<SourceHighlight> Highlights, IReadOnlyList<SourceDiagnostic> Diagnostics,
-    IReadOnlyList<SourceHover> Hovers, XElement? Preview = null);
+    IReadOnlyList<SourceHover> Hovers, XElement? Preview = null)
+{
+    public IReadOnlyList<SourceInlay> Inlays { get; init; } = [];
+}

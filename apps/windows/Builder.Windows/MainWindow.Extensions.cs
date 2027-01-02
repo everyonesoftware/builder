@@ -2,7 +2,9 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Xml;
 using Builder.Extensions.Api;
 using Builder.Windows.Extensions;
@@ -31,7 +33,8 @@ public partial class MainWindow
     {
         if (!ExtensionEnabled(extension.Id) || !extension.Supports(path) || !WorkspaceAllows(extension.Id, path) ||
             view.AnalysisDocument is not { } document || pendingAnalysis.ContainsKey(tab)) return;
-        var snapshot = new ExtensionDocumentSnapshot(path, document.Text);
+        var snapshot = new ExtensionDocumentSnapshot(path, document.Text)
+            { Project = view.Project, OpenFiles = [.. fileTabs.Keys] };
         if (snapshot.Text.Length > extension.MaxSourceLength)
         {
             Show(null, $"This file exceeds the {extension.Name} analysis limit.");
@@ -64,7 +67,11 @@ public partial class MainWindow
                 pendingAnalysis.Remove(tab);
                 request.Dispose();
             }
-            if (extension.HasPreview && !cancellation.IsCancellationRequested && tab.IsSelected) RefreshMarkdownModes();
+            if (!cancellation.IsCancellationRequested && tab.IsSelected)
+            {
+                if (extension.HasPreview) RefreshMarkdownModes();
+                RefreshInlayModes();
+            }
         }
 
         void Show(SourceAnalysis? analysis, string? notice)
@@ -72,6 +79,36 @@ public partial class MainWindow
             if (extension.HasPreview) view.ShowMarkdown(analysis, notice);
             else view.ShowSourceAnalysis(analysis, notice);
         }
+    }
+
+    // The files that are open may have changed since this one was last analyzed.
+    private void RefreshSharedAnalysis(TabItem? tab)
+    {
+        if (tab is not { Tag: string path, Content: FileDocumentView { AnalysisDocument: not null } view } ||
+            DocumentExtensionFor(path) is not { } extension || !extension.ReadsOtherFiles(path) ||
+            !ExtensionEnabled(extension.Id)) return;
+        CancelAnalysis(tab);
+        ClearDocumentAnalysis(extension, view);
+        AnalyzeDocument(extension, path, tab, view);
+    }
+
+    private void RefreshInlayModes()
+    {
+        var template = DocumentTabs.Template;
+        if (template?.FindName("InlayModes", DocumentTabs) is not FrameworkElement modes) return;
+        var view = DocumentTabs.SelectedContent as FileDocumentView;
+        modes.Visibility = view is { HasInlays: true } ? Visibility.Visible : Visibility.Collapsed;
+        if (template.FindName("SourceOnly", DocumentTabs) is ToggleButton source)
+            source.IsChecked = view is { InlaysVisible: false };
+        if (template.FindName("InlayHints", DocumentTabs) is ToggleButton hints)
+            hints.IsChecked = view is { InlaysVisible: true };
+    }
+
+    private void ChangeInlayView(object sender, RoutedEventArgs e)
+    {
+        if (sender is ToggleButton button && DocumentTabs.SelectedContent is FileDocumentView view)
+            view.SetInlayVisibility(button.Name == "InlayHints");
+        RefreshInlayModes();
     }
 
     private static void ClearDocumentAnalysis(IDocumentExtension extension, FileDocumentView view)

@@ -1,4 +1,4 @@
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.MSBuild;
 
 internal sealed record MsBuildInlay(int Offset, bool BeforeLine, string Xml, ElementDocumentation Help)
 {

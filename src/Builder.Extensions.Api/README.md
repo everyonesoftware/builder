@@ -10,7 +10,7 @@ An extension that analyzes one document at a time implements `IDocumentExtension
 
 An extension that needs its own process names a `WorkerArgument`. The host starts itself again with that argument as a contained process, and calls `RunWorkerAsync` there.
 
-JSON, Markdown, Docker Compose and TypeScript/JavaScript register this way; `BuiltInExtensions` in Builder.Windows is the one place that names them. Smart indentation for JSON is still in the app.
+JSON, Markdown, Docker Compose, TypeScript/JavaScript and MSBuild register this way; `BuiltInExtensions` in Builder.Windows is the one place that names them. Smart indentation for JSON is still in the app.
 
 An extension with a language server for a whole folder implements `ILanguageServerExtension`, from `Builder.Extensions.Lsp`: the names its settings and approvals are saved under, its trust warning, which project files it loads, which changes matter to it, and how to create an `ILanguageServer` and a code structure. The host installs the server, supplies the folder and permission, and starts its process. `ILanguageServer` itself is in this API and says nothing about LSP.
 
@@ -27,6 +27,8 @@ C#/.NET registers as a folder language server and supplies its installer, artwor
 `ISourceAnalysisExtension` is the first capability. Builder.Windows implements `IExtensionDocument` and hands the extension a read-only snapshot of the current buffer. The extension returns UTF-16 annotations; the host decides what to apply and how to display it. The host owns extension registration, consent, cancellation, settings, and UI. A document snapshot does not grant workspace or process access through Builder.
 
 `Builder.Extensions.TypeScript` parses TypeScript and JavaScript with its bundled Tree-sitter library, in a worker process for each snapshot. Run its regressions with `Builder.Windows.Tests.dll --web-script`.
+
+A document extension can also say how far to indent after a line (`OpensIndentedBlock`), ask to run again when its file is selected because it reads other open files (`ReadsOtherFiles`), show rows that aren't in the file (`SourceInlay`), and offer definitions to open from a hover (`SourceDefinition`). `Builder.Extensions.MSBuild` uses all four to document project files and trace their properties without evaluating them.
 
 Docker Compose and Markdown are built-in consumers. Markdown also returns a declarative article tree; Builder.Windows renders it as a native preview without loading the tree in a browser. Both engines can be built without the Windows app:
 

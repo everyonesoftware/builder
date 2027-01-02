@@ -1,12 +1,14 @@
 using System.IO;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Xml;
 using Builder.Core;
 using Builder.Extensions.Files;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.MSBuild;
 
 // Collects candidate assignments, not evaluated values. No SDK resolution, restore or task execution.
+[SupportedOSPlatform("windows")]
 internal sealed class MsBuildPropertyGraph(string sourcePath, TextDocument source, CancellationToken cancellation)
 {
     private const int MaxFiles = 48, MaxVisits = 80, MaxDepth = 16, MaxOperations = 8192;

@@ -6,6 +6,8 @@ using Builder.Core;
 using Builder.Extensions.Files;
 using Builder.Extensions.Json;
 using Builder.Extensions.Lsp;
+using Builder.Extensions.MSBuild;
+using ElementDocumentation = Builder.Extensions.MSBuild.ElementDocumentation;
 using Builder.Windows;
 using Builder.Windows.Extensions;
 using ExtensionApi = Builder.Extensions.Api;

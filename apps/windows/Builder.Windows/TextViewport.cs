@@ -9,6 +9,7 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using SourceDefinition = Builder.Extensions.Api.SourceDefinition;
 using Builder.Core;
 using Builder.Windows.Extensions;
 
@@ -44,8 +45,8 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
         EnsureDocumentationHover();
     }
     internal event Action<Uri>? DocumentationRequested;
-    internal event Action<MsBuildPropertySource, string?>? DefinitionRequested;
-    internal void RequestDefinition(MsBuildPropertySource source, string? project) => DefinitionRequested?.Invoke(source, project);
+    internal event Action<SourceDefinition, string?>? DefinitionRequested;
+    internal void RequestDefinition(SourceDefinition source, string? project) => DefinitionRequested?.Invoke(source, project);
 
     internal void RevealLine(ScrollViewer scroll, int line)
     {
@@ -56,7 +57,7 @@ public sealed partial class TextViewport : FrameworkElement, IScrollInfo
     }
     private readonly List<PaintRow> rows = [];
     private sealed record PaintRow(FormattedText? Number, FormattedText[] Fragments, double Width,
-        List<AnnotationRange>? Warnings, List<AnnotationRange>? Documentation, MsBuildInlay? Hint = null,
+        List<AnnotationRange>? Warnings, List<AnnotationRange>? Documentation, Inlay? Hint = null,
         int SourceLine = -1, int[]? Tabs = null, LongRow? Long = null);
     private readonly record struct AnnotationRange(double Left, double Right, int Index);
     private int firstRow = -1;

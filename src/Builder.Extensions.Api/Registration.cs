@@ -31,6 +31,15 @@ public interface IDocumentExtension : IExtension
     /// <summary>The host doesn't send longer documents, in UTF-16 code units.</summary>
     int MaxSourceLength => int.MaxValue;
 
+    /// <summary>Whether this file's analysis also depends on other files that are open.</summary>
+    bool ReadsOtherFiles(string filePath) => false;
+
+    /// <summary>Whether a new line after this text should be indented one level further.</summary>
+    bool OpensIndentedBlock(string textBeforeCaret) => false;
+
+    /// <summary>How far to indent inside a block when nearby lines don't show it.</summary>
+    int DefaultIndentWidth => 4;
+
     /// <summary>Whether the analysis includes a <see cref="SourceAnalysis.Preview"/> to show beside the source.</summary>
     bool HasPreview => false;
 

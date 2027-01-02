@@ -1,7 +1,6 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
-using System.Xml;
 using TextDocument = Builder.Core.TextDocument;
 
 namespace Builder.Windows.Extensions;
@@ -32,36 +31,7 @@ internal static class SmartIndentation
         return null;
     }
 
-    internal static string? MsBuild(IndentationContext context)
-    {
-        var prefix = ScopePrefix(context, out var line);
-        if (prefix.IsEmpty || prefix[^1] != '>') return null;
-        const string probeName = "builder-indent-probe";
-        const string probe = "<?" + probeName + "?>";
-        if (prefix.Contains(probeName, StringComparison.Ordinal)) return null;
-        // The probe must be the next XML node, not text inside an attribute, comment or CDATA.
-        // Open parent elements can be incomplete; we never need to parse past the probe.
-        using var reader = XmlReader.Create(new StringReader(string.Concat(prefix, probe)), new XmlReaderSettings
-        {
-            DtdProcessing = DtdProcessing.Prohibit,
-            XmlResolver = null,
-            IgnoreWhitespace = true,
-        });
-        try
-        {
-            var justOpened = false;
-            while (reader.Read())
-            {
-                if (reader.NodeType == XmlNodeType.ProcessingInstruction && reader.Name == probeName)
-                    return justOpened ? OneLevelDeeper(context, line, defaultSpaces: 2) : null;
-                justOpened = reader.NodeType == XmlNodeType.Element && !reader.IsEmptyElement;
-            }
-        }
-        catch (XmlException) { } // Leave invalid or incomplete markup to plain auto-indent.
-        return null;
-    }
-
-    // A language server extension says whether the text opens a block.
+    // An extension says whether the text opens a block.
     internal static string? Block(IndentationContext context, Func<string, bool> opensBlock,
         int defaultSpaces)
     {

@@ -21,6 +21,7 @@
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.PowerShell/Builder.Extensions.PowerShell.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.Rust/Builder.Extensions.Rust.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.TypeScript/Builder.Extensions.TypeScript.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../../../src/Builder.Extensions.MSBuild/Builder.Extensions.MSBuild.csproj" /></ItemGroup>
   <ItemGroup><InternalsVisibleTo Include="Builder.Windows.Tests" /></ItemGroup>
   <ItemGroup><PackageReference Include="Velopack" Version="[1.2.161]" /></ItemGroup>
   <ItemGroup>

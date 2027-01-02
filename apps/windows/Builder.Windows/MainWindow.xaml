@@ -10,10 +10,6 @@
                             UseAeroCaptionButtons="False"/>
     </shell:WindowChrome.WindowChrome>
     <Window.Resources>
-      <ResourceDictionary>
-        <ResourceDictionary.MergedDictionaries>
-            <ResourceDictionary Source="Assets/ExtensionArtwork.xaml"/>
-        </ResourceDictionary.MergedDictionaries>
         <Style x:Key="RecentPathMenuItem" TargetType="MenuItem">
             <Setter Property="Template">
                 <Setter.Value>
@@ -334,7 +330,6 @@
                 </Setter.Value>
             </Setter>
         </Style>
-      </ResourceDictionary>
     </Window.Resources>
     <Window.InputBindings>
         <KeyBinding Gesture="Ctrl+O" Command="{x:Static local:MainWindow.OpenFileCommand}"/>
@@ -537,7 +532,7 @@
                                             <Setter Property="MinWidth" Value="0"/>
                                             <Setter Property="Padding" Value="6,4"/>
                                         </Style>
-                                        <Style x:Key="MsBuildModeStroke" TargetType="Shape">
+                                        <Style x:Key="InlayModeStroke" TargetType="Shape">
                                             <Setter Property="Stroke" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}"/>
                                             <Setter Property="StrokeThickness" Value="1.3"/>
                                             <Setter Property="StrokeStartLineCap" Value="Round"/>
@@ -547,19 +542,19 @@
                                     <ContentPresenter HorizontalAlignment="Right" VerticalAlignment="Top"
                                                       DockPanel.Dock="{Binding Content.(DockPanel.Dock), RelativeSource={RelativeSource Self}, FallbackValue=Right}"
                                                       Content="{Binding WhiteboardTabActions, RelativeSource={RelativeSource AncestorType=local:MainWindow}}"/>
-                                    <StackPanel x:Name="MsBuildInlayModes" DockPanel.Dock="Right" Orientation="Horizontal"
+                                    <StackPanel x:Name="InlayModes" DockPanel.Dock="Right" Orientation="Horizontal"
                                                 Margin="4,0,2,0" VerticalAlignment="Center" Visibility="Collapsed">
-                                        <ToggleButton x:Name="MsBuildSourceOnly" Style="{StaticResource DocumentViewButton}"
-                                                      Click="ChangeMsBuildInlayView" AutomationProperties.Name="Source only" ToolTip="Source only">
+                                        <ToggleButton x:Name="SourceOnly" Style="{StaticResource DocumentViewButton}"
+                                                      Click="ChangeInlayView" AutomationProperties.Name="Source only" ToolTip="Source only">
                                             <Canvas Width="16" Height="16" IsHitTestVisible="False">
-                                                <Path Style="{StaticResource MsBuildModeStroke}" Data="M 2,4 H 14 M 2,8 H 10 M 2,12 H 14"/>
+                                                <Path Style="{StaticResource InlayModeStroke}" Data="M 2,4 H 14 M 2,8 H 10 M 2,12 H 14"/>
                                             </Canvas>
                                         </ToggleButton>
-                                        <ToggleButton x:Name="MsBuildInlays" Style="{StaticResource DocumentViewButton}" Margin="2,0,0,0"
-                                                      Click="ChangeMsBuildInlayView" AutomationProperties.Name="Inlay hints" ToolTip="Inlay hints">
+                                        <ToggleButton x:Name="InlayHints" Style="{StaticResource DocumentViewButton}" Margin="2,0,0,0"
+                                                      Click="ChangeInlayView" AutomationProperties.Name="Inlay hints" ToolTip="Inlay hints">
                                             <Canvas Width="16" Height="16" IsHitTestVisible="False">
-                                                <Path Style="{StaticResource MsBuildModeStroke}" Data="M 2,3 H 14 M 2,13 H 14 M 2,8 H 4 M 5.5,8 H 8"/>
-                                                <Rectangle Style="{StaticResource MsBuildModeStroke}" Canvas.Left="9.6" Canvas.Top="5.6"
+                                                <Path Style="{StaticResource InlayModeStroke}" Data="M 2,3 H 14 M 2,13 H 14 M 2,8 H 4 M 5.5,8 H 8"/>
+                                                <Rectangle Style="{StaticResource InlayModeStroke}" Canvas.Left="9.6" Canvas.Top="5.6"
                                                            Width="4.8" Height="4.8" RadiusX="0.65" RadiusY="0.65"/>
                                             </Canvas>
                                         </ToggleButton>
@@ -689,32 +684,6 @@
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
-                            <Border x:Name="MsBuildExtensionRow" Style="{StaticResource ExtensionModeRow}">
-                                <Grid>
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
-
-                                    <DockPanel Margin="0,0,8,0" Grid.Column="0" VerticalAlignment="Center">
-                                        <Image DockPanel.Dock="Left" x:Name="MsBuildExtensionIcon" Style="{StaticResource ExtensionIcon}"
-                                           Source="{StaticResource MsBuildArtwork}"/>
-                                        <StackPanel VerticalAlignment="Center">
-                                            <WrapPanel ClipToBounds="True">
-                                                <TextBlock Text="MSBuild" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
-                                                           MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=StackPanel}}"
-                                                           AutomationProperties.HeadingLevel="Level2"/>
-                                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="5,1"
-                                                        Margin="6,0,0,0" VerticalAlignment="Center">
-                                                    <TextBlock Text="Built in" FontSize="11"/>
-                                                </Border>
-                                            </WrapPanel>
-                                            <TextBlock Text="Project-file highlighting and documentation on hover." TextTrimming="CharacterEllipsis" ToolTip="Project-file highlighting and documentation on hover."
-                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
-                                        </StackPanel>
-                                    </DockPanel>
-                                    <ComboBox Grid.Column="1" x:Name="MsBuildExtensionMode" AutomationProperties.Name="MSBuild mode"
-                                          MinWidth="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
-                                </Grid>
-                            </Border>
                         </StackPanel>
                     </ScrollViewer>
                 </TabItem>

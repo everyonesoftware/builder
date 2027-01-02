@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Navigation;
 using System.Windows.Threading;
+using Builder.Extensions.Api;
 using Builder.Core;
 using Builder.Extensions.Files;
 using Builder.Windows.Extensions;
@@ -143,8 +144,8 @@ public partial class MainWindow : Window
         RefreshMarkdownModes();
         StopRequest(ref snapshotDefinition);
         RefreshSnapshotCommands();
-        RefreshSharedMsBuild(tab);
-        RefreshMsBuildInlayModes();
+        RefreshSharedAnalysis(tab);
+        RefreshInlayModes();
         if (tab == AboutTab) CheckForUpdates();
         else StopRequest(ref aboutRequest);
 
@@ -322,8 +323,8 @@ public partial class MainWindow : Window
         view.SetBreadcrumb(path, relativePath);
     }
 
-    private async Task OpenFileAsync(string path, bool restoring = false, MsBuildPropertySource? definition = null,
-        string? msBuildProject = null, int? sourceLine = null, int? sourceColumn = null, TextDocument? verifiedSearchDocument = null,
+    private async Task OpenFileAsync(string path, bool restoring = false, SourceDefinition? definition = null,
+        string? project = null, int? sourceLine = null, int? sourceColumn = null, TextDocument? verifiedSearchDocument = null,
         bool fromSearch = false)
     {
         path = NormalizeFilePath(path);
@@ -341,8 +342,8 @@ public partial class MainWindow : Window
                 if (definition is not null)
                 {
                     destination.DefinitionLine = definition.Line;
-                    destination.MsBuildProject = msBuildProject;
-                    if (existing.IsSelected) RefreshSharedMsBuild(existing);
+                    destination.Project = project;
+                    if (existing.IsSelected) RefreshSharedAnalysis(existing);
                 }
                 else if (sourceLine is not null)
                 {
@@ -375,7 +376,7 @@ public partial class MainWindow : Window
 
         var fileName = Path.GetFileName(path);
         if (string.IsNullOrEmpty(fileName)) fileName = path;
-        var view = new FileDocumentView { DefinitionLine = definition?.Line ?? sourceLine, MsBuildProject = msBuildProject,
+        var view = new FileDocumentView { DefinitionLine = definition?.Line ?? sourceLine, Project = project,
             DefinitionOnly = isSourceLink, DefinitionColumn = sourceColumn };
         SetDocumentBreadcrumb(view, path);
         ConfigureFileDocument(path, view);
@@ -396,7 +397,7 @@ public partial class MainWindow : Window
         ConfigureProjectSource(path, view);
         view.Viewport.DocumentationRequested += uri => OpenInBrowser(uri.AbsoluteUri);
         view.Viewport.DefinitionRequested += async (source, project) =>
-            await OpenFileAsync(source.Path, definition: source, msBuildProject: project);
+            await OpenFileAsync(source.Path, definition: source, project: project);
     }
 
     private async Task LoadFileAsync(string path, TabItem tab, FileDocumentView view, bool restoring, bool sourceLink,
@@ -448,7 +449,6 @@ public partial class MainWindow : Window
     private void AnalyzeLoadedDocument(string path, TabItem tab, FileDocumentView view)
     {
         AnalyzeWithDocumentExtension(path, tab, view);
-        AnalyzeMsBuild(path, tab, view);
         AnalyzeProjectSource(path, tab, view);
         AnalyzeSnapshot(path, tab, view);
     }

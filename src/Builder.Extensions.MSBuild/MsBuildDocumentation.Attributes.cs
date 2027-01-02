@@ -1,4 +1,4 @@
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.MSBuild;
 
 internal static partial class MsBuildDocumentation
 {

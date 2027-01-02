@@ -18,7 +18,7 @@ public partial class MainWindow
     // Identifiers of the extensions the app names itself. The rest arrive in BuiltInExtensions.
     private static class WorkspaceLanguage
     {
-        internal const string Json = "Json", MsBuild = "MsBuild";
+        internal const string Json = "Json";
     }
     private static string projectLanguage => BuiltInExtensions.ProjectServer.Id;
     private enum ExtensionScanStatus { Complete, Incomplete, Capped }
@@ -61,7 +61,6 @@ public partial class MainWindow
             .. BuiltInExtensions.Documents.Select(extension => new WorkspaceLanguageInfo(extension.Id, extension.Name,
                 AddExtensionPageRow(extension), extension.Supports,
                 (path, tab, view) => AnalyzeDocument(extension, path, tab, view), view => ClearDocumentAnalysis(extension, view))),
-            new(WorkspaceLanguage.MsBuild, "MSBuild", MsBuildExtensionIcon, MsBuildAnalysis.Supports, AnalyzeMsBuild, view => view.ShowMsBuild(null)),
             new(projectExtension.Id, projectExtension.Name, AddProjectServerPageRow(),
                 projectExtension.MatchesFolder, AnalyzeProjectSource, ClearProjectSource),
             .. snapshotLanguages.Select(language => new WorkspaceLanguageInfo(language.Id, language.Name,
@@ -637,7 +636,7 @@ public partial class MainWindow
             if (WorkspaceAllows(extension.Language, path)) extension.Analyze(path, tab, view);
         }
         if (BuiltInExtensions.Documents.Any(entry => entry.Id == extension.Language && entry.HasPreview)) RefreshMarkdownModes();
-        if (extension.Language == WorkspaceLanguage.MsBuild) RefreshMsBuildInlayModes();
+        RefreshInlayModes();
         if (SnapshotLanguageNamed(extension.Language) is not null) RefreshSnapshotCommands();
         if (extension.Language == projectLanguage) RefreshProjectCommands();
     }

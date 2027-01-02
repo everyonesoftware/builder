@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Builder.Core/Builder.Core.csproj" />
+    <ProjectReference Include="../Builder.Extensions.Api/Builder.Extensions.Api.csproj" />
+    <ProjectReference Include="../Builder.Extensions.Files/Builder.Extensions.Files.csproj" />
+  </ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="Builder.Windows.Tests" /></ItemGroup>
+</Project>

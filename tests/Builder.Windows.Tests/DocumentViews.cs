@@ -2234,7 +2234,7 @@ internal static partial class DocumentViews
             var origin = viewport.CaptureNavigationPosition();
             if (viewport.HorizontalOffset <= 0 || viewport.VerticalOffset <= 0)
                 throw new InvalidOperationException("The fixture must be scrolled on both axes before jumping.");
-            view.Viewport.RequestDefinition(new(imported, 1, "", null, false), project);
+            view.Viewport.RequestDefinition(new(imported, 1, ""), project);
             WaitFor(window, () => tabs.SelectedItem is TabItem { Tag: string path, Content: FileDocumentView { Document: not null } } && path == imported);
             var importViewport = ((FileDocumentView)tabs.SelectedContent).Viewport;
             WaitFor(window, () => VisibleText(tabs) == "<Project/>");
@@ -3989,8 +3989,8 @@ internal static partial class DocumentViews
         if (tooltip is null || !tooltip.Description.Contains("before", StringComparison.Ordinal) ||
             viewport.ExtentHeight != 8 * 22)
             throw new InvalidOperationException("The SDK project must render separate implicit XML rows with hover details.");
-        var sourceOnly = (ToggleButton)tabs.Template.FindName("MsBuildSourceOnly", tabs);
-        var hints = (ToggleButton)tabs.Template.FindName("MsBuildInlays", tabs);
+        var sourceOnly = (ToggleButton)tabs.Template.FindName("SourceOnly", tabs);
+        var hints = (ToggleButton)tabs.Template.FindName("InlayHints", tabs);
         foreach (var (button, name) in new[] { (sourceOnly, "Source only"), (hints, "Inlay hints") })
         {
             if (button.Content is not Canvas { Width: 16, Height: 16 } icon ||
@@ -4039,9 +4039,11 @@ internal static partial class DocumentViews
             .Select(x => target.DocumentationAt(new Point(x, y))?.Documentation).FirstOrDefault(doc => doc?.Name == name);
         WaitFor(window, () => Hit(viewport, 100, "$(BuildFlavor)") is not null);
         var info = Hit(viewport, 100, "$(BuildFlavor)")!;
-        if (info.Project != project || info.Sources is not { Length: 4 } definitions ||
-            !definitions.Select(source => source.Value).Order().SequenceEqual(new[] { "default", "generated", "late", "shared" }) ||
-            definitions.Single(source => source.Path == props) is not { Line: 47, Condition: "'$(Configuration)' == 'Release'" } ||
+        if (info.Project != project || info.Definitions is not { Length: 4 } definitions ||
+            !definitions.Select(source => source.Details.Split('\n')[0]).Order().SequenceEqual(new[]
+                { "Declared: default", "Declared: generated", "Declared: late", "Declared: shared" }) ||
+            definitions.Single(source => source.Path == props) is not { Line: 47,
+                Details: "Declared: shared\nApplies if: '$(Configuration)' == 'Release'" } ||
             !info.Description.Contains("could not be traced", StringComparison.Ordinal))
             throw new InvalidOperationException("Property hover should trace explicit, conventional and generated imports without evaluating conditions.");
         var card = DocumentationHover.CreateContent(info, _ => { }, viewport.RequestDefinition);
@@ -4054,8 +4056,8 @@ internal static partial class DocumentViews
         var imported = ((FileDocumentView)tabs.SelectedContent).Viewport;
         WaitFor(window, () => imported.VerticalOffset > 0);
         var back = Hit(imported, 46 * 22 + 12 - imported.VerticalOffset, "$(Result)");
-        WaitFor(window, () => (back = Hit(imported, 46 * 22 + 12 - imported.VerticalOffset, "$(Result)"))?.Sources?.Length == 1);
-        if (back?.Project != project || back.Sources![0].Path != project)
+        WaitFor(window, () => (back = Hit(imported, 46 * 22 + 12 - imported.VerticalOffset, "$(Result)"))?.Definitions?.Length == 1);
+        if (back?.Project != project || back.Definitions![0].Path != project)
             throw new InvalidOperationException("Following a source link must retain the originating project context.");
         Console.WriteLine("PASS cross-file MSBuild property provenance, raw entity hover, and in-app definition navigation");
     }

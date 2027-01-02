@@ -16,7 +16,7 @@ public partial class MainWindow
     // Returns the icon, which the folder's Extensions menu shares.
     private FrameworkElement AddExtensionPageRow(IDocumentExtension extension)
     {
-        var icon = AddExtensionPageRow(extension, extension.Icon, before: MsBuildExtensionRow);
+        var icon = AddExtensionPageRow(extension, extension.Icon);
         if (extension.Tool is not null)
         {
             var actions = AddExtensionActionsButton(extension, $"Set up {extension.Name}…",
@@ -30,7 +30,7 @@ public partial class MainWindow
     private FrameworkElement AddProjectServerPageRow()
     {
         var extension = BuiltInExtensions.ProjectServer;
-        var icon = AddExtensionPageRow(extension, extension.Icon, before: null);
+        var icon = AddExtensionPageRow(extension, extension.Icon);
         var actions = AddExtensionActionsButton(extension, $"More {extension.Name} actions",
             $"More {extension.Name} actions");
         var menu = new ContextMenu { Placement = PlacementMode.Bottom };
@@ -56,7 +56,7 @@ public partial class MainWindow
     private FrameworkElement AddSnapshotPageRow(SnapshotLanguage language)
     {
         var extension = language.Extension;
-        var icon = AddExtensionPageRow(extension, extension.Icon, before: null);
+        var icon = AddExtensionPageRow(extension, extension.Icon);
         if ((extension.Tool as IGuidedServerTool)?.Existing is not { } existing)
         {
             var button = AddExtensionActionsButton(extension, $"Set up {extension.Name}…",
@@ -100,7 +100,7 @@ public partial class MainWindow
         var glyph = new Grid { Width = 18, Height = 18, IsHitTestVisible = false };
         glyph.Children.Add(dots);
         var actions = new Button { Content = glyph,
-            Style = (Style)MsBuildExtensionRow.FindResource("ExtensionModeAction"), ToolTip = toolTip };
+            Style = (Style)ExtensionsPage.FindResource("ExtensionModeAction"), ToolTip = toolTip };
         AutomationProperties.SetName(actions, name);
         Grid.SetColumn(actions, 2);
         var row = (Border)FindName(extension.Id + "ExtensionRow");
@@ -109,8 +109,7 @@ public partial class MainWindow
         return actions;
     }
 
-    private FrameworkElement AddExtensionPageRow(IExtension extension, ExtensionIcon description,
-        FrameworkElement? before)
+    private FrameworkElement AddExtensionPageRow(IExtension extension, ExtensionIcon description)
     {
         var icon = CreateExtensionIcon(description);
         DockPanel.SetDock(icon, Dock.Left);
@@ -147,9 +146,8 @@ public partial class MainWindow
         grid.Children.Add(about);
         grid.Children.Add(mode);
 
-        var row = new Border { Child = grid, Style = MsBuildExtensionRow.Style };
-        var rows = (Panel)MsBuildExtensionRow.Parent;
-        rows.Children.Insert(before is null ? rows.Children.Count : rows.Children.IndexOf(before), row);
+        var row = new Border { Child = grid, Style = (Style)ExtensionsPage.FindResource("ExtensionModeRow") };
+        ExtensionsPage.Children.Add(row);
         RegisterName(extension.Id + "ExtensionRow", row);
         RegisterName(extension.Id + "ExtensionIcon", icon);
         RegisterName(extension.Id + "ExtensionName", name);

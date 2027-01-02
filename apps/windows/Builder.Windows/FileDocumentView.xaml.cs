@@ -79,14 +79,14 @@ public partial class FileDocumentView : UserControl
     }
 
     internal bool IsDirty => Document is { } current && SavedDocument is { } saved && current.Text != saved.Text;
-    internal string? MsBuildProject { get; set; }
+    internal string? Project { get; set; }
     internal int? DefinitionLine { get; set; }
     internal int? DefinitionColumn { get; set; }
     internal int CaretOffset { get => Viewport.CaretOffset; set => Viewport.PlaceCaret(value); }
     internal bool DefinitionOnly { get; set; }
-    private MsBuildInlay[] msBuildInlays = [];
-    internal bool HasMsBuildInlays => msBuildInlays.Length != 0;
-    internal bool MsBuildInlaysVisible { get; private set; } = true;
+    private Inlay[] inlays = [];
+    internal bool HasInlays => inlays.Length != 0;
+    internal bool InlaysVisible { get; private set; } = true;
     internal bool HasMarkdownPreview => MarkdownPreview.Document is not null;
     internal MarkdownViewMode Mode { get; private set; } = MarkdownViewMode.Split;
 
@@ -164,14 +164,6 @@ public partial class FileDocumentView : UserControl
         ShowSourceAnalysis(analysis, error ?? (analysis is { Preview: null } ? "Markdown preview unavailable for this document." : null));
     }
 
-    internal void ShowMsBuild(MsBuildAnalysis? analysis)
-    {
-        Viewport.ShowHighlights(analysis?.Highlights ?? []);
-        Viewport.ShowDocumentation(analysis?.Hovers ?? []);
-        msBuildInlays = analysis?.Inlays ?? [];
-        Viewport.ShowInlays(MsBuildInlaysVisible ? msBuildInlays : []);
-    }
-
     internal void ShowServerAnalysis(HighlightSpan[] highlights, SourceDiagnostic[] diagnostics, string? status = null)
     {
         Viewport.ShowHighlights(highlights);
@@ -214,12 +206,22 @@ public partial class FileDocumentView : UserControl
         Viewport.ShowDocumentation(analysis is null ? [] : [.. Normalize(analysis.Hovers, hover => (hover.Start, hover.Length)).Select(hover =>
         {
             var doc = hover.Documentation;
-            var link = doc.Link is { IsAbsoluteUri: true } url && url.Scheme == Uri.UriSchemeHttps ? url : null;
-            return new DocumentationSpan(hover.Start, hover.Length, new(doc.Name, doc.Description, link, LinkLabel: doc.LinkLabel,
-                Signature: doc.Signature));
+            return new DocumentationSpan(hover.Start, hover.Length, Card(hover.Documentation));
         })]);
+        inlays = analysis is null ? [] : [.. analysis.Inlays
+            .Where(inlay => inlay.Offset >= 0 && inlay.Offset <= sourceLength)
+            .Select(inlay => new Inlay(inlay.Offset, inlay.BeforeLine, inlay.Text, Card(inlay.Help)))];
+        Viewport.ShowInlays(InlaysVisible ? inlays : []);
         LanguageStatus.Text = status ?? "";
         LanguageStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
+
+        static ElementDocumentation Card(ExtensionApi.SourceDocumentation doc)
+        {
+            var link = doc.Link is { IsAbsoluteUri: true } url && url.Scheme == Uri.UriSchemeHttps
+                ? url : null;
+            return new(doc.Name, doc.Description, link, doc.Definitions?.ToArray(), doc.Project,
+                doc.LinkLabel, doc.Signature);
+        }
 
         IEnumerable<T> Normalize<T>(IReadOnlyList<T> items, Func<T, (int Start, int Length)> range, bool allowInsertion = false)
         {
@@ -239,11 +241,11 @@ public partial class FileDocumentView : UserControl
         }
     }
 
-    internal void SetMsBuildInlayVisibility(bool visible)
+    internal void SetInlayVisibility(bool visible)
     {
-        if (visible == MsBuildInlaysVisible) return;
-        MsBuildInlaysVisible = visible;
-        Viewport.ShowInlays(visible ? msBuildInlays : []);
+        if (visible == InlaysVisible) return;
+        InlaysVisible = visible;
+        Viewport.ShowInlays(visible ? inlays : []);
     }
 
     internal void RevealDefinition()
@@ -297,7 +299,7 @@ public partial class FileDocumentView : UserControl
     internal void ShowEditedDocument(TextDocument document, int start, int removed, int inserted)
     {
         Document = document;
-        msBuildInlays = [];
+        inlays = [];
         LanguageFailed = false;
         LanguageStatus.Text = "";
         LanguageStatus.Visibility = Visibility.Collapsed;

@@ -1,4 +1,4 @@
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.MSBuild;
 
 internal sealed record MsBuildPropertySource(string Path, int Line, string Value, string? Condition, bool InTarget);
 

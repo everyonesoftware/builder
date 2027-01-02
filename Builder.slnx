@@ -10,6 +10,7 @@
   <Project Path="src/Builder.Extensions.Json/Builder.Extensions.Json.csproj" />
   <Project Path="src/Builder.Extensions.Lsp/Builder.Extensions.Lsp.csproj" />
   <Project Path="src/Builder.Extensions.Markdown/Builder.Extensions.Markdown.csproj" />
+  <Project Path="src/Builder.Extensions.MSBuild/Builder.Extensions.MSBuild.csproj" />
   <Project Path="src/Builder.Extensions.PowerShell/Builder.Extensions.PowerShell.csproj" />
   <Project Path="src/Builder.Extensions.Rust/Builder.Extensions.Rust.csproj" />
   <Project Path="src/Builder.Extensions.TypeScript/Builder.Extensions.TypeScript.csproj" />

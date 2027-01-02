@@ -2,16 +2,19 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Xml;
+using Builder.Extensions.Api;
 
-namespace Builder.Windows.Extensions;
+namespace Builder.Extensions.MSBuild;
 
-internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, DocumentationSpan[] Hovers)
+internal sealed record MsBuildAnalysis(SourceHighlight[] Highlights, DocumentationSpan[] Hovers)
 {
     internal MsBuildInlay[] Inlays { get; private init; } = [];
     private const string LegacyNamespace = "http://schemas.microsoft.com/developer/msbuild/2003";
     private const int MaxTokens = 250_000;
     private const int MaxDepth = 256;
-    private const int Element = 0, Value = 1, Expression = 2, Attribute = 3, Comment = 4;
+    private const SourceHighlightKind Element = SourceHighlightKind.Key,
+        Value = SourceHighlightKind.QuotedValue, Expression = SourceHighlightKind.PlainValue,
+        Attribute = SourceHighlightKind.Alias, Comment = SourceHighlightKind.Comment;
 
     internal static bool Supports(string path)
     {
@@ -25,7 +28,7 @@ internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, Documentation
 
     internal static MsBuildAnalysis Parse(string source, CancellationToken cancellation, MsBuildPropertyTrace? trace = null, string? path = null)
     {
-        var highlights = new List<HighlightSpan>();
+        var highlights = new List<SourceHighlight>();
         var names = new List<(int Start, int Length, string Role, string Name, string? Attribute)>();
         var references = new List<(int Start, int Length, string Name)>();
         var ancestors = new Stack<(string? Role, string Name)>();
@@ -183,7 +186,7 @@ internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, Documentation
             return lineStart + location.LinePosition - 1;
         }
 
-        void Add(int start, int end, int kind)
+        void Add(int start, int end, SourceHighlightKind kind)
         {
             if (end > start && highlights.Count < MaxTokens) highlights.Add(new(start, end - start, kind));
         }
@@ -194,13 +197,13 @@ internal sealed record MsBuildAnalysis(HighlightSpan[] Highlights, Documentation
             if (role is not null) names.Add((start, length, role, name, null));
         }
 
-        void AddDelimited(int content, string opening, string closing, int kind)
+        void AddDelimited(int content, string opening, string closing, SourceHighlightKind kind)
         {
             var end = source.IndexOf(closing, content, StringComparison.Ordinal);
             if (end >= 0) Add(content - opening.Length, end + closing.Length, kind);
         }
 
-        void AddValue(int start, int end, int literalStyle, bool expressions)
+        void AddValue(int start, int end, SourceHighlightKind literalStyle, bool expressions)
         {
             var literal = start;
             if (expressions)
