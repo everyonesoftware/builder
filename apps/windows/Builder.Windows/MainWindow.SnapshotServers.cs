@@ -74,6 +74,8 @@ public partial class MainWindow
         // The snapshot last sent for each wire path, and where it came from.
         public Dictionary<string, (IExtensionDocument Snapshot, TextDocument Document, TabItem Tab,
             string Path)> Shown { get; } = new(StringComparer.Ordinal);
+        // What the server has said on its own, which can arrive before the answer it revises is shown.
+        public Dictionary<IExtensionDocument, SourceAnalysis> Revised { get; } = [];
     }
 
     internal Func<bool>? ConfirmAlwaysEnabledSnapshotServer { get; set; }
@@ -619,7 +621,9 @@ public partial class MainWindow
         SourceAnalysis analysis)
     {
         if (!session.Shown.TryGetValue(document.FilePath, out var shown) ||
-            !ReferenceEquals(shown.Snapshot, document) || !OwnsSnapshotSession(session) ||
+            !ReferenceEquals(shown.Snapshot, document)) return;
+        session.Revised[document] = analysis;
+        if (!OwnsSnapshotSession(session) ||
             !DurableSnapshotAllowed(session) || fileTabs.GetValueOrDefault(shown.Path) != shown.Tab ||
             shown.Tab.Content is not FileDocumentView view ||
             !ReferenceEquals(view.AnalysisDocument, shown.Document)) return;
@@ -662,10 +666,15 @@ public partial class MainWindow
             if (SnapshotServerFor(path) is not { } server ||
                 await BindOverlayPathAsync(session, path, document, Current, token) is not { } wirePath) return;
             var snapshot = new ExtensionDocumentSnapshot(wirePath, document.Text);
+            if (session.Shown.TryGetValue(wirePath, out var replaced))
+                session.Revised.Remove(replaced.Snapshot);
             session.Shown[wirePath] = (snapshot, document, tab, path);
             view.SetExtensionAction(null);
             var result = await server.AnalyzeAsync(snapshot, token);
             if (!Current() || SnapshotServerFor(path) != server) return;
+            // Errors pushed while this answer was on its way are newer than the ones in it.
+            if (result is not null && session.Revised.GetValueOrDefault(snapshot) is { } revised)
+                result = result with { Diagnostics = revised.Diagnostics };
             view.ShowSourceAnalysis(result, result is null ? language.Extension.NoResultNotice : null,
                 language.Extension.UsesScriptColors);
             view.Viewport.SetHoverProvider(async (offset, cancellation) =>

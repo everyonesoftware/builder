@@ -82,9 +82,12 @@ public partial class MainWindow
         ExtensionsPage.Unloaded += (_, _) => ExtensionModeHelpPopup.IsOpen = false;
     }
 
+    // Windows won't replace a file that is open, and server threads read the modes while they run.
+    private static readonly Lock extensionModesAccess = new();
+
     private string? ReadExtensionModesSnapshot()
     {
-        try { return File.ReadAllText(extensionModesFile); }
+        try { lock (extensionModesAccess) return File.ReadAllText(extensionModesFile); }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
     }
@@ -243,7 +246,8 @@ public partial class MainWindow
                     DurableProjectServerMode() is { } durable && durable != ModeFor(projectLanguage);
                 if (!stale)
                 {
-                    File.Move(temporary, extensionModesFile, overwrite: true);
+                    lock (extensionModesAccess)
+                        File.Move(temporary, extensionModesFile, overwrite: true);
                     changed = PublishExtensionModes(next, payload, bulk);
                 }
             }

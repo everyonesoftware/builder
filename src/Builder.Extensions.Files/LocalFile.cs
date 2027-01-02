@@ -45,10 +45,12 @@ public static class LocalFile
         var pinned = new DirectoryPins();
         try
         {
-            // Keep each ancestor from being renamed or redirected while the Go worker resolves the path.
-            // A directory's sharing mode does not restrict ordinary opens of its children.
+            // Keep each ancestor from being renamed or redirected while a worker resolves the path.
+            // Sharing write, but not delete, holds each folder in place while files in it can still be
+            // renamed and saved. Only an empty folder can be turned into a redirect.
             while (components.TryPop(out var component))
-                pinned.Handles.Add(TryOpenHandle(component, directory: true, out _, ignoreCase: false, pin: true) ??
+                pinned.Handles.Add(TryOpenHandle(component, directory: true, out _, ignoreCase: false,
+                    pin: true, sharing: ShareRead | ShareWrite) ??
                     throw new IOException("Cannot protect the approved directory path."));
             if (DirectoryIdentity(path) != expected) throw new IOException("The approved directory changed.");
             return pinned;
@@ -94,7 +96,8 @@ public static class LocalFile
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, [Out] char[] path, uint size, uint flags);
 
-    private static SafeFileHandle? TryOpenHandle(string path, bool directory, out Identity? identity, bool ignoreCase, bool pin = false, bool reportSharingViolation = false)
+    private static SafeFileHandle? TryOpenHandle(string path, bool directory, out Identity? identity,
+        bool ignoreCase, bool pin = false, bool reportSharingViolation = false, uint sharing = ShareRead)
     {
         identity = null;
         if ((!IsLocalPath(path) && !(directory && path.Length == 3 && Path.IsPathFullyQualified(path))) || path.Length > 32760) return null;
@@ -119,7 +122,7 @@ public static class LocalFile
                 var attributes = new ObjectAttributes(volume.DangerousGetHandle(), name, ignoreCase);
                 // Pinning requests LIST_DIRECTORY (the directory equivalent of READ_DATA) so share checks apply.
                 var access = directory && !pin ? 0x00100080u : 0x00100081u; // SYNCHRONIZE | READ_ATTRIBUTES [| READ_DATA]
-                var result = NtOpenFile(out var handle, access, ref attributes, out _, pin ? 1u /* FILE_SHARE_READ */ : ShareAll,
+                var result = NtOpenFile(out var handle, access, ref attributes, out _, pin ? sharing : ShareAll,
                     directory ? 0x21u : 0x60u /* SYNCHRONOUS_IO_NONALERT | DIRECTORY or NON_DIRECTORY */);
                 if (result != 0 || handle.IsInvalid || !Regular(handle, directory))
                 {
@@ -143,7 +146,7 @@ public static class LocalFile
     private static Identity? GetIdentity(SafeFileHandle handle) => GetFileId(handle, 18 /* FileIdInfo */, out var id, 24) &&
         (id.Low != 0 || id.High != 0) ? new(id.Volume, id.Low, id.High) : null;
 
-    private const uint ShareAll = 7;
+    private const uint ShareRead = 1, ShareWrite = 2, ShareAll = 7;
     private static bool Regular(SafeFileHandle file, bool directory) => GetFileFlags(file, 9 /* FileAttributeTagInfo */, out var info, 8) &&
         (info.Flags & (FileAttributes.ReparsePoint | FileAttributes.Offline | FileAttributes.Device)) == 0 &&
         info.Flags.HasFlag(FileAttributes.Directory) == directory;

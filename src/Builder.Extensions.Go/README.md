@@ -19,3 +19,6 @@ Build the solution in Release, then run:
 ```text
 dotnet tests/Builder.Windows.Tests/bin/Release/net10.0-windows/Builder.Windows.Tests.dll --go
 ```
+
+To run that check against a real server as well, set `BUILDER_TEST_GO` to `go.exe` and
+`BUILDER_TEST_GOPLS` to `gopls.exe` first.

@@ -62,7 +62,9 @@ internal static partial class DocumentViews
             WaitFor(window, () => open.IsCompleted);
             WaitFor(window, () => GoFolderSession(window) is { } session &&
                 Member(session, "Problem") is not null);
-            if (!inspected) throw new InvalidOperationException("Go didn't launch from the pinned folder.");
+            if (!inspected)
+                throw new InvalidOperationException("Go didn't launch from the pinned folder: " +
+                    Member(GoFolderSession(window)!, "Problem"));
         }
         finally { window.Close(); }
     }

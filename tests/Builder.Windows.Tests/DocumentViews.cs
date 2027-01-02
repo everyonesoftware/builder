@@ -77,6 +77,8 @@ internal static partial class DocumentViews
                         else if (languageOnly is "--extension-modes" or "--extension-modes-native")
                         {
                             CheckExtensionModes(root, languageOnly == "--extension-modes-native");
+                            CheckModeSaveWhileRead(root);
+                            CheckPinnedFolders(root);
                             CheckExtensionModeScope(root);
                             CheckGoModeLaunchGate(root);
                             CheckGoStartsWhileFolderScanIsPending(root);
@@ -172,6 +174,60 @@ internal static partial class DocumentViews
         thread.Start();
         thread.Join();
         failure?.Throw();
+    }
+
+    // A running server pins its folders. That must hold them in place without freezing their files.
+    private static void CheckPinnedFolders(string root)
+    {
+        var parent = Directory.CreateDirectory(Path.Combine(root, "pinned-parent")).FullName;
+        var folder = Directory.CreateDirectory(Path.Combine(parent, "pinned")).FullName;
+        File.WriteAllText(Path.Combine(parent, "above.txt"), "");
+        File.WriteAllText(Path.Combine(folder, "inside.txt"), "");
+        using (LocalFile.PinDirectoryPath(folder, LocalFile.DirectoryIdentity(folder)!.Value))
+        {
+            foreach (var file in new[] { Path.Combine(parent, "above.txt"), Path.Combine(folder, "inside.txt") })
+                File.Move(file, file + ".renamed");
+            if (TryMove(folder, folder + "-moved") || TryMove(parent, parent + "-moved"))
+                throw new InvalidOperationException("A pinned folder and its parents must stay in place.");
+        }
+        Console.WriteLine("PASS pinned folders stay in place while their files can be renamed");
+    }
+
+    // Server threads re-read the saved modes while they run, which must not make a save fail.
+    private static void CheckModeSaveWhileRead(string root)
+    {
+        var window = new MainWindow(Path.Combine(root, "mode-save-while-read"));
+        using var stop = new CancellationTokenSource();
+        var read = typeof(MainWindow)
+            .GetMethod("DurableExtensionMode", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var unreadable = 0;
+        var reader = Task.CompletedTask;
+        try
+        {
+            var json = (ComboBox)window.FindName("JsonExtensionMode");
+            var error = (TextBlock)window.FindName("ExtensionSettingsError");
+            json.SelectedIndex = 0;
+            reader = Task.Run(() =>
+            {
+                while (!stop.IsCancellationRequested)
+                    if (read.Invoke(window, ["Go"]) is null) unreadable++;
+            });
+            for (var save = 0; save < 200; save++)
+            {
+                json.SelectedIndex = 1 - json.SelectedIndex;
+                if (error.Text.Length > 0)
+                    throw new InvalidOperationException($"Save {save} failed while modes were read.");
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            reader.GetAwaiter().GetResult();
+            window.Close();
+        }
+        if (unreadable > 0)
+            throw new InvalidOperationException($"{unreadable} reads failed while modes were saved.");
+        Console.WriteLine("PASS extension modes save while another thread reads them");
     }
 
     private static void CheckExtensionModes(string root, bool showNativeWindow = false)
@@ -1102,9 +1158,6 @@ internal static partial class DocumentViews
             WaitFor(reopened, () => discoveries == 2);
             if (restoredSwitch.IsChecked != true || discoveries != 2)
                 throw new InvalidOperationException("Returning to an approved folder must restore the Go session.");
-            // Let that launch finish: a mode saved while a process starts can find the file busy.
-            WaitFor(reopened, () => GoFolderSession(reopened) is { } session &&
-                Member(session, "Problem") is not null);
             var globalGo = (ComboBox)reopened.FindName("GoExtensionMode");
             globalGo.SelectedIndex = 0;
             if (GoSession(reopened, folder.FullName) is not null)
@@ -3068,7 +3121,8 @@ internal static partial class DocumentViews
         var extensions = (MenuItem)window.FindName("ExtensionsItem");
         extensions.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, extensions));
         WaitFor(window, () => launch.ActualWidth > 0);
-        _ = new WindowInteropHelper(window).EnsureHandle();
+        // A menu closes at once when its window isn't on screen.
+        if (!window.IsVisible) window.Show();
         var openedSetup = false;
         var watchSetup = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
         watchSetup.Tick += (_, _) =>
