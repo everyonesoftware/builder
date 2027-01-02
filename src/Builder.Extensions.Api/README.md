@@ -10,7 +10,7 @@ An extension that analyzes one document at a time implements `IDocumentExtension
 
 An extension that needs its own process names a `WorkerArgument`. The host starts itself again with that argument as a contained process, and calls `RunWorkerAsync` there.
 
-JSON, Markdown, Docker Compose, TypeScript/JavaScript and MSBuild register this way; `BuiltInExtensions` in Builder.Windows is the one place that names them. Smart indentation for JSON is still in the app.
+JSON, Markdown, Docker Compose, TypeScript/JavaScript and MSBuild register this way; `BuiltInExtensions` in Builder.Windows is the one place that names them.
 
 An extension with a language server for a whole folder implements `ILanguageServerExtension`, from `Builder.Extensions.Lsp`: the names its settings and approvals are saved under, its trust warning, which project files it loads, which changes matter to it, and how to create an `ILanguageServer` and a code structure. The host installs the server, supplies the folder and permission, and starts its process. `ILanguageServer` itself is in this API and says nothing about LSP.
 

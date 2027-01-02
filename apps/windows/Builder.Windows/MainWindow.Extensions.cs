@@ -17,10 +17,6 @@ public partial class MainWindow
     private readonly Dictionary<TabItem, CancellationTokenSource> pendingAnalysis = [];
     private readonly Dictionary<IDocumentExtension, IAsyncSourceAnalysisExtension> analyzers = [];
 
-    // JSON indentation is still the editor's own, so the app needs to know which files are JSON.
-    private static bool IsJson(string path) => Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase);
-    private bool jsonEnabled => ExtensionEnabled("Json");
-
     private static IDocumentExtension? DocumentExtensionFor(string path) =>
         BuiltInExtensions.Documents.FirstOrDefault(extension => extension.Supports(path));
 

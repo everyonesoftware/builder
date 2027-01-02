@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Json;
 using Builder.Extensions.Api;
 
 namespace Builder.Extensions.Json;
@@ -10,6 +12,7 @@ public sealed class JsonExtension : IDocumentExtension
     public string Name => "JSON";
     public string Summary => "Syntax highlighting and line-by-line diagnostics.";
     public string? WorkerArgument => Worker;
+    public int DefaultIndentWidth => 2;
 
     public ExtensionIcon Icon { get; } = new(
     [
@@ -21,6 +24,22 @@ public sealed class JsonExtension : IDocumentExtension
     ]);
 
     public bool Supports(string filePath) => Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase);
+
+    public bool OpensIndentedBlock(string textBeforeCaret)
+    {
+        if (textBeforeCaret is not [.., '{' or '[']) return false;
+        try
+        {
+            var utf8 = Encoding.UTF8.GetBytes(textBeforeCaret);
+            var reader = new Utf8JsonReader(utf8, isFinalBlock: false, state: default);
+            while (reader.Read())
+                if (reader.BytesConsumed == utf8.Length &&
+                    reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+                    return true;
+        }
+        catch (JsonException) { } // A malformed prefix is not enough to identify a scope.
+        return false;
+    }
 
     public Task<int> RunWorkerAsync(Stream input, Stream output) => JsonLanguageServer.RunAsync(input, output);
 

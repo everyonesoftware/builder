@@ -66,8 +66,7 @@ public partial class MainWindow
     private void EnableDocumentEditing(string path, TabItem tab, FileDocumentView view)
     {
         view.Viewport.ReplaceText = (start, length, text) => ApplyEdit(tab, view, start, length, text);
-        view.Viewport.SuggestIndentation = IsJson(path) ? context => jsonEnabled && WorkspaceAllows(WorkspaceLanguage.Json, path) ? SmartIndentation.Json(context) : null
-            : DocumentExtensionFor(path) is { } extension ? context =>
+        view.Viewport.SuggestIndentation = DocumentExtensionFor(path) is { } extension ? context =>
                 ExtensionEnabled(extension.Id) && WorkspaceAllows(extension.Id, path)
                     ? SmartIndentation.Block(context, extension.OpensIndentedBlock,
                         extension.DefaultIndentWidth) : null

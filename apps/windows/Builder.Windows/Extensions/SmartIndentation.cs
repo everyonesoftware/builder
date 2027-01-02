@@ -1,6 +1,4 @@
 using System.IO;
-using System.Text;
-using System.Text.Json;
 using TextDocument = Builder.Core.TextDocument;
 
 namespace Builder.Windows.Extensions;
@@ -14,22 +12,6 @@ internal static class SmartIndentation
 {
     private const int MaxSyntaxPrefix = 64 * 1024;
     private const int StyleLookback = 32;
-
-    internal static string? Json(IndentationContext context)
-    {
-        var prefix = ScopePrefix(context, out var line);
-        if (prefix.IsEmpty || prefix[^1] is not ('{' or '[')) return null;
-        try
-        {
-            var utf8 = Encoding.UTF8.GetBytes(prefix.ToString());
-            var reader = new Utf8JsonReader(utf8, isFinalBlock: false, state: default);
-            while (reader.Read())
-                if (reader.BytesConsumed == utf8.Length && reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
-                    return OneLevelDeeper(context, line, defaultSpaces: 2);
-        }
-        catch (JsonException) { } // A malformed prefix is not enough to identify a scope.
-        return null;
-    }
 
     // An extension says whether the text opens a block.
     internal static string? Block(IndentationContext context, Func<string, bool> opensBlock,

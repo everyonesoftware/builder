@@ -15,11 +15,6 @@ namespace Builder.Windows;
 
 public partial class MainWindow
 {
-    // Identifiers of the extensions the app names itself. The rest arrive in BuiltInExtensions.
-    private static class WorkspaceLanguage
-    {
-        internal const string Json = "Json";
-    }
     private static string projectLanguage => BuiltInExtensions.ProjectServer.Id;
     private enum ExtensionScanStatus { Complete, Incomplete, Capped }
     private sealed record WorkspaceLanguageInfo(string Language, string Name, FrameworkElement Artwork,
